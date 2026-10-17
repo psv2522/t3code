@@ -111,6 +111,7 @@ export interface AgentCommandStopWatcher {
 const PORT_DISCOVERY_ENV = "T3CODE_PORT_DISCOVERY";
 
 const POLL_INTERVAL = Duration.seconds(3);
+const IDLE_POLL_INTERVAL = Duration.seconds(15);
 const LSOF_TIMEOUT_MS = 5_000;
 // Node raises RLIMIT_NOFILE to the hard limit and children inherit it; macOS lsof closes every fd
 // up to that limit, so each run would make up to ~2M failed close() calls that auditd logs.
@@ -673,6 +674,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   const agentThreadsRef = yield* Ref.make<ReadonlyMap<number, AgentListener | null>>(new Map());
   const agentCommandStopWatchers = new Set<AgentCommandStopWatcher>();
   let runningAgents = 0;
+  let nextPollAt = 0;
   // Servers can outlive their agent or a restart. Scans are serialized, and each covers
   // only requests made before its socket snapshot. An exit during a scan needs another.
   let requestedAgentScan = 1;
@@ -1343,6 +1345,9 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       yield* Effect.forEach(notifications, ([listener, servers]) => listener(servers), {
         discard: true,
       });
+      nextPollAt =
+        (yield* Clock.currentTimeMillis) +
+        Duration.toMillis(notifications.length > 0 ? POLL_INTERVAL : IDLE_POLL_INTERVAL);
     },
     Effect.catchCause((cause: Cause.Cause<never>) =>
       Effect.logWarning("preview port scan failed", Cause.pretty(cause)),
@@ -1350,7 +1355,15 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
   );
 
   const retained = yield* Latch.make();
-  const pollIfRetained = Effect.suspend(() => (retained.isOpen() ? pollTick() : Effect.void));
+  const pollIfRetained = Effect.suspend(() =>
+    retained.isOpen()
+      ? Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) =>
+            runningAgents > 0 || now >= nextPollAt ? pollTick() : Effect.void,
+          ),
+        )
+      : Effect.void,
+  );
   const scheduledPoll = Effect.gen(function* () {
     yield* retained.await;
     yield* Effect.sleep(POLL_INTERVAL);
@@ -1424,6 +1437,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         }
         return { ...state, terminalProcesses };
       });
+      nextPollAt = 0;
+      yield* pollIfRetained;
     });
 
   const unregisterTerminal: PortDiscovery["Service"]["unregisterTerminal"] = Effect.fn(
@@ -1438,12 +1453,14 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
 
   const trackAgent: PortDiscovery["Service"]["trackAgent"] = () => {
     runningAgents += 1;
+    nextPollAt = 0;
     let released = false;
     return () => {
       if (released) return;
       released = true;
       runningAgents -= 1;
       requestedAgentScan += 1;
+      nextPollAt = 0;
     };
   };
 
