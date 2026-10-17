@@ -18,7 +18,9 @@ import {
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useState, type ReactNode } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -29,6 +31,9 @@ import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import { environmentPresentations } from "../../state/presentation";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
@@ -73,6 +78,24 @@ export function ThreadDetailsUsage({
   const gt = useGT();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
+  const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const connectionPhase = presentations.get(environmentId)?.connection.phase;
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const refreshLimits = useEffectEvent((id: EnvironmentId) => {
+    void refreshUsageLimits(
+      id,
+      () => refreshProviders({ environmentId: id, input: { limitsOnly: true } }),
+      true,
+    ).catch(() => {});
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes limits when the panel's environment connects
+  useEffect(() => {
+    if (providerInstanceId !== null && connectionPhase === "connected") {
+      refreshLimits(environmentId);
+    }
+  }, [environmentId, providerInstanceId, connectionPhase]);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
   if (!resolved && quotas.length === 0) return null;

@@ -47,11 +47,7 @@ import {
   parseAntigravityCliRelease,
   type AntigravityCliReleaseAsset,
 } from "./antigravityCliRelease.ts";
-import { antigravityServesT3Code, makeAntigravityAcpRuntime } from "./acp/AntigravityAcpSupport.ts";
-import {
-  buildAntigravityAcpSpawnInput,
-  prepareAntigravityProfile,
-} from "./antigravityAuthSupport.ts";
+import { antigravityServesT3Code } from "./acp/AntigravityAcpSupport.ts";
 import {
   isLauncherExecutable,
   localBinaryFingerprint,
@@ -996,6 +992,12 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
             fs
               .remove(directory, { recursive: true, force: true })
               .pipe(retryWhileWindowsHoldsHandles, Effect.orDie),
+        );
+        const { makeAntigravityAcpRuntime } = yield* Effect.promise(
+          () => import("./acp/AntigravityAcpSupport.ts"),
+        );
+        const { buildAntigravityAcpSpawnInput, prepareAntigravityProfile } = yield* Effect.promise(
+          () => import("./antigravityAuthSupport.ts"),
         );
         const profile = yield* prepareAntigravityProfile({
           profileDirectory,
