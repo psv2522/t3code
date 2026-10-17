@@ -53,6 +53,7 @@ import {
   offerablePromptSuggestion,
   PROMPT_SUGGESTION_INSTRUCTION,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import { textSnapshotFlushDelayMs } from "@t3tools/provider-core/server/textSnapshotFlush";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1377,7 +1378,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         Effect.fnUntraced(function* (turn: ActivePiTurn, item: PiStreamItemState) {
           if (item.flushScheduled || item.completed) return;
           item.flushScheduled = true;
-          yield* Effect.sleep(Duration.millis(STREAM_FLUSH_MS)).pipe(
+          yield* Effect.sleep(
+            Duration.millis(textSnapshotFlushDelayMs(STREAM_FLUSH_MS, item.text.length)),
+          ).pipe(
             Effect.andThen(
               Effect.suspend(() => {
                 item.flushScheduled = false;
