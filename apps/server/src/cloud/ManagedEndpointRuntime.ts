@@ -109,7 +109,7 @@ const isRotatingFileSinkError = Schema.is(RotatingFileSinkError);
 
 const RELAY_RESTART_STABLE_UPTIME_MS = 30_000;
 const RELAY_RESTART_BACKOFF_BASE_MS = 1_000;
-const RELAY_RESTART_BACKOFF_MAX_MS = 60_000;
+const RELAY_RESTART_BACKOFF_MAX_MS = 5 * 60_000;
 // Newly created tunnels can fail authorization briefly while Cloudflare propagates their token.
 const TUNNEL_AUTHORIZATION_FAILURES_BEFORE_RECOVERY = 4;
 // Unknown rejection wording can leave a dead tunnel unconnected; periodically request recovery.

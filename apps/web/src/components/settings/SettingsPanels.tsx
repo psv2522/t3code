@@ -91,6 +91,7 @@ import {
   RESET_THREAD_DETAILS_ITEMS,
 } from "../chat/threadDetailsItems";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { checkAndStartP2codeUpdate, useP2codeAvailable } from "../sidebar/p2codeUpdate";
 import { isMacPlatform } from "../../lib/utils";
 import {
   useEnvironmentProviders,
@@ -185,6 +186,7 @@ function AboutVersionSection() {
   const gt = useGT();
   const messages = useMessages();
   const updateState = useDesktopUpdateState();
+  const p2codeAvailable = useP2codeAvailable();
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
   const { environments } = useEnvironments();
@@ -296,6 +298,13 @@ function AboutVersionSection() {
       return;
     }
 
+    if (p2codeAvailable) {
+      if (isUpdateActionPending) return;
+      setIsUpdateActionPending(true);
+      void checkAndStartP2codeUpdate().finally(() => setIsUpdateActionPending(false));
+      return;
+    }
+
     if (typeof bridge.checkForUpdate !== "function") return;
     void checkProviderUpdates();
     void bridge
@@ -331,14 +340,12 @@ function AboutVersionSection() {
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
   const disabledReason = getDesktopUpdateDisabledReason(updateState, updatesDenial, messages);
   const buttonTooltip =
-    action === "none" && disabledReason !== null
-      ? null
-      : updateState
-        ? getDesktopUpdateButtonTooltip(updateState, messages)
-        : null;
+    updateState && !(action === "none" && (p2codeAvailable || disabledReason !== null))
+      ? getDesktopUpdateButtonTooltip(updateState, messages)
+      : null;
   const buttonDisabled =
     action === "none"
-      ? !canCheckForUpdate(updateState)
+      ? !(p2codeAvailable || canCheckForUpdate(updateState))
       : isDesktopUpdateButtonDisabled(updateState);
 
   const actionLabel: Record<string, string> = { download: gt`Download`, install: gt`Install` };
