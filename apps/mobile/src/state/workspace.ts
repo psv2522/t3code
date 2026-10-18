@@ -14,7 +14,7 @@ export const workspaceConnections = createWorkspaceConnectionAtoms({
   presentationAtom: environmentPresentations.presentationAtom,
 });
 
-const environmentShellSummaryAtom = createEnvironmentShellSummaryAtom({
+export const environmentShellSummaryAtom = createEnvironmentShellSummaryAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   shellStateValueAtom: environmentShell.stateValueAtom,
   leftOutEnvironmentIdsAtom: workspaceConnections.leftOutEnvironmentIdsAtom,

@@ -307,6 +307,9 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   /** Runs when the inner subscription stream ends cleanly without failing or being interrupted. */
   readonly onComplete?: (session: RpcSession) => Effect.Effect<void, never, never>;
   readonly retryExpectedFailureAfter?: Duration.Input;
+  readonly transform?: (
+    stream: Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>,
+  ) => Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>;
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
   /** Start subscribing while the socket is synchronizing initial config, before `session` publishes. */
   readonly includeOpeningSession?: boolean;
@@ -385,7 +388,10 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       const stream = mapStream(
                         session,
                         input,
-                        Stream.suspend(() => method(input)),
+                        Stream.suspend(() => {
+                          const source = method(input);
+                          return options?.transform?.(source) ?? source;
+                        }),
                       ).pipe(
                         Stream.onFirst(() =>
                           Effect.sync(() => {

@@ -11,7 +11,7 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
+import { buildSubscriptionUsageSnapshot, usageLimitsCheckedAt } from "./subscriptionUsageSnapshot";
 
 const checkedAt = "2026-09-05T12:00:00.000Z";
 const now = Date.parse(checkedAt);
@@ -178,5 +178,21 @@ describe("subscription widget snapshots", () => {
       tenMinutesLaterMs + 15 * 60_000,
       tenMinutesLaterMs + 15 * 60_000,
     ]);
+  });
+});
+
+describe("widget refresh probes", () => {
+  it("dates server usage data by its oldest widget provider", () => {
+    const claude = provider({
+      instanceId: ProviderInstanceId.make("claude"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: { ...limits, checkedAt: "2026-09-05T11:58:00.000Z" },
+    });
+    expect(usageLimitsCheckedAt([provider(), claude])).toBe(now - 2 * 60_000);
+    expect(
+      usageLimitsCheckedAt([provider(), provider({ enabled: false, usageLimits: undefined })]),
+    ).toBe(now);
+    expect(usageLimitsCheckedAt([provider(), { ...claude, usageLimits: undefined }])).toBe(0);
+    expect(usageLimitsCheckedAt([])).toBe(0);
   });
 });
