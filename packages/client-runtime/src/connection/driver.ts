@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -79,6 +80,11 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 // wait the full probe timeout for a LAN the device has already left. A route
 // that misses it connects over relay, then upgrades with a second reconnect.
 const ROUTE_CHECK_HEAD_START_MS = 500;
+const LAN_ROUTE_CHECK_TIMEOUT_MS = 1_000;
+const LAN_ROUTE_ATTEMPT_TIMEOUT_MS = 8_000;
+
+const routeCheckTimeoutMs = (route: ConnectionRoute) =>
+  connectionRouteKind(route) === "lan" ? LAN_ROUTE_CHECK_TIMEOUT_MS : ROUTE_CHECK_TIMEOUT_MS;
 
 export interface ConnectionConnectOptions {
   /** Cooled-down routes attempted only after every non-cooled route fails. */
@@ -126,9 +132,22 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   const attemptedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
+    const final = attemptedRouteIds.length + 1 >= allRoutes.length;
     attemptedRouteIds.push(connectionRouteId(route.target));
     const routeScope = yield* Scope.fork(attemptScope);
     const result = yield* connectRoute(route).pipe(
+      final || connectionRouteKind(route) !== "lan"
+        ? identity
+        : Effect.timeoutOrElse({
+            duration: LAN_ROUTE_ATTEMPT_TIMEOUT_MS,
+            orElse: () =>
+              Effect.fail(
+                new ConnectionTransientError({
+                  reason: "timeout",
+                  detail: `${entry.target.label} did not finish connecting over the local network.`,
+                }),
+              ),
+          }),
       Scope.provide(routeScope),
       Effect.onError((cause) => Scope.close(routeScope, Exit.failCause(cause))),
       Effect.result,
@@ -350,10 +369,15 @@ export const make = Effect.gen(function* () {
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
-  const checkDescriptor = (httpBaseUrl: string, environmentId: string, keepsItsHost: boolean) =>
+  const checkDescriptor = (
+    httpBaseUrl: string,
+    environmentId: string,
+    keepsItsHost: boolean,
+    timeoutMs = ROUTE_CHECK_TIMEOUT_MS,
+  ) =>
     fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
-      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      timeoutMs,
       // Probe timeout is 2.5s while hedging waits 2s; a second request would only run for 500ms.
       hedge: false,
     }).pipe(
@@ -376,7 +400,12 @@ export const make = Effect.gen(function* () {
   const checkRoute = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
     const httpBaseUrl = routeHttpBaseUrl(route);
     if (httpBaseUrl === null) return Effect.succeed<RouteCheck>("unchecked");
-    return checkDescriptor(httpBaseUrl, entry.target.environmentId, routeKeepsItsHost(route)).pipe(
+    return checkDescriptor(
+      httpBaseUrl,
+      entry.target.environmentId,
+      routeKeepsItsHost(route),
+      routeCheckTimeoutMs(route),
+    ).pipe(
       Effect.withSpan("ConnectionDriver.checkRoute", {
         attributes: { "connection.target.kind": route.target._tag },
       }),

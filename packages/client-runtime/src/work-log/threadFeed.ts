@@ -3345,6 +3345,35 @@ function firstChangedIndex<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>
   return index;
 }
 
+const EMPTY_ATTEMPTS: ReadonlyArray<OrchestrationV2RunAttempt> = [];
+const EMPTY_NODES: ReadonlyArray<OrchestrationV2ExecutionNode> = [];
+const attemptIndexes = new WeakMap<
+  ReadonlyArray<OrchestrationV2RunAttempt>,
+  ReadonlyMap<OrchestrationV2ExecutionNode["id"], OrchestrationV2RunAttempt>
+>();
+const nodeIndexes = new WeakMap<
+  ReadonlyArray<OrchestrationV2ExecutionNode>,
+  ReadonlyMap<OrchestrationV2ExecutionNode["id"], OrchestrationV2ExecutionNode>
+>();
+
+function attemptsByRootNodeId(attempts: ReadonlyArray<OrchestrationV2RunAttempt>) {
+  let index = attemptIndexes.get(attempts);
+  if (index === undefined) {
+    index = new Map(attempts.map((attempt) => [attempt.rootNodeId, attempt] as const));
+    attemptIndexes.set(attempts, index);
+  }
+  return index;
+}
+
+function nodesById(nodes: ReadonlyArray<OrchestrationV2ExecutionNode>) {
+  let index = nodeIndexes.get(nodes);
+  if (index === undefined) {
+    index = new Map(nodes.map((node) => [node.id, node] as const));
+    nodeIndexes.set(nodes, index);
+  }
+  return index;
+}
+
 export function buildThreadFeed(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   options?: {
@@ -3375,20 +3404,16 @@ export function buildThreadFeed(
   }
   const hasAttempts = (options?.attempts?.length ?? 0) > 0;
   let attemptByRootNodeId:
-    | Map<OrchestrationV2ExecutionNode["id"], OrchestrationV2RunAttempt>
+    | ReadonlyMap<OrchestrationV2ExecutionNode["id"], OrchestrationV2RunAttempt>
     | undefined;
-  let nodeById: Map<OrchestrationV2ExecutionNode["id"], OrchestrationV2ExecutionNode> | undefined;
+  let nodeById:
+    | ReadonlyMap<OrchestrationV2ExecutionNode["id"], OrchestrationV2ExecutionNode>
+    | undefined;
   const resolveAttemptId = (item: OrchestrationV2TurnItem): RunAttemptId | null => {
     if (!hasAttempts || item.nodeId === null || item.runId === null) return null;
     if (attemptByRootNodeId === undefined) {
-      attemptByRootNodeId = new Map();
-      for (const attempt of options?.attempts ?? []) {
-        attemptByRootNodeId.set(attempt.rootNodeId, attempt);
-      }
-      nodeById = new Map();
-      for (const node of options?.nodes ?? []) {
-        nodeById.set(node.id, node);
-      }
+      attemptByRootNodeId = attemptsByRootNodeId(options?.attempts ?? EMPTY_ATTEMPTS);
+      nodeById = nodesById(options?.nodes ?? EMPTY_NODES);
     }
     const firstAttempt = attemptByRootNodeId.get(item.nodeId);
     if (firstAttempt?.runId === item.runId) return firstAttempt.id;

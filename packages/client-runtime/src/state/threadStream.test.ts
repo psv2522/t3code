@@ -259,7 +259,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
                       ),
                 ),
                 Effect.andThen(SubscriptionRef.set(subscriptionCount, currentAttempt)),
-                Effect.as(streamFor(currentAttempt, input)),
+                Effect.as(streamFor(currentAttempt, input).pipe(Stream.concat(Stream.never))),
               ),
             );
           },

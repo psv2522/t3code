@@ -22,6 +22,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -1859,6 +1860,46 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           if (!retryOverHttp) yield* setStreamError(threadSyncError(cause));
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
+        transform: (stream) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const synchronized = yield* Deferred.make<void>();
+              return stream.pipe(
+                Stream.concat(
+                  Stream.fail(
+                    new OrchestrationV2GetThreadProjectionError({
+                      threadId,
+                      message: "The message stream ended unexpectedly.",
+                    }),
+                  ),
+                ),
+                Stream.mapArrayEffect((items) =>
+                  Effect.forEach(
+                    items,
+                    (item) =>
+                      item.kind === "synchronized"
+                        ? Deferred.succeed(synchronized, undefined)
+                        : Effect.void,
+                    { discard: true },
+                  ).pipe(Effect.as(items)),
+                ),
+                Stream.interruptWhen(
+                  Deferred.await(synchronized).pipe(
+                    Effect.timeout("30 seconds"),
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationV2GetThreadProjectionError({
+                          threadId,
+                          message: "Messages took too long to synchronize.",
+                          cause,
+                        }),
+                    ),
+                    Effect.andThen(Effect.never),
+                  ),
+                ),
+              );
+            }),
+          ),
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
       },
     ).pipe(

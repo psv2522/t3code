@@ -9,6 +9,7 @@ import { appAtomRegistry } from "../state/atom-registry";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { usageLimitsCheckedAt, WIDGET_REFRESH_INTERVAL } from "./subscriptionUsageSnapshot";
 import { installGatedSubscriptionUsageRefresh } from "./subscriptionUsageWidgetGate";
 import { subscriptionUsageWidgetPresence } from "./subscriptionUsageWidgetPresence";
 
@@ -42,7 +43,15 @@ export function installSubscriptionUsageRefresh(): () => void {
   return installGatedSubscriptionUsageRefresh({
     isAppActive,
     isCatalogReady: () => appAtomRegistry.get(environmentCatalog.catalogValueAtom).isReady,
-    getRefreshableEnvironments: () => appAtomRegistry.get(refreshableEnvironmentsAtom),
+    getRefreshableEnvironments: () => {
+      const now = Date.now();
+      const providers = appAtomRegistry.get(environmentPresentations.providersByEnvironmentAtom);
+      return appAtomRegistry
+        .get(refreshableEnvironmentsAtom)
+        .filter(
+          (id) => now - usageLimitsCheckedAt(providers.get(id) ?? []) >= WIDGET_REFRESH_INTERVAL,
+        );
+    },
     refreshEnvironment: (environmentId: EnvironmentId) =>
       runAtomCommand(
         appAtomRegistry,
