@@ -108,7 +108,8 @@ import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/th
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreads, threadEnvironment } from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects } from "../../state/entities";
@@ -1415,6 +1416,17 @@ function ThreadRouteContent(
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
         connectionStateLabel={routeConnectionState}
+        threadSyncError={
+          creationState === null && Option.isSome(selectedThreadDetailState.error)
+            ? {
+                message: selectedThreadDetailState.error.value,
+                retry: () =>
+                  appAtomRegistry.refresh(
+                    environmentThreads.stateAtom(selectedThread.environmentId, selectedThread.id),
+                  ),
+              }
+            : null
+        }
         historyControls={historyControls}
         activeThreadBusy={composer.activeThreadBusy}
         canStopThread={stopTarget !== null}
