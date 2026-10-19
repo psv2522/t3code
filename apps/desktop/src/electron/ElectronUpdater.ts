@@ -7,7 +7,12 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
-import { AppImageUpdater, autoUpdater, DebUpdater } from "electron-updater";
+import type { AppImageUpdater, autoUpdater, DebUpdater } from "electron-updater";
+
+const loadModule = Effect.promise(() => import("electron-updater")).pipe(
+  Effect.map((module) => module.default),
+);
+const loadUpdater = Effect.map(loadModule, (module) => module.autoUpdater);
 
 type AutoUpdater = typeof autoUpdater;
 type SpawnLog = (cmd: string, args?: Array<string>, ...rest: Array<unknown>) => Promise<boolean>;
@@ -20,7 +25,7 @@ const CLOSE_INHERITED_FDS_THEN_EXEC =
   'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
 
 const relaunchWithoutInheritedDescriptors = (updater: AppImageUpdater) => {
-  const spawnLog = (AppImageUpdater.prototype as unknown as { spawnLog: SpawnLog }).spawnLog;
+  const spawnLog = (updater as unknown as { spawnLog: SpawnLog }).spawnLog;
   (updater as unknown as { spawnLog: SpawnLog }).spawnLog = function (cmd, args = [], ...rest) {
     return spawnLog.call(
       this,
@@ -52,10 +57,14 @@ interface DebUpdaterInternals {
 // DebUpdater runs pkexec/sudo and dpkg through spawnSync, which freezes the main thread for the
 // whole polkit prompt and install. This resolves the exact command it would run (sudo choice,
 // quoting, PATH sanitizing) and runs it asynchronously instead.
-const runWithSudoInBackground = (updater: DebUpdaterInternals, commandWithArgs: Array<string>) => {
+const runWithSudoInBackground = (
+  DebUpdaterClass: typeof DebUpdater,
+  updater: DebUpdaterInternals,
+  commandWithArgs: Array<string>,
+) => {
   let resolved: { cmd: string; args: Array<string> } | undefined;
   updater.spawnSyncLog = function (cmd, args = [], env) {
-    if (cmd === "command") return DebUpdater.prototype["spawnSyncLog"].call(this, cmd, args, env);
+    if (cmd === "command") return DebUpdaterClass.prototype["spawnSyncLog"].call(this, cmd, args, env);
     resolved = { cmd, args };
     return "";
   };
@@ -86,6 +95,7 @@ const runWithSudoInBackground = (updater: DebUpdaterInternals, commandWithArgs: 
 };
 
 const installDebInBackground = async (
+  DebUpdaterClass: typeof DebUpdater,
   updater: DebUpdaterInternals,
   isSilent: boolean,
   isForceRunAfter: boolean,
@@ -100,7 +110,7 @@ const installDebInBackground = async (
   }
   // Only the first command is recorded: the runner never throws, so upstream's fallback never runs.
   let install: Array<string> | undefined;
-  DebUpdater.installWithCommandRunner(
+  DebUpdaterClass.installWithCommandRunner(
     updater.detectPackageManager(["dpkg", "apt"]) as "dpkg" | "apt",
     installerPath,
     (commandWithArgs) => {
@@ -110,13 +120,13 @@ const installDebInBackground = async (
   );
   updater.quitAndInstallCalled = true;
   try {
-    await runWithSudoInBackground(updater, install!).catch((error) => {
+    await runWithSudoInBackground(DebUpdaterClass, updater, install!).catch((error) => {
       if (install![0] !== "dpkg") throw error;
       updater._logger.warn(String(error instanceof Error ? error.message : error));
       updater._logger.warn(
         "dpkg installation failed, trying to fix broken dependencies with apt-get",
       );
-      return runWithSudoInBackground(updater, ["apt-get", "install", "-f", "-y"]);
+      return runWithSudoInBackground(DebUpdaterClass, updater, ["apt-get", "install", "-f", "-y"]);
     });
   } finally {
     updater.quitAndInstallCalled = false;
@@ -208,64 +218,64 @@ export class ElectronUpdater extends Context.Service<
 /** @public */
 export const make = ElectronUpdater.of({
   setFeedURL: Effect.fn("ElectronUpdater.setFeedURL")(function (options) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.setFeedURL(options);
       return Effect.void;
     });
   }),
   setAutoDownload: Effect.fn("ElectronUpdater.setAutoDownload")(function (value) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.autoDownload = value;
       return Effect.void;
     });
   }),
   setAutoInstallOnAppQuit: Effect.fn("ElectronUpdater.setAutoInstallOnAppQuit")(function (value) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.autoInstallOnAppQuit = value;
       return Effect.void;
     });
   }),
   setChannel: Effect.fn("ElectronUpdater.setChannel")(function (channel) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.channel = channel;
       return Effect.void;
     });
   }),
   setAllowPrerelease: Effect.fn("ElectronUpdater.setAllowPrerelease")(function (value) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.allowPrerelease = value;
       return Effect.void;
     });
   }),
-  allowDowngrade: Effect.sync(() => autoUpdater.allowDowngrade),
+  allowDowngrade: Effect.map(loadUpdater, (autoUpdater) => autoUpdater.allowDowngrade),
   setAllowDowngrade: Effect.fn("ElectronUpdater.setAllowDowngrade")(function (value) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.allowDowngrade = value;
       return Effect.void;
     });
   }),
   setFullChangelog: Effect.fn("ElectronUpdater.setFullChangelog")(function (value) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
       autoUpdater.fullChangelog = value;
       return Effect.void;
     });
   }),
   setDisableDifferentialDownload: Effect.fn("ElectronUpdater.setDisableDifferentialDownload")(
     function (value) {
-      return Effect.suspend(() => {
+      return Effect.flatMap(loadUpdater, (autoUpdater) => {
         autoUpdater.disableDifferentialDownload = value;
         return Effect.void;
       });
     },
   ),
-  checkForUpdates: Effect.suspend(() => {
+  checkForUpdates: Effect.flatMap(loadUpdater, (autoUpdater) => {
     const channel = autoUpdater.channel;
     return Effect.tryPromise({
       try: () => autoUpdater.checkForUpdates(),
       catch: (cause) => new ElectronUpdaterCheckForUpdatesError({ channel, cause }),
     }).pipe(Effect.asVoid);
   }),
-  downloadUpdate: Effect.suspend(() => {
+  downloadUpdate: Effect.flatMap(loadUpdater, (autoUpdater) => {
     const channel = autoUpdater.channel;
     return Effect.tryPromise({
       try: () => autoUpdater.downloadUpdate(),
@@ -276,13 +286,13 @@ export const make = ElectronUpdater.of({
     isSilent,
     isForceRunAfter,
   }) {
-    return Effect.suspend(() => {
+    return Effect.flatMap(loadModule, ({ AppImageUpdater, autoUpdater, DebUpdater }) => {
       const channel = autoUpdater.channel;
       if (autoUpdater instanceof AppImageUpdater) relaunchWithoutInheritedDescriptors(autoUpdater);
       if (autoUpdater instanceof DebUpdater) {
         const updater = autoUpdater as unknown as DebUpdaterInternals;
         return Effect.tryPromise({
-          try: () => installDebInBackground(updater, isSilent, isForceRunAfter),
+          try: () => installDebInBackground(DebUpdater, updater, isSilent, isForceRunAfter),
           catch: (cause) =>
             new ElectronUpdaterQuitAndInstallError({
               channel,
@@ -305,20 +315,22 @@ export const make = ElectronUpdater.of({
     });
   }),
   on: Effect.fn("ElectronUpdater.on")(function (eventName, listener) {
-    const eventTarget = autoUpdater as unknown as {
-      on: (eventName: string, listener: (...args: Array<unknown>) => void) => void;
-      removeListener: (eventName: string, listener: (...args: Array<unknown>) => void) => void;
-    };
-    const untypedListener = listener as unknown as (...args: Array<unknown>) => void;
-    return Effect.acquireRelease(
-      Effect.sync(() => {
-        eventTarget.on(eventName, untypedListener);
-      }),
-      () =>
+    return Effect.flatMap(loadUpdater, (autoUpdater) => {
+      const eventTarget = autoUpdater as unknown as {
+        on: (eventName: string, listener: (...args: Array<unknown>) => void) => void;
+        removeListener: (eventName: string, listener: (...args: Array<unknown>) => void) => void;
+      };
+      const untypedListener = listener as unknown as (...args: Array<unknown>) => void;
+      return Effect.acquireRelease(
         Effect.sync(() => {
-          eventTarget.removeListener(eventName, untypedListener);
+          eventTarget.on(eventName, untypedListener);
         }),
-    ).pipe(Effect.asVoid);
+        () =>
+          Effect.sync(() => {
+            eventTarget.removeListener(eventName, untypedListener);
+          }),
+      ).pipe(Effect.asVoid);
+    });
   }),
 });
 
