@@ -373,6 +373,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const lastHttpOriginCheck = yield* Ref.make<
     { readonly session: RpcSession.RpcSession; readonly at: bigint } | undefined
   >(undefined);
+  const setPrepared = Effect.fnUntraced(function* (next: PreparedConnection) {
+    const current = yield* SubscriptionRef.get(prepared);
+    if (Option.isSome(current) && current.value === next) return;
+    yield* SubscriptionRef.set(prepared, Option.some(next));
+  });
   // Learned routes arrive while a session is live, so the route list is read
   // fresh by each attempt and check instead of being fixed at creation.
   const currentEntry = yield* Ref.make(entry);
@@ -734,7 +739,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     progress: ConnectionDriver.ConnectionDriverProgress,
   ) {
     if ("prepared" in progress) {
-      yield* SubscriptionRef.set(prepared, Option.some(progress.prepared));
+      yield* setPrepared(progress.prepared);
       yield* SubscriptionRef.set(
         openingSession,
         progress.stage === "synchronizing"
@@ -1478,7 +1483,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const connectedAt = yield* Clock.currentTimeMillis;
     generation = nextGeneration;
     yield* Ref.set(activeLease, Option.some(connectedLease));
-    yield* SubscriptionRef.set(prepared, Option.some(connectedLease.prepared));
+    yield* setPrepared(connectedLease.prepared);
     yield* SubscriptionRef.set(session, Option.some(connectedLease.session));
     yield* SubscriptionRef.set(openingSession, Option.none());
     if (learner !== undefined) {
