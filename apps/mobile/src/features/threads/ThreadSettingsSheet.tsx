@@ -116,6 +116,7 @@ import {
   withProviderRuntimeModeLimits,
   type RuntimeModeChoice,
   selectableChoices,
+  selectableToggles,
 } from "./thread-settings-options";
 import {
   canCommitPendingModel,
@@ -824,6 +825,9 @@ function ThreadSettingsOptionsItem(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const showHighestReasoningEfforts =
+    !AsyncResult.isSuccess(preferences) || preferences.value.showHighestReasoningEfforts !== false;
   const configs = useAtomValue(environmentServerConfigsAtom);
   const selectedProvider = session.environmentId
     ? (configs
@@ -848,7 +852,7 @@ function ThreadSettingsOptionsItem(props: {
         className="overflow-hidden rounded-2xl bg-grouped-card"
         layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}
       >
-        {session.displayedDescriptors.map((descriptor) => {
+        {selectableToggles(session.displayedDescriptors, showHighestReasoningEfforts).map((descriptor) => {
           if (descriptor.type === "select") {
             const primary = descriptor.id === session.promptTraits.primarySelectDescriptor?.id;
             const controlled = primary && session.promptTraits.ultrathinkPromptControlled;
@@ -879,7 +883,7 @@ function ThreadSettingsOptionsItem(props: {
                           session.reportedModelSelection,
                         )
                   }
-                  choices={selectableChoices(descriptor).map((choice) => ({
+                  choices={selectableChoices(descriptor, showHighestReasoningEfforts).map((choice) => ({
                     id: choice.id,
                     label: choice.label,
                     description: choice.description,
