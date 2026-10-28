@@ -3,13 +3,13 @@ import * as NodeFS from "node:fs";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ClaudeSettings, type ServerProvider } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { vi } from "vite-plus/test";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
@@ -169,5 +169,31 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
     assert.equal(unavailable.settingsBaseUrl, "http://127.0.0.1:1");
     const rejected = yield* probeWith(() => Promise.reject(new Error("synthetic")));
     assert.equal(rejected.settingsBaseUrl, "http://127.0.0.1:1");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("treats limits Claude could not fetch as a failed usage read", () =>
+  Effect.gen(function* () {
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+      () =>
+        ({
+          initializationResult: async () => ({
+            account: { subscriptionType: "max", tokenSource: "claude.ai" },
+            commands: [],
+          }),
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+            rate_limits_available: true,
+            rate_limits: null,
+          }),
+        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const configDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const capabilities = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath: "claude" }),
+      { PATH: (yield* HostProcess.Environment).PATH, CLAUDE_CONFIG_DIR: configDir },
+    );
+    assert.strictEqual(capabilities.subscriptionType, "max");
+    assert.strictEqual(capabilities.usage, undefined);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

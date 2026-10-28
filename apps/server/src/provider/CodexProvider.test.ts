@@ -13,6 +13,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import {
   applyPreferredCodexDefaultModel,
@@ -21,6 +23,7 @@ import {
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
+  readCodexAuthEmail,
 } from "./CodexProvider.ts";
 
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
@@ -208,6 +211,38 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
     yield* Scope.close(duringProbe, Exit.void);
     assert.strictEqual(helpers[1]!.closed, true);
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+const idToken = (claims: object) =>
+  `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+
+it.effect("reads the Codex login email only for the account the usage read named", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "codex-auth-email-" });
+    const email = (accountId: string) => readCodexAuthEmail(home, accountId);
+
+    assert.strictEqual(yield* email("acct-1"), undefined);
+
+    yield* fileSystem.writeFileString(
+      path.join(home, "auth.json"),
+      JSON.stringify({
+        tokens: {
+          id_token: idToken({ email: "me@example.com" }),
+          account_id: "acct-1",
+        },
+      }),
+    );
+    assert.strictEqual(yield* email("acct-1"), "me@example.com");
+    assert.strictEqual(yield* email("acct-2"), undefined);
+
+    yield* fileSystem.writeFileString(
+      path.join(home, "auth.json"),
+      JSON.stringify({ tokens: { id_token: idToken({}), account_id: "acct-1" } }),
+    );
+    assert.strictEqual(yield* email("acct-1"), undefined);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it("maps current Codex model capability fields", () => {
