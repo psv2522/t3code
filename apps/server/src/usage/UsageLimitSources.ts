@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -67,6 +68,11 @@ export class UsageLimitSources extends Context.Service<
     readonly current: Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly streamChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly refresh: Effect.Effect<void>;
+    readonly poolResetAt: (
+      baseUrl: string,
+      provider: string,
+      model: string,
+    ) => Effect.Effect<string | null>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
@@ -169,6 +175,13 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
 
 // Each hub read makes management calls for every account, so minute-long health checks read it less often.
 const HUB_AUTOMATIC_READ_INTERVAL_MS = 5 * 60_000;
+
+function hubOrigin(url: string): string | null {
+  const parsed = URL.parse(url);
+  return parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")
+    ? parsed.origin
+    : null;
+}
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -273,6 +286,36 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
+  const poolResetAt = Effect.fn("UsageLimitSources.poolResetAt")(function* (
+    baseUrl: string,
+    provider: string,
+    model: string,
+  ) {
+    const origin = hubOrigin(baseUrl);
+    if (!origin) return null;
+    return yield* Effect.gen(function* () {
+      const settings = yield* settingsService.getSettings;
+      const matching = Object.entries(settings.usageLimitSources).filter(
+        ([, config]) => config.enabled && hubOrigin(config.url) === origin,
+      );
+      if (matching.length !== 1) return null;
+      const [id, config] = matching[0]!;
+      const managementKey = yield* readManagementKey(config);
+      if (!managementKey) return null;
+      const result = yield* api.readPoolResetAt(
+        { url: config.url, managementKey },
+        provider,
+        model,
+      );
+      const current = yield* settingsService.getSettings;
+      return Equal.equals(current.usageLimitSources[id as UsageLimitSourceId], config)
+        ? result
+        : null;
+    }).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => null),
+    );
+  });
   const refreshSources = Effect.fn("UsageLimitSources.refresh")(
     function* (automatic: boolean) {
       const settings = yield* settingsService.getSettings.pipe(
@@ -402,6 +445,7 @@ export const make = Effect.gen(function* () {
     current: Ref.get(stateRef),
     consumeResetCredit,
     refresh,
+    poolResetAt,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {
@@ -478,3 +522,13 @@ export const layerResetFallback = Layer.effect(
     };
   }),
 );
+
+export const layerTest = Layer.succeed(UsageLimitSources, {
+  current: Effect.succeed([]),
+  streamChanges: Stream.make([]),
+  refresh: Effect.void,
+  poolResetAt: Effect.fn("UsageLimitSources.poolResetAt")(() => Effect.succeed(null)),
+  consumeResetCredit: Effect.fn("UsageLimitSources.consumeResetCredit")(() =>
+    Effect.fail(new UsageLimitSourceError({ detail: "No usage limit source in tests." })),
+  ),
+});

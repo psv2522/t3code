@@ -56,6 +56,7 @@ function makeFakeClaudeCliSource(options: {
   readonly initializeError?: string;
   readonly getSettings?: unknown;
   readonly getSettingsError?: string;
+  readonly usage?: unknown;
   readonly capturePath?: string;
 }): string {
   return [
@@ -83,6 +84,10 @@ function makeFakeClaudeCliSource(options: {
     "    return;",
     "  }",
     '  if (subtype === "get_usage") {',
+    "    if (config.usage) {",
+    '      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: config.usage } }) + "\\n");',
+    "      return;",
+    "    }",
     '    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "synthetic" } }) + "\\n");',
     "    return;",
     "  }",
@@ -250,5 +255,28 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
       getSettingsError: "Unsupported control request subtype: get_settings",
     });
     assert.equal(rejected.settingsBaseUrl, "http://127.0.0.1:1");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("treats limits Claude could not fetch as a failed usage read", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const workspace = yield* fileSystem.makeTempDirectoryScoped();
+    const binaryPath = yield* writeFakeClaudeCli(
+      workspace,
+      "claude-null-limits",
+      makeFakeClaudeCliSource({
+        initialize: { account: { subscriptionType: "max", tokenSource: "claude.ai" } },
+        usage: { rate_limits_available: true, rate_limits: null },
+      }),
+    );
+    const capabilities = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+      true,
+    );
+    assert.strictEqual(capabilities.subscriptionType, "max");
+    assert.strictEqual(capabilities.usage, undefined);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

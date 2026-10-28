@@ -64,6 +64,54 @@ const layerUsageTestEnv = (
     NodeCrypto.layer,
   ).pipe(Layer.provideMerge(ServerSettings.layerTest(overrides)));
 
+it.effect("reads a fresh cooldown only from the hub used by the provider", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2030-01-01T00:00:00Z"));
+    const sources = yield* UsageLimitSources.make;
+    expect(
+      yield* sources.poolResetAt("https://different.test/v1", "claude", "claude-opus"),
+    ).toBeNull();
+    expect(yield* sources.poolResetAt("https://hub.test/v1", "claude", "claude-opus")).toBe(
+      "2030-01-01T01:00:00.000Z",
+    );
+  }).pipe(
+    Effect.provide(
+      layerUsageTestEnv(
+        {
+          usageLimitSources: {
+            [UsageLimitSourceId.make("hub")]: {
+              kind: "cliproxy",
+              url: "https://hub.test",
+              managementKey: "test-secret",
+              enabled: true,
+            },
+          },
+        },
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                files: [
+                  {
+                    provider: "claude",
+                    id: "one",
+                    auth_index: "one",
+                    cooldowns: [
+                      { scope: "credential", reason: "quota", retry_at: "2030-01-01T01:00:00Z" },
+                    ],
+                  },
+                ],
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+    Effect.scoped,
+  ),
+);
+
 it.effect("keeps malformed source URLs encodable for config subscribers", () =>
   Effect.gen(function* () {
     const sources = yield* UsageLimitSources.make;
@@ -505,6 +553,9 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
                 current: Effect.sync(() => current),
                 refresh: Effect.suspend(() => refresh),
                 streamChanges: Stream.empty,
+                poolResetAt: Effect.fn("UsageLimitSourcesTest.poolResetAt")(() =>
+                  Effect.die("unused"),
+                ),
                 consumeResetCredit: () => Effect.die("unused"),
               }),
             ),

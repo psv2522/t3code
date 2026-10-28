@@ -184,6 +184,7 @@ interface ClaudeHarnessOptions {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly routeModelCatalog?: ClaudeAdapter.ClaudeAdapterOptions["routeModelCatalog"];
   readonly onSessionInit?: ClaudeAdapter.ClaudeAdapterOptions["onSessionInit"];
+  readonly usageLimitResetFallback?: ClaudeAdapter.ClaudeAdapterOptions["usageLimitResetFallback"];
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
   readonly resolveSettings?: typeof ClaudeSdk.resolveSettings;
   readonly fileSystem?: FileSystem.FileSystem;
@@ -263,6 +264,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       ? {}
       : { routeModelCatalog: options.routeModelCatalog }),
     ...(options.onSessionInit === undefined ? {} : { onSessionInit: options.onSessionInit }),
+    ...(options.usageLimitResetFallback === undefined
+      ? {}
+      : { usageLimitResetFallback: options.usageLimitResetFallback }),
     ...(options.installationGate === undefined
       ? {}
       : { installationGate: options.installationGate }),
@@ -6069,6 +6073,106 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       } else {
         assert.equal(terminal.failure.resetAt, row.proxy ? null : undefined);
       }
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("uses the matching hub cooldown when Claude reports a bare proxy 429", () =>
+    Effect.gen(function* () {
+      const calls: Array<{ baseUrl: string; model: string }> = [];
+      const homePath = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-proxy-fallback-",
+      });
+      const h = yield* makeClaudeHarness({
+        environment: { ANTHROPIC_BASE_URL: "https://hub.test" },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+        usageLimitResetFallback: (baseUrl, model) =>
+          Effect.sync(() => {
+            calls.push({ baseUrl, model });
+            return "2030-01-01T01:00:00.000Z";
+          }),
+      });
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emit(
+        F.result({
+          result: "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down",
+          terminalReason: "api_error",
+          isError: true,
+          apiErrorStatus: 429,
+        }),
+      );
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.resetAt, "2030-01-01T01:00:00.000Z");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]?.baseUrl, "https://hub.test");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("honors Stop while looking up a proxy cooldown", () =>
+    Effect.gen(function* () {
+      const homePath = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-proxy-stop-",
+      });
+      const lookupStarted = yield* Deferred.make<void>();
+      const lookupResult = yield* Deferred.make<string | null>();
+      const interruptStarted = yield* Deferred.make<void>();
+      const h = yield* makeClaudeHarness({
+        environment: { ANTHROPIC_BASE_URL: "https://hub.test" },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+        usageLimitResetFallback: () =>
+          Deferred.succeed(lookupStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(lookupResult)),
+          ),
+        query: { onInterrupt: () => Deferred.succeed(interruptStarted, undefined) },
+      });
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emit(
+        F.result({
+          result: "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down",
+          terminalReason: "api_error",
+          isError: true,
+          apiErrorStatus: 429,
+        }),
+      );
+      yield* Deferred.await(lookupStarted);
+      const interrupt = yield* h.runtime
+        .interruptTurn({
+          providerThread: h.providerThread,
+          providerTurnId: h.lastProviderTurn().id,
+        })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(interruptStarted);
+      yield* Deferred.succeed(lookupResult, "2030-01-01T01:00:00.000Z");
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "interrupted");
+      yield* Fiber.join(interrupt);
+      assert.lengthOf(h.harness.terminals(), 1);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps the reset Claude already received without consulting the hub", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({
+        usageLimitResetFallback: () => Effect.die("Unexpected hub lookup"),
+      });
+      const now = yield* DateTime.now;
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emit(
+        F.result({
+          result: "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (reset after 2m)",
+          terminalReason: "api_error",
+          isError: true,
+          apiErrorStatus: 429,
+        }),
+      );
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(
+        terminal.failure.resetAt,
+        DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 120_000)),
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

@@ -4045,6 +4045,70 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       expectedMessage: "429 detail",
     },
     {
+      name: "proxy-cooldown",
+      error: {
+        message:
+          'exceeded retry limit, last status: 429 Too Many Requests: {"error":{"code":"model_cooldown","message":"All credentials are cooling down","reset_seconds":120}}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetSeconds: 120,
+    },
+    {
+      name: "proxy-cooldown-notification",
+      notification: {
+        message: 'exceeded retry limit: {"error":{"code":"model_cooldown","reset_seconds":60}}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      error: {
+        message: 'exceeded retry limit: {"error":{"code":"model_cooldown","reset_seconds":60}}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetSeconds: 60,
+    },
+    {
+      name: "proxy-usage-limit",
+      error: {
+        message: '{"error":{"code":"model_cooldown","reset_seconds":45}}',
+        codexErrorInfo: "usageLimitExceeded",
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetSeconds: 45,
+    },
+    {
+      name: "proxy-cooldown-details",
+      notification: {
+        message: "exceeded retry limit",
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+        additionalDetails: '{"error":{"code":"model_cooldown","reset_seconds":90}}',
+      },
+      error: {
+        message: "exceeded retry limit",
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetSeconds: 90,
+    },
+    {
+      name: "proxy-invalid-cooldown",
+      error: {
+        message: 'exceeded retry limit: {"error":{"code":"model_cooldown","reset_seconds":-1}}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetNull: true,
+    },
+    {
+      name: "unrelated-retry-seconds",
+      error: {
+        message: '{"error":{"code":"other_error","reset_seconds":90}}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetNull: true,
+    },
+    {
       name: "exhausted-500",
       error: {
         message: "Server error",
@@ -4125,6 +4189,7 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
               : fallback(),
         },
       });
+      const startedAt = yield* DateTime.now;
       const { terminal } = yield* thread.turn("Continue.");
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
@@ -4137,6 +4202,16 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
         assert.include(terminal.failure.message, testCase.expectedMessage);
       if ("expectedResetAt" in testCase)
         assert.equal(terminal.failure.resetAt, testCase.expectedResetAt);
+      if ("expectedResetSeconds" in testCase)
+        assert.equal(
+          terminal.failure.resetAt,
+          DateTime.formatIso(
+            DateTime.makeUnsafe(
+              DateTime.toEpochMillis(startedAt) + testCase.expectedResetSeconds * 1000,
+            ),
+          ),
+        );
+      if ("expectedResetNull" in testCase) assert.equal(terminal.failure.resetAt, null);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
