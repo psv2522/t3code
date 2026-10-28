@@ -188,6 +188,7 @@ export interface Preferences {
   readonly toolCallVisibility?: ToolCallVisibility;
   /** Thread list card layout, stored like the web client's `sidebarRowLayout`. */
   readonly threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly showHighestReasoningEfforts?: boolean;
   readonly workingShelfEnabled?: boolean;
   /** The kind of question the Workflows tab's Needs you list was last narrowed to. */
   readonly workflowQuestionKind?: string;
@@ -290,6 +291,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
     threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
+    showHighestReasoningEfforts?: boolean;
     workingShelfEnabled?: boolean;
     workflowQuestionKind?: string;
     useLastProjectForNewThreads?: boolean;
@@ -462,6 +464,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
         Array.isArray(ids) ? [[line, ids.filter((id) => typeof id === "string")]] : [],
       ),
     );
+  }
+  if (typeof parsed.showHighestReasoningEfforts === "boolean") {
+    preferences.showHighestReasoningEfforts = parsed.showHighestReasoningEfforts;
   }
   if (typeof parsed.workingShelfEnabled === "boolean") {
     preferences.workingShelfEnabled = parsed.workingShelfEnabled;

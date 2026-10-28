@@ -122,6 +122,11 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`last project`,
   ],
   SettingsThreads: [
+    msg({ context: "settings search keyword" })`reasoning effort`,
+    msg({ context: "settings search keyword" })`max`,
+    "ultra",
+    "ultracode",
+    "ultrathink",
     msg({ context: "settings search keyword" })`new threads`,
     msg({ context: "settings search keyword" })`default workspace`,
     msg({ context: "settings search keyword" })`default permissions`,
