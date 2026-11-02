@@ -4681,26 +4681,18 @@ function claudeFileChangeText(output: ClaudeNativeToolOutput): string {
       ? Option.getOrUndefined(decodeClaudeFileEditResult(output.value))
       : undefined;
   if (result === undefined) return claudeNativeToolOutputText(output);
+  const filePath = quoteGitPatchPath(result.filePath);
   const patch =
     result.structuredPatch.length === 0 && result.type === "create" && result.content !== undefined
-      ? structuredPatch("/dev/null", result.filePath, "", result.content)
+      ? structuredPatch("/dev/null", filePath, "", result.content)
       : {
-          oldFileName: result.filePath,
-          newFileName: result.filePath,
+          oldFileName: filePath,
+          newFileName: filePath,
           oldHeader: undefined,
           newHeader: undefined,
           hunks: result.structuredPatch,
         };
-  return patch.hunks.length === 0
-    ? ""
-    : formatPatch(
-        {
-          ...patch,
-          oldFileName: quoteGitPatchPath(patch.oldFileName),
-          newFileName: quoteGitPatchPath(patch.newFileName),
-        },
-        FILE_HEADERS_ONLY,
-      );
+  return patch.hunks.length === 0 ? "" : formatPatch(patch, FILE_HEADERS_ONLY);
 }
 
 const decodeClaudePersistedBashResult = Schema.decodeUnknownOption(
