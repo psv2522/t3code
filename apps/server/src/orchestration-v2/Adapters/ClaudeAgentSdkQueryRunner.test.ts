@@ -1,9 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake CLI and its leftover child are real processes.
 import type * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
+import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeStream from "node:stream";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -459,6 +462,131 @@ it.effect("times out a CLI that never boots", () =>
         }).message,
         "Claude timed out while starting up. Retry the turn; if it keeps failing, check Claude and the server logs.",
       );
+  }),
+);
+
+function makeSpawnedCli() {
+  const processes: Array<{
+    readonly stdout: NodeStream.PassThrough;
+    readonly exit: (code: number, endStdout: boolean) => void;
+  }> = [];
+  const spawn = (_options: SpawnOptions): SpawnedProcess => {
+    const stdin = new NodeStream.PassThrough();
+    const stdout = new NodeStream.PassThrough();
+    const child = Object.assign(new NodeEvents.EventEmitter(), {
+      stdin,
+      stdout,
+      killed: false,
+      exitCode: null as number | null,
+      kill: () => {
+        stdout.end();
+        child.emit("exit", null, "SIGTERM");
+        return true;
+      },
+    });
+    processes.push({
+      stdout,
+      exit: (code, endStdout) => {
+        child.exitCode = code;
+        child.emit("exit", code, null);
+        if (endStdout) stdout.end();
+      },
+    });
+    let pending = "";
+    stdin.on("data", (chunk: Buffer) => {
+      pending += chunk.toString("utf8");
+      for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n")) {
+        const frame = JSON.parse(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+        if (frame.type !== "control_request") continue;
+        const response = { subtype: "success", request_id: frame.request_id, response: {} };
+        stdout.write(`${JSON.stringify({ type: "control_response", response })}\n`);
+      }
+    });
+    stdin.on("end", () => {
+      stdout.end();
+      child.emit("exit", 0, null);
+    });
+    return child;
+  };
+  return { spawn, processes };
+}
+
+const openSpawnedCli = (cli: ReturnType<typeof makeSpawnedCli>) =>
+  Effect.gen(function* () {
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    return yield* runner.open({
+      threadId: ThreadId.make("thread-spawned-cli"),
+      providerSessionId: ProviderSessionId.make("session-spawned-cli"),
+      options: {
+        sessionId: "native-session-spawned-cli",
+        model: "claude-sonnet-4-6",
+        tools: [],
+        permissionMode: "default",
+        pathToClaudeCodeExecutable: "/opt/claude/cli.js",
+        spawnClaudeCodeProcess: cli.spawn,
+      },
+    });
+  }).pipe(Effect.provide(makeTestQueryRunner()));
+
+it.effect.each([0, 1])(
+  "fails the message stream when the CLI exits %s but stdout stays open",
+  (code) =>
+    Effect.gen(function* () {
+      const cli = makeSpawnedCli();
+      const session = yield* openSpawnedCli(cli);
+      const completed = yield* Deferred.make<Exit.Exit<void, unknown>>();
+      yield* session.messages.pipe(
+        Stream.runDrain,
+        Effect.exit,
+        Effect.flatMap((exit) => Deferred.succeed(completed, exit)),
+        Effect.forkChild,
+      );
+      cli.processes[0]!.exit(code, false);
+      yield* TestClock.adjust("2 seconds");
+
+      assert.isTrue(yield* Deferred.isDone(completed));
+      const exit = yield* Deferred.await(completed);
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        assert.equal(
+          makeProviderFailure({ cause: exit.cause, class: "transport_error" }).message,
+          "Claude Code exited before its message stream closed. Retry the turn.",
+        );
+      }
+      yield* session.close;
+    }),
+);
+
+it.effect.each([false, true])("drains messages written after the CLI exits: %s", (afterExit) =>
+  Effect.gen(function* () {
+    const cli = makeSpawnedCli();
+    const session = yield* openSpawnedCli(cli);
+    const message = {
+      type: "system" as const,
+      subtype: "status" as const,
+      status: null,
+      uuid: "00000000-0000-4000-8000-000000000001" as const,
+      session_id: "native-session-spawned-cli",
+    };
+    const collected = afterExit
+      ? yield* session.messages.pipe(Stream.runCollect, Effect.forkChild)
+      : undefined;
+    if (afterExit) {
+      cli.processes[0]!.exit(0, false);
+      yield* TestClock.adjust("500 millis");
+    }
+    cli.processes[0]!.stdout.write(`${JSON.stringify(message)}\n`);
+    if (afterExit) cli.processes[0]!.stdout.end();
+    else cli.processes[0]!.exit(0, true);
+
+    assert.deepEqual(
+      collected === undefined
+        ? yield* session.messages.pipe(Stream.runCollect)
+        : yield* Fiber.join(collected),
+      [message],
+    );
+    yield* session.close;
   }),
 );
 

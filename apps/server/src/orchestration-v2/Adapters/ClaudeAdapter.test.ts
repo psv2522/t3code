@@ -161,6 +161,10 @@ const decodeProviderThreadJson = Schema.decodeUnknownEffect(providerThreadJson);
 
 const F = ClaudeSdkFrames;
 
+function buildLogLines(count: number): string {
+  return Array.from({ length: count }, (_, index) => `build log line ${index + 1}`).join("\n");
+}
+
 const wakeTaskStarted = F.taskStarted({
   taskId: WAKE_TASK_ID,
   toolUseId: WAKE_TOOL_USE_ID,
@@ -2137,6 +2141,21 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         yield* fileSystem.writeFileString(settingsFile, "{ invalid json");
         assert.equal((yield* openFailHome).permissionMode, "auto");
         yield* fileSystem.remove(settingsFile);
+        // Claude CLI rewrites remote-settings.json in place, truncating it first.
+        const midRewrite = yield* openFailHome.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fileSystem,
+            readFileString: (filePath, encoding) =>
+              filePath.endsWith("remote-settings.json")
+                ? Effect.succeed("")
+                : fileSystem.readFileString(filePath, encoding),
+          }),
+        );
+        assert.equal(
+          midRewrite.permissionMode,
+          "bypassPermissions",
+          "A remote-settings.json caught mid-rewrite must not downgrade Full access",
+        );
 
         const recoveryCalls: Array<Parameters<typeof ClaudeSdk.resolveSettings>[0]> = [];
         const hRecover = yield* makeClaudeHarness({
@@ -2215,6 +2234,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
           { recursive: true },
         );
         assert.deepStrictEqual((yield* opened()).env, {
+          CLAUDE_CODE_FORK_SUBAGENT: "0",
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
         });
@@ -9640,6 +9660,156 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           ["command_execution:running", "command_execution:completed"],
         );
         assert.lengthOf(h.continuationRequests, 1);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    {
+      case: "not when the whole file fits",
+      fullOutput: buildLogLines(10_000),
+      writeFile: true,
+      firstLine: /^build log line 1$/,
+      lastLine: /^build log line 10000$/,
+    },
+    {
+      case: "only when its start is cut",
+      fullOutput: buildLogLines(20_000),
+      writeFile: true,
+      firstLine: /^\[\.\.\. \d+ bytes of earlier output omitted \.\.\.\]$/,
+      lastLine: /^build log line 20000$/,
+    },
+    {
+      // 300,002 bytes put the cut inside a three-byte character.
+      case: "without splitting a character when no line break is in reach",
+      fullOutput: `${"\u20ac".repeat(100_000)}ab`,
+      writeFile: true,
+      firstLine: /^\[\.\.\. \d+ bytes of earlier output omitted \.\.\.\]$/,
+      lastLine: /^\u20ac+ab$/,
+    },
+    {
+      case: "when its file cannot be read",
+      fullOutput: buildLogLines(20_000),
+      writeFile: false,
+      firstLine: /^build log line 1$/,
+      lastLine: /^\[\.\.\. \d+ bytes of later output omitted \.\.\.\]$/,
+    },
+  ])("marks a persisted Bash output $case", ({ fullOutput, writeFile, firstLine, lastLine }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const toolResultsDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-tool-results-",
+      });
+      const persistedOutputPath = NodePath.join(toolResultsDir, "b3k9x2m1q.txt");
+      if (writeFile) yield* fileSystem.writeFileString(persistedOutputPath, fullOutput);
+      const bashToolUseId = "toolu_01BashPersistedOutputCut";
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Build it.");
+      yield* h.claude.emitAll([
+        F.assistantToolUse({
+          id: bashToolUseId,
+          name: "Bash",
+          input: { command: "seq 1 20000 | sed 's/^/build log line /'" },
+        }),
+        F.toolResult(
+          {
+            toolUseId: bashToolUseId,
+            content: `<persisted-output>\nOutput too large. Full output saved to: ${persistedOutputPath}\n</persisted-output>`,
+          },
+          {
+            toolUseResult: {
+              stdout: fullOutput.slice(0, 30_000),
+              stderr: "",
+              interrupted: false,
+              isImage: false,
+              noOutputExpected: false,
+              persistedOutputPath,
+              persistedOutputSize: Buffer.byteLength(fullOutput),
+            },
+          },
+        ),
+        F.result({ result: "Built." }),
+      ]);
+      yield* h.awaitTerminal(1);
+
+      const bash = h.harness
+        .eventsOf("turn_item.updated")
+        .findLast((event) => event.turnItem.nativeItemRef?.nativeId === bashToolUseId);
+      const output =
+        bash?.turnItem.type === "command_execution" ? (bash.turnItem.output ?? "") : "";
+      const lines = output.split("\n");
+      assert.match(lines.at(0) ?? "", firstLine);
+      assert.match(lines.at(-1) ?? "", lastLine);
+      assert.notInclude(output, "\ufffd");
+      // A detail read keeps the first 256 KiB, so a longer output would lose its end.
+      assert.isAtMost(Buffer.byteLength(output), 256 * 1024);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "delivered",
+      handback: "ran",
+      isError: false,
+      text: `This agent's report was delivered to you as a message from "agent" (its SubagentHandback call). Read it there; it is not repeated here.`,
+      expected: "## Report",
+    },
+    { name: "failed", handback: "ran", isError: true, text: "Boom.", expected: "Boom." },
+    { name: "refused", handback: "refused", isError: false, text: "Final.", expected: "Final." },
+    {
+      name: "cancelled",
+      handback: "cancelled",
+      isError: false,
+      text: "Final.",
+      expected: "Final.",
+    },
+  ] as const)(
+    "shows a SubagentHandback report instead of the Agent result's pointer ($name)",
+    (testCase) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const launchId = `toolu-handback-launch-${testCase.name}`;
+        const handbackId = `toolu-handback-${testCase.name}`;
+        yield* h.startTurn("Delegate this task.");
+        yield* h.claude.emitAndWait(
+          subagentStarted({ taskId: `agent-handback-${testCase.name}`, toolUseId: launchId }),
+        );
+        yield* h.claude.emitAndWait(
+          F.assistantToolUse(
+            { id: handbackId, name: "SubagentHandback", input: { message: "## Report" } },
+            { parentToolUseId: launchId },
+          ),
+        );
+        if (testCase.handback !== "ran") {
+          yield* h.claude.emitAndWait(
+            F.toolResult(
+              {
+                toolUseId: handbackId,
+                content: "Permission denied.",
+                ...(testCase.handback === "refused" ? { isError: true } : {}),
+              },
+              {
+                parentToolUseId: launchId,
+                ...(testCase.handback === "cancelled"
+                  ? {
+                      toolResultMeta: [{ id: handbackId, non_execution_kind: "cancelled" }],
+                    }
+                  : {}),
+              },
+            ),
+          );
+        }
+        yield* h.claude.emit(
+          F.toolResult({
+            toolUseId: launchId,
+            content: testCase.text,
+            ...(testCase.isError ? { isError: true } : {}),
+          }),
+        );
+        const settled = yield* h.harness.awaitEventOf(
+          "subagent.updated",
+          (e) => e.subagent.status !== "running",
+        );
+        assert.equal(settled.subagent.result, testCase.expected, testCase.name);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

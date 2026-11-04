@@ -94,16 +94,21 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapter.resolveMod
   }) {
     const { fileSystem, path, homePath, customHome, cwd } = input;
     const resolveSettings = input.resolveSettings ?? resolveClaudeSettings;
-    const readBypassSettings = (filePath: string) =>
+    const readBypassSettings = (filePath: string, emptyIsUnset = false) =>
       fileSystem.readFileString(filePath).pipe(
-        Effect.flatMap(decodeClaudeBypassSettings),
+        Effect.flatMap((text) =>
+          emptyIsUnset && text.trim() === ""
+            ? Effect.succeed({} as typeof ClaudeBypassSettings.Type)
+            : decodeClaudeBypassSettings(text),
+        ),
         Effect.catchReason("PlatformError", "NotFound", () =>
           Effect.succeed({} as typeof ClaudeBypassSettings.Type),
         ),
       );
     // resolveSettings does not initialize remote-cache eligibility in the SDK host.
     // Keep the payload intact so the SDK also honors managedSourcesBehavior.
-    const remote = yield* readBypassSettings(path.join(homePath, "remote-settings.json"));
+    // Claude CLI truncates remote-settings.json before rewriting it; empty is not a policy.
+    const remote = yield* readBypassSettings(path.join(homePath, "remote-settings.json"), true);
     const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
     const resolved = yield* Effect.tryPromise({
       try: () =>
