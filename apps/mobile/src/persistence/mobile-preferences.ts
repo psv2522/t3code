@@ -146,6 +146,9 @@ export interface Preferences {
   readonly liveActivitiesEnabled?: boolean;
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   readonly notificationsOnlyWhenNeeded?: boolean;
+  /** Android: keep environment connections open in the background to show agent progress. */
+  readonly backgroundWatchEnabled?: boolean;
+  readonly backgroundWatchAlerts?: boolean;
   readonly themeId?: MobileThemeId;
   readonly lightThemeId?: MobileThemeId;
   readonly darkThemeId?: MobileThemeId;
@@ -275,6 +278,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
     notificationsOnlyWhenNeeded?: boolean;
+    backgroundWatchEnabled?: boolean;
+    backgroundWatchAlerts?: boolean;
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
@@ -372,6 +377,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.notificationsOnlyWhenNeeded === "boolean") {
     preferences.notificationsOnlyWhenNeeded = parsed.notificationsOnlyWhenNeeded;
+  }
+  if (typeof parsed.backgroundWatchEnabled === "boolean") {
+    preferences.backgroundWatchEnabled = parsed.backgroundWatchEnabled;
+  }
+  if (typeof parsed.backgroundWatchAlerts === "boolean") {
+    preferences.backgroundWatchAlerts = parsed.backgroundWatchAlerts;
   }
   if (
     typeof parsed.themeId === "string" &&
