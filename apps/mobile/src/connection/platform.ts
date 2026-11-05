@@ -34,6 +34,7 @@ import {
   type MobileApplicationActiveWakeup,
 } from "./app-state-wakeups";
 import { createMobileNetworkState } from "./network-state";
+import { isBackgroundWatchActive, subscribeConnectionNudges } from "./background-watch";
 import * as ConnectionStorage from "./storage";
 
 const mobileNetworkState = createMobileNetworkState({
@@ -44,6 +45,17 @@ const mobileNetworkState = createMobileNetworkState({
 
 const layerConnectivity = mobileNetworkState.layerConnectivity;
 const networkPathChanges = mobileNetworkState.networkPathChanges;
+
+const backgroundWatchNudges = Stream.callback<"network-changed">((queue) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      subscribeConnectionNudges(() => {
+        Queue.offerUnsafe(queue, "network-changed");
+      }),
+    ),
+    (unsubscribe) => Effect.sync(unsubscribe),
+  ).pipe(Effect.asVoid),
+);
 
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
@@ -66,7 +78,11 @@ const layerWakeups = Wakeups.layer({
                 cancelPause();
                 pauseTimer = setTimeout(() => {
                   pauseTimer = undefined;
-                  if (AppState.currentState === "background" && !isForegroundHandoffActive()) {
+                  if (
+                    AppState.currentState === "background" &&
+                    !isForegroundHandoffActive() &&
+                    !isBackgroundWatchActive()
+                  ) {
                     Queue.offerUnsafe(queue, "application-background");
                   }
                 }, ANDROID_BACKGROUND_PAUSE_AFTER_MS);
@@ -97,6 +113,7 @@ const layerWakeups = Wakeups.layer({
         Stream.map(() => "credentials-changed" as const),
       ),
       networkPathChanges,
+      backgroundWatchNudges,
     ],
     { concurrency: "unbounded" },
   ),
