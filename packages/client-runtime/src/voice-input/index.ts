@@ -20,6 +20,7 @@ export {
   getCloudSpeechKeys,
   getCloudSpeechModels,
   requireCloudSpeechKey,
+  setCloudSpeechEndpoint,
   setCloudSpeechKey,
   startOpenRouterSignIn,
   finishOpenRouterSignIn,

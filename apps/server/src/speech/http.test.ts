@@ -83,6 +83,7 @@ const makeCloudSpeech = (overrides: Partial<CloudSpeech.CloudSpeech["Service"]> 
         }),
       models: Effect.succeed([]),
       setKey: () => Effect.void,
+      setCustomUrl: () => Effect.void,
       transcribe: () => Effect.succeed(""),
       ...overrides,
     }),
