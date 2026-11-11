@@ -8,6 +8,10 @@ export function cloudSpeechDisclosure(
   environment: string,
   resolve: M = mFallback,
 ) {
+  if (provider === "custom")
+    return resolve(
+      msg`After you stop, ${{ environment }} sends your recording and vocabulary hints, including project names, to the speech server set up on it.`,
+    );
   return provider === "openrouter"
     ? resolve(
         msg`After you stop, ${{ environment }} sends the recording to OpenRouter. OpenRouter chooses who runs your model. T3 requests zero data retention; your OpenRouter account may allow safety retention.`,
