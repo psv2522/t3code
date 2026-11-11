@@ -17,6 +17,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type CloudSpeechKeyProvider,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
   type EnvironmentId,
@@ -313,7 +314,7 @@ export const cancelVoiceModelDownload = createRuntimeCommand(connectionAtomRunti
 
 interface CloudKeyTarget {
   readonly prepared: PreparedConnection;
-  readonly provider: CloudSpeechProvider;
+  readonly provider: CloudSpeechKeyProvider;
   readonly value: SettingsSecretValue | null;
 }
 

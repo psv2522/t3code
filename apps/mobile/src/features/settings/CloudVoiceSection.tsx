@@ -1,7 +1,7 @@
 import { T, useGT, useMessages, plural, part } from "gt-react-native";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { cloudSpeechDisclosure } from "@t3tools/shared/speechCopy";
-import { setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
+import { setCloudSpeechEndpoint, setCloudSpeechKey } from "@t3tools/client-runtime/voice-input";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { VoiceStatusRow } from "./VoiceModelSection";
 import { CatalogPicker } from "./CatalogPicker";
@@ -17,9 +17,11 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechProvider,
   CloudSpeechApiKey,
+  CloudSpeechEndpoint,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   type CloudSpeechModelId,
   isSecretReference,
+  type CloudSpeechKeyProvider,
   type CloudSpeechModel,
   type SecretProviderId,
   type SettingsSecretValue,
@@ -32,6 +34,7 @@ import { ScrollView, TextInput, View } from "react-native";
 import { Sheet } from "../../components/ui/Sheet";
 import * as Dialog from "../../components/ui/Dialog";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -51,6 +54,7 @@ import {
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 type Props = { environment: EnvironmentPresentation; active: CloudDestination | null };
 const isApiKey = Schema.is(CloudSpeechApiKey);
+const isEndpoint = Schema.is(CloudSpeechEndpoint);
 
 /** The cloud method row for one environment; opens the provider sheet. */
 export function CloudVoiceChoice({
@@ -164,6 +168,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
   const [draft, setDraft] = useState("");
+  const [urlDraft, setUrlDraft] = useState("");
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const sources =
     canUseReferences &&
@@ -192,7 +197,11 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
       );
     }
   };
-  const edit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const editCustom = (enable: boolean) => {
+    setUrlDraft(environment.serverConfig?.settings.cloudSpeechCustomUrl ?? "");
+    setEditing({ provider: "custom", enable });
+  };
+  const edit = (provider: CloudSpeechKeyProvider, enable: boolean) => {
     const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -206,8 +215,28 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     setDraft("");
     setEditing(null);
   };
+  const changeUrl = async (value: string | null) => {
+    if (!connection || !canManage || saving) return;
+    const commit =
+      value !== null && (editing?.enable ?? false) ? pendingCloudVoiceChoice(id, "custom") : null;
+    setSaving(true);
+    try {
+      await runSpeech(setCloudSpeechEndpoint(connection, value));
+    } catch {
+      setSaving(false);
+      Dialog.alert(
+        gt`Could not update the speech server`,
+        gt`Check the environment connection and your settings permissions.`,
+      );
+      return;
+    }
+    setSaving(false);
+    if (commit) enable(commit);
+    reload();
+    onClose();
+  };
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechKeyProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {
@@ -262,12 +291,26 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
               const routed = provider === "openrouter";
               const key = saved[provider];
               const isActive = active?.provider === provider;
+              const custom = provider === "custom";
               return (
                 <ListChoiceRow
                   key={provider}
                   label={label}
                   leading={
-                    <ProviderIcon provider={provider === "openai" ? "codex" : provider} size={20} />
+                    custom ? (
+                      <SymbolView
+                        name="server.rack"
+                        size={20}
+                        tintColorClassName="accent-icon"
+                        type="monochrome"
+                        weight="regular"
+                      />
+                    ) : (
+                      <ProviderIcon
+                        provider={provider === "openai" ? "codex" : provider}
+                        size={20}
+                      />
+                    )
                   }
                   selected={isActive}
                   separated={index > 0}
@@ -275,18 +318,28 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
                   description={
                     key === undefined
                       ? gt`Update the environment to use this provider`
-                      : isActive && key && canManage
-                        ? gt`Tap to manage key`
-                        : key
-                          ? gt`API key saved`
+                      : custom
+                        ? key
+                          ? isActive && canManage
+                            ? gt`Tap to manage the server URL`
+                            : gt`Server URL saved`
                           : canManage
-                            ? gt`Add an API key to use this provider`
-                            : gt`Ask an environment administrator to add an API key`
+                            ? gt`Add the URL of an OpenAI-compatible speech server`
+                            : gt`Ask an environment administrator to set a server URL`
+                        : isActive && key && canManage
+                          ? gt`Tap to manage key`
+                          : key
+                            ? gt`API key saved`
+                            : canManage
+                              ? gt`Add an API key to use this provider`
+                              : gt`Ask an environment administrator to add an API key`
                   }
                   onPress={() => {
-                    if (!key) return edit(provider, true);
+                    if (custom && canManage) return editCustom(!isActive);
+                    if (custom && !key) return;
+                    if (!key) return provider === "custom" ? undefined : edit(provider, true);
                     if (isActive) {
-                      if (canManage) edit(provider, false);
+                      if (canManage && provider !== "custom") edit(provider, false);
                       return;
                     }
                     Dialog.confirm({
@@ -331,6 +384,67 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
         </>
       );
 
+    if (editing.provider === "custom") {
+      const url = urlDraft.trim();
+      const stored = environment.serverConfig?.settings.cloudSpeechCustomUrl ?? "";
+      const isActive = active?.provider === "custom";
+      const valid = isEndpoint(url) && (!isActive || url !== stored);
+      return (
+        <>
+          <Text className="px-2 text-sm text-foreground-muted">
+            {cloudSpeechDisclosure("custom", environment.label, messages)}
+          </Text>
+          {canManage ? (
+            <ListSection
+              title={gt`Server URL`}
+              footer={gt`An OpenAI-compatible server reachable from ${{ environment: environment.label }}. Recordings are posted to its /audio/transcriptions endpoint.`}
+            >
+              <View className="px-4 py-3">
+                <TextInput
+                  accessibilityLabel={gt`Speech server URL`}
+                  placeholder="http://127.0.0.1:8765/v1"
+                  keyboardType="url"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete="off"
+                  importantForAutofill="no"
+                  maxLength={2048}
+                  editable={!saving}
+                  returnKeyType="done"
+                  onSubmitEditing={() => valid && void changeUrl(url)}
+                  value={urlDraft}
+                  onChangeText={setUrlDraft}
+                  className="rounded-lg bg-background px-3 py-2 text-foreground"
+                />
+              </View>
+            </ListSection>
+          ) : null}
+          {canManage ? (
+            <ListSection>
+              <ListActionRow
+                label={isActive ? gt`Save` : gt`Save and enable`}
+                loading={saving}
+                disabled={!valid}
+                onPress={() => void changeUrl(url)}
+              />
+              {stored ? (
+                <Separated>
+                  <ListActionRow
+                    tone="danger"
+                    label={gt`Remove server URL`}
+                    disabled={saving}
+                    onPress={() => void changeUrl(null)}
+                  />
+                </Separated>
+              ) : null}
+            </ListSection>
+          ) : null}
+          <ListSection>
+            <ListActionRow label={gt`Back to providers`} disabled={saving} onPress={reset} />
+          </ListSection>
+        </>
+      );
+    }
     const provider = editing.provider;
     const label = CLOUD_SPEECH_LABELS[provider];
     const company = CLOUD_SPEECH_PROVIDER_NAMES[provider];

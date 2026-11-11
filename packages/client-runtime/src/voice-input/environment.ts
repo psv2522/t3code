@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import type {
   CloudSpeechModelId,
+  CloudSpeechKeyProvider,
   CloudSpeechProvider,
   EnvironmentSpeechModelDownload,
   SettingsSecretValue,
@@ -120,9 +121,18 @@ export const requireCloudSpeechKey = (
     ),
   );
 
+export const setCloudSpeechEndpoint = (prepared: PreparedConnection, url: string | null) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.setCloudEndpoint(),
+    run: ({ client, headers }) => client.setCloudEndpoint({ headers, payload: { url } }),
+  });
+
 export const setCloudSpeechKey = (
   prepared: PreparedConnection,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechKeyProvider,
   key: SettingsSecretValue | null,
 ) =>
   request({

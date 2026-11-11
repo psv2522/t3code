@@ -67,6 +67,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        custom: false,
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -281,3 +282,56 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     expect(wav.readInt16LE(46)).toBe(16384);
   }),
 );
+
+it.effect("posts to the saved local server URL without credentials and rejects a changed URL", () =>
+  Effect.gen(function* () {
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+    );
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: " hello " }));
+    const transcribe = () =>
+      service
+        .transcribe("custom", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "en",
+          speechCustomWords: [{ term: "T3 Code", aliases: [] }],
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(yield* Effect.flip(transcribe())).toMatchObject({
+      provider: "custom",
+      reason: "missing-key",
+    });
+    yield* service.setCustomUrl("http://127.0.0.1:8765/v1/");
+    expect((yield* service.configured).custom).toBe(true);
+    expect(yield* transcribe()).toBe("hello");
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(String(url)).toBe("http://127.0.0.1:8765/v1/audio/transcriptions");
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBeNull();
+    const form = init?.body as FormData;
+    expect(form.get("language")).toBe("en");
+    expect(form.get("prompt")).toBe("T3 Code");
+    expect([...form.keys()].at(-1)).toBe("file");
+    upstream.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect(yield* Effect.flip(transcribe())).toMatchObject({ reason: "unavailable" });
+    yield* service.setCustomUrl(null);
+    expect((yield* service.configured).custom).toBe(false);
+  }),
+);
+
+it("derives the transcription URL from a base or full endpoint", () => {
+  expect(CloudSpeech.customTranscriptionUrl("http://localhost:1/v1")).toBe(
+    "http://localhost:1/v1/audio/transcriptions",
+  );
+  expect(CloudSpeech.customTranscriptionUrl("http://localhost:1/audio/transcriptions?x=1")).toBe(
+    "http://localhost:1/audio/transcriptions",
+  );
+  expect(CloudSpeech.customTranscriptionUrl("file:///etc/passwd")).toBeNull();
+});

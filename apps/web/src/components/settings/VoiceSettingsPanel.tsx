@@ -1475,7 +1475,8 @@ export function VoiceSettingsPanel() {
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
-  const manageLabel = gt`Manage key`;
+  const manageLabel =
+    destination.cloudProvider === "custom" ? gt`Manage server` : gt`Manage key`;
   const chosenEnvironment = environments.find(
     (environment) => environment.environmentId === destination.environmentId,
   );

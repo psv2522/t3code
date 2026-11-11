@@ -18,6 +18,7 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
+  CloudSpeechKeyProvider,
   CloudSpeechProvider,
   isSecretReference,
   type CloudSpeechModel,
@@ -976,7 +977,7 @@ export function CloudVoiceScreen() {
   const canUseReferences = useEnvironmentScope(environmentId, AuthProvidersManageScope);
 
   const [editing, setEditing] = useState<{
-    readonly provider: CloudSpeechProvider;
+    readonly provider: CloudSpeechKeyProvider;
     readonly enable: boolean;
   } | null>(null);
   const catalogAtom = cloudVoiceModelsAtom(
@@ -1018,7 +1019,7 @@ export function CloudVoiceScreen() {
     }
   };
 
-  const beginEdit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const beginEdit = (provider: CloudSpeechKeyProvider, enable: boolean) => {
     const stored = serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -1031,7 +1032,7 @@ export function CloudVoiceScreen() {
   };
 
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechKeyProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {
@@ -1087,7 +1088,7 @@ export function CloudVoiceScreen() {
         <GroupedSection
           footer={m(msg`Audio is sent through ${{ environment: envLabel }} using its API key.`)}
         >
-          {CloudSpeechProvider.literals.map((provider) => {
+          {CloudSpeechKeyProvider.literals.map((provider) => {
             const label = CLOUD_SPEECH_LABELS[provider];
             const routed = provider === "openrouter";
             const key = saved[provider];
