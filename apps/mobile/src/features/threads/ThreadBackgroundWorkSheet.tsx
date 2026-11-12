@@ -129,8 +129,9 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     );
   };
   return (
-    <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title={gt`Background work`} onClose={() => navigation.goBack()} />
+    // Material sheet drags follow the first nested-scrolling native view, and the Android
+    // header's Compose button is one, so Android renders content first and reverses the column.
+    <View collapsable={false} className="flex-1 bg-sheet android:flex-col-reverse">
       <ScreenContent>
         <ScrollView
           nestedScrollEnabled
@@ -299,6 +300,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           ) : null}
         </ScrollView>
       </ScreenContent>
+      <SheetHeader title={gt`Background work`} onClose={() => navigation.goBack()} />
     </View>
   );
 }
