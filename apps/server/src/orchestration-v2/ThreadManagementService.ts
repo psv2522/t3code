@@ -1675,7 +1675,10 @@ const make = Effect.gen(function* () {
               : (yield* orchestrator.getThreadRecords(input.threadId, ["providerTurns"], {
                   providerTurnAttemptId: target.activeAttemptId,
                 })).providerTurns.findLast(
-                  (turn) => !isActiveRun(target) || turn.status === "running",
+                  (turn) =>
+                    !isActiveRun(target) ||
+                    target.status === "running" ||
+                    turn.status === "running",
                 );
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
