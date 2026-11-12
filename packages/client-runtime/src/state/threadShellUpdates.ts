@@ -5,6 +5,7 @@ import type {
   ReorderActiveThreadInput,
   ReorderPinnedThreadInput,
   SetThreadAutoSettleInput,
+  SetThreadRuntimeModeInput,
   SnoozeThreadInput,
   UnsettleThreadInput,
   UpdateThreadMetadataInput,
@@ -108,3 +109,7 @@ export const reorderActive =
 export const setModelSelection =
   (input: Required<Pick<UpdateThreadMetadataInput, "modelSelection">>): ThreadShellUpdate =>
   (thread) => ({ ...thread, modelSelection: input.modelSelection });
+
+export const setRuntimeMode =
+  (input: Pick<SetThreadRuntimeModeInput, "runtimeMode">): ThreadShellUpdate =>
+  (thread) => ({ ...thread, runtimeMode: input.runtimeMode });

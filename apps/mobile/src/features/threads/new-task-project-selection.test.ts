@@ -221,13 +221,99 @@ describe("newTaskDestination", () => {
 describe("resolveNewTaskScratchOption", () => {
   const environmentId = EnvironmentId.make("environment");
   const otherId = EnvironmentId.make("other");
+  const configs = new Map([[environmentId, { scratchWorkspaceRoot: "/scratch" }]]);
 
-  it("keeps the selected environment when every offering environment is connected", () => {
+  it("offers the option from the cached config while the environment is still connecting", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [{ environmentId, isEnabled: true, connectionState: "connecting" }],
+        serverConfigs: configs,
+        selectedEnvironmentId: null,
+      }),
+    ).toEqual({ environmentId, status: "pending" });
+  });
+
+  it("becomes ready without changing environment once connected", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [{ environmentId, isEnabled: true, connectionState: "connected" }],
+        serverConfigs: configs,
+        selectedEnvironmentId: null,
+      }),
+    ).toEqual({ environmentId, status: "ready" });
+  });
+
+  it("reserves the option before any config arrives, so the list never shifts", () => {
+    for (const connectionState of ["connecting", "connected", "offline"] as const) {
+      expect(
+        resolveNewTaskScratchOption({
+          environments: [{ environmentId, isEnabled: true, connectionState }],
+          serverConfigs: new Map(),
+          selectedEnvironmentId: null,
+        }),
+      ).toEqual({ environmentId, status: "pending" });
+    }
+  });
+
+  it("keeps the option, unavailable, once every connected environment reports no scratch root", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [{ environmentId, isEnabled: true, connectionState: "connected" }],
+        serverConfigs: new Map([[environmentId, {}]]),
+        selectedEnvironmentId: null,
+      }),
+    ).toEqual({ environmentId, status: "unavailable" });
     expect(
       resolveNewTaskScratchOption({
         environments: [
-          { environmentId: otherId, connectionState: "connected" },
-          { environmentId, connectionState: "connected" },
+          { environmentId, isEnabled: true, connectionState: "connected" },
+          { environmentId: otherId, isEnabled: true, connectionState: "connecting" },
+        ],
+        serverConfigs: new Map([[environmentId, {}]]),
+        selectedEnvironmentId: null,
+      }),
+    ).toEqual({ environmentId, status: "pending" });
+  });
+
+  it("ignores disabled and unsupported environments, which never report a config", () => {
+    const disabledId = EnvironmentId.make("disabled");
+    const environments = [
+      { environmentId, isEnabled: true, connectionState: "connected" as const },
+      { environmentId: otherId, isEnabled: true, connectionState: "unsupported" as const },
+      { environmentId: disabledId, isEnabled: false, connectionState: "available" as const },
+    ];
+    expect(
+      resolveNewTaskScratchOption({
+        environments,
+        serverConfigs: new Map([[environmentId, {}]]),
+        selectedEnvironmentId: null,
+      }),
+    ).toEqual({ environmentId, status: "unavailable" });
+    expect(
+      resolveNewTaskScratchOption({
+        environments: environments.slice(1),
+        serverConfigs: new Map(),
+        selectedEnvironmentId: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("offers nothing without an environment", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [],
+        serverConfigs: new Map(),
+        selectedEnvironmentId: null,
+      }),
+    ).toBeNull();
+  });
+
+  it("prefers a connected environment over the selected one that is still reconnecting", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [
+          { environmentId, isEnabled: true, connectionState: "reconnecting" },
+          { environmentId: otherId, isEnabled: true, connectionState: "connected" },
         ],
         serverConfigs: new Map([
           [environmentId, { scratchWorkspaceRoot: "/scratch" }],
@@ -235,6 +321,22 @@ describe("resolveNewTaskScratchOption", () => {
         ]),
         selectedEnvironmentId: environmentId,
       }),
-    ).toEqual({ environmentId, ready: true });
+    ).toEqual({ environmentId: otherId, status: "ready" });
+  });
+
+  it("keeps the selected environment when every offering environment is connected", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [
+          { environmentId: otherId, isEnabled: true, connectionState: "connected" },
+          { environmentId, isEnabled: true, connectionState: "connected" },
+        ],
+        serverConfigs: new Map([
+          [environmentId, { scratchWorkspaceRoot: "/scratch" }],
+          [otherId, { scratchWorkspaceRoot: "/other-scratch" }],
+        ]),
+        selectedEnvironmentId: environmentId,
+      }),
+    ).toEqual({ environmentId, status: "ready" });
   });
 });
