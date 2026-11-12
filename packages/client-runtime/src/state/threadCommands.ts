@@ -415,7 +415,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     setRuntimeMode: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-runtime-mode",
-      execute: setThreadRuntimeMode,
+      execute: withShellReceipt(setThreadRuntimeMode),
       scheduler,
       concurrency,
     }),
@@ -717,6 +717,10 @@ export function createThreadEnvironmentAtoms<R, E>(
     setModelSelection: optimistic.wrap(commands.setModelSelection, (thread, input) => ({
       ...thread,
       modelSelection: input.modelSelection,
+    })),
+    setRuntimeMode: optimistic.wrap(commands.setRuntimeMode, (thread, input) => ({
+      ...thread,
+      runtimeMode: input.runtimeMode,
     })),
   };
 }
