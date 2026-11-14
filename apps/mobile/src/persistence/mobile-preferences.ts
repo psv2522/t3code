@@ -1,4 +1,6 @@
 import { ReadAloudSettings } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import { stampMobilePreferencesPatch } from "../state/settings-sync.logic";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -132,6 +134,8 @@ const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
+  readonly settingsSyncEnabled?: boolean;
+  readonly settingsSyncTimestamps?: Readonly<Record<string, number>>;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
@@ -252,6 +256,8 @@ const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     readAloud?: ReadAloudSettings;
+    settingsSyncEnabled?: boolean;
+    settingsSyncTimestamps?: Readonly<Record<string, number>>;
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
     sharedSlotTab?: "pullRequests" | "issues";
@@ -314,6 +320,20 @@ function sanitizePreferences(parsed: Preferences): Preferences {
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
 
+  if (typeof parsed.settingsSyncEnabled === "boolean") {
+    preferences.settingsSyncEnabled = parsed.settingsSyncEnabled;
+  }
+  if (
+    typeof parsed.settingsSyncTimestamps === "object" &&
+    parsed.settingsSyncTimestamps !== null &&
+    !Array.isArray(parsed.settingsSyncTimestamps)
+  ) {
+    preferences.settingsSyncTimestamps = Object.fromEntries(
+      Object.entries(parsed.settingsSyncTimestamps).filter(
+        ([, value]) => typeof value === "number" && Number.isFinite(value) && value >= 0,
+      ),
+    );
+  }
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
     preferences.hiddenNavigationTabs = parsed.hiddenNavigationTabs.filter(
       (tab): tab is string => typeof tab === "string",
@@ -731,7 +751,11 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               try: () => transform(current),
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
             });
-            const next: Preferences = { ...current, ...patch };
+            const next = stampMobilePreferencesPatch(
+              current,
+              patch,
+              yield* Clock.currentTimeMillis,
+            );
             const payload = yield* encode(PREFERENCES_KEY, next);
             yield* saveJson(payload);
             return next;
