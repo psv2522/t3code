@@ -113,6 +113,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`locale`,
     msg({ context: "settings search keyword" })`translation`,
     msg({ context: "settings search keyword" })`english`,
+    msg({ context: "settings search keyword" })`sync settings across devices`,
+    msg({ context: "settings search keyword" })`sync preferences desktop mobile newest change`,
     msg({ context: "settings search keyword" })`project grouping`,
     msg({ context: "settings search keyword" })`group projects`,
     msg({ context: "settings search keyword" })`organization`,
