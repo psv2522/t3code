@@ -1,3 +1,4 @@
+import { mergeSyncedClientSettings } from "./syncedClientSettings.ts";
 import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
   codexMcpToolApprovalKey,
@@ -445,6 +446,7 @@ export function applyServerSettingsPatch(
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
+    syncedClientSettings,
     ...patchForMerge
   } = patch;
   let codexMcpToolApprovals = current.codexMcpToolApprovals;
@@ -558,6 +560,14 @@ export function applyServerSettingsPatch(
         : setAgentMcpServerOff.off
           ? [...disabled, setAgentMcpServerOff.name]
           : disabled.filter((name) => name !== setAgentMcpServerOff.name),
+    ...(syncedClientSettings === undefined
+      ? {}
+      : {
+          syncedClientSettings: mergeSyncedClientSettings(
+            current.syncedClientSettings ?? {},
+            syncedClientSettings,
+          ),
+        }),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

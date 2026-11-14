@@ -74,3 +74,13 @@ export function revokeToolApprovalWrites(
     patch: { revokeCodexMcpToolApprovals: approvals },
   }));
 }
+
+export function supportsClientSettingsSync(environment: {
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+  readonly serverConfig: { readonly settings: ServerSettings } | null;
+}): boolean {
+  return (
+    supportsSharedSettingsSync(environment) &&
+    environment.serverConfig?.settings.syncedClientSettings !== undefined
+  );
+}
