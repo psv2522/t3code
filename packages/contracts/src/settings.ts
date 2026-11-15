@@ -631,6 +631,7 @@ export const ClientSettingsSchema = Schema.Struct({
   voiceMicrophones: Schema.Array(VoiceMicrophoneEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  voiceInputEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   readAloud: ReadAloudPreference,
   speechLanguage: SpeechLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
@@ -2594,6 +2595,7 @@ export const ClientSettingsPatch = Schema.Struct({
   timestampFormat: Schema.optionalKey(TimestampFormat),
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),
+  voiceInputEnabled: Schema.optionalKey(Schema.Boolean),
   voiceShortcutMode: Schema.optionalKey(VoiceShortcutMode),
   readAloud: Schema.optionalKey(ReadAloudSettings),
   speechLanguage: Schema.optionalKey(SpeechLanguage),

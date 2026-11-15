@@ -1475,8 +1475,7 @@ export function VoiceSettingsPanel() {
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
-  const manageLabel =
-    destination.cloudProvider === "custom" ? gt`Manage server` : gt`Manage key`;
+  const manageLabel = destination.cloudProvider === "custom" ? gt`Manage server` : gt`Manage key`;
   const chosenEnvironment = environments.find(
     (environment) => environment.environmentId === destination.environmentId,
   );
@@ -1488,6 +1487,7 @@ export function VoiceSettingsPanel() {
     (environment) => environment.environmentId === destination.localDefaultEnvironmentId,
   );
   const model = prepared && modelStatus?.supported ? modelStatus : null;
+  const whenOff = settings.voiceInputEnabled ? {} : { inert: true, className: "opacity-50" };
   const advancedTargetIds = [
     "voice-input",
     "voice-microphone",
@@ -1525,7 +1525,23 @@ export function VoiceSettingsPanel() {
         "speech-correction-word": cleanupEnabled ? undefined : "speech-post-processing",
       }}
     >
-      <SettingsSection id="voice-transcription" title={gt`Transcription`}>
+      <SettingsSection title={gt`Voice input`} hideTitle>
+        <SettingsRow
+          {...setting("voice-input-enabled")}
+          description={gt`Show the microphone button and allow the dictation shortcut.`}
+          control={
+            <Switch
+              aria-label={gt`Voice input`}
+              checked={settings.voiceInputEnabled}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ voiceInputEnabled: checked })
+              }
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="voice-transcription" title={gt`Transcription`} {...whenOff}>
         <SettingsRow
           {...setting("voice-transcription-destination")}
           title={gt`Transcribe with`}

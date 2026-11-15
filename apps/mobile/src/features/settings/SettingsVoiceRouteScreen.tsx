@@ -44,9 +44,11 @@ import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActi
 import { SettingsDragHandle } from "./components/SettingsDragHandle";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import {
   deviceMicrophoneOrder,
   localVoiceTranscriberAtom,
+  useGlobalVoiceInput,
 } from "../voice-input/VoiceInputProvider";
 
 type MicrophonePermission = "checking" | "granted" | "ask" | "denied";
@@ -246,6 +248,12 @@ export function SettingsVoiceRouteScreen() {
       environment.serverConfig?.environment.capabilities.cloudVoiceTranscription === true,
   );
   const insets = useSafeAreaInsets();
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const voiceInputEnabled =
+    !AsyncResult.isSuccess(preferencesResult) ||
+    preferencesResult.value.voiceInputEnabled !== false;
+  const voice = useGlobalVoiceInput();
   const { permission, request: requestPermission } = useMicrophonePermission();
   const destination = grant?.destination;
   const status = !destination ? (
@@ -278,75 +286,96 @@ export function SettingsVoiceRouteScreen() {
         contentContainerClassName="gap-3 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title={gt`Transcribe on`}>
-          <ListChoiceRow
-            label={gt`This device`}
-            description={gt`Audio stays on this device and is transcribed here.`}
-            selected={!grant && !sheetEnvironment}
-            onPress={() => {
-              setCloudSheet(null);
-              saveDestination(null);
+        <SettingsSection>
+          <SettingsSwitchRow
+            icon="mic"
+            label={gt`Voice input`}
+            subtitle={gt`Show the microphone button.`}
+            value={voiceInputEnabled}
+            onValueChange={(value) => {
+              if (!value) voice.cancel();
+              savePreferences({ voiceInputEnabled: value });
             }}
           />
-          {hasEnvironmentVoiceCapture &&
-            environments.map((environment) => (
-              <EnvironmentChoice
-                key={environment.environmentId}
-                environment={environment}
-                selected={
-                  sheetEnvironment
-                    ? sheetEnvironment.environmentId === environment.environmentId
-                    : grant?.destination.environmentId === environment.environmentId
-                }
-                onCloudOnly={() => setCloudSheet(environment.environmentId)}
-              />
-            ))}
-          {isReady && grant && !grantEnvironment ? (
+        </SettingsSection>
+        <View
+          pointerEvents={voiceInputEnabled ? "auto" : "none"}
+          accessibilityElementsHidden={!voiceInputEnabled}
+          importantForAccessibility={voiceInputEnabled ? "auto" : "no-hide-descendants"}
+          className={cn("gap-3", !voiceInputEnabled && "opacity-50")}
+        >
+          <SettingsSection title={gt`Transcribe on`}>
             <ListChoiceRow
-              label={gt`Previously selected environment`}
-              description={gt`No longer paired`}
-              separated
-              selected
-              disabled
-              onPress={() => {}}
+              label={gt`This device`}
+              description={gt`Audio stays on this device and is transcribed here.`}
+              selected={!grant && !sheetEnvironment}
+              onPress={() => {
+                setCloudSheet(null);
+                saveDestination(null);
+              }}
+            />
+            {hasEnvironmentVoiceCapture &&
+              environments.map((environment) => (
+                <EnvironmentChoice
+                  key={environment.environmentId}
+                  environment={environment}
+                  selected={
+                    sheetEnvironment
+                      ? sheetEnvironment.environmentId === environment.environmentId
+                      : grant?.destination.environmentId === environment.environmentId
+                  }
+                  onCloudOnly={() => setCloudSheet(environment.environmentId)}
+                />
+              ))}
+            {isReady && grant && !grantEnvironment ? (
+              <ListChoiceRow
+                label={gt`Previously selected environment`}
+                description={gt`No longer paired`}
+                separated
+                selected
+                disabled
+                onPress={() => {}}
+              />
+            ) : null}
+          </SettingsSection>
+          {status ? (
+            <SettingsSection
+              footer={!grant && transcriber === null ? m(UNAVAILABLE_EXPLANATION) : undefined}
+            >
+              {status}
+            </SettingsSection>
+          ) : null}
+          {sheetEnvironment ? (
+            <CloudVoiceSheet
+              environment={sheetEnvironment}
+              active={
+                destination?.kind === "cloud" &&
+                destination.environmentId === sheetEnvironment.environmentId
+                  ? destination
+                  : null
+              }
+              onClose={() => setCloudSheet(null)}
             />
           ) : null}
-        </SettingsSection>
-        {status ? (
-          <SettingsSection
-            footer={!grant && transcriber === null ? m(UNAVAILABLE_EXPLANATION) : undefined}
-          >
-            {status}
-          </SettingsSection>
-        ) : null}
-        {sheetEnvironment ? (
-          <CloudVoiceSheet
-            environment={sheetEnvironment}
-            active={
-              destination?.kind === "cloud" &&
-              destination.environmentId === sheetEnvironment.environmentId
-                ? destination
-                : null
-            }
-            onClose={() => setCloudSheet(null)}
-          />
-        ) : null}
-        {permission === "ask" || permission === "denied" ? (
-          <SettingsSection
-            title={gt`Microphone access`}
-            footer={
-              permission === "ask"
-                ? gt`Allow microphone access to record and to see your microphones.`
-                : gt`Turn on microphone access for ${{ product: "T3 Code" }} in Settings to use voice input.`
-            }
-          >
-            <SettingsActionRow
-              icon="mic"
-              label={permission === "ask" ? gt`Allow microphone access` : gt`Open Settings`}
-              onPress={permission === "ask" ? requestPermission : () => void Linking.openSettings()}
-            />
-          </SettingsSection>
-        ) : null}
+          {permission === "ask" || permission === "denied" ? (
+            <SettingsSection
+              title={gt`Microphone access`}
+              footer={
+                permission === "ask"
+                  ? gt`Allow microphone access to record and to see your microphones.`
+                  : gt`Turn on microphone access for ${{ product: "T3 Code" }} in Settings to use voice input.`
+              }
+            >
+              <SettingsActionRow
+                icon="mic"
+                label={permission === "ask" ? gt`Allow microphone access` : gt`Open Settings`}
+                onPress={
+                  permission === "ask" ? requestPermission : () => void Linking.openSettings()
+                }
+              />
+            </SettingsSection>
+          ) : null}
+        </View>
         <SettingsSection>
           <ListRow
             icon="slider.horizontal.3"
