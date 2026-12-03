@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -16,18 +17,25 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.File
-import java.net.URI
 import java.util.concurrent.Executors
 
 private const val CACHE_BYTES = 24 * 1024 * 1024
+private const val DEFAULT_PAGE_ASPECT_RATIO = 1.414f
 
 class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+  companion object {
+    private val worker = Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "t3-pdf-renderer").apply { isDaemon = true }
+    }
+  }
+
+  override val shouldUseAndroidLayout = true
+
   private val onLoad by EventDispatcher()
   private val onError by EventDispatcher()
   private val onUnsupported by EventDispatcher()
 
   private val main = Handler(Looper.getMainLooper())
-  private val worker = Executors.newSingleThreadExecutor()
   private val pageAdapter = PageAdapter()
   private val list = RecyclerView(context).apply {
     layoutManager = LinearLayoutManager(context)
@@ -41,11 +49,15 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
 
   private var uri: String? = null
   private var initialPage = 0
+  private var appliedInitialPage = false
+  @Volatile
   private var renderer: PdfRenderer? = null
   private var descriptor: ParcelFileDescriptor? = null
+  @Volatile
   private var generation = 0
   private var renderedWidth = 0
   private var pageCount = 0
+  private var pageAspectRatio = DEFAULT_PAGE_ASPECT_RATIO
 
   init {
     addView(list)
@@ -54,11 +66,41 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
   fun setUri(value: String?) {
     if (value == uri) return
     uri = value
+    appliedInitialPage = false
     open()
   }
 
   fun setInitialPage(value: Int) {
+    if (value == initialPage) return
     initialPage = value
+    val activeCount = pageCount
+    if (renderer != null && activeCount > 0 && !appliedInitialPage) {
+      val start = initialPage.coerceIn(0, activeCount - 1)
+      if (start > 0) {
+        appliedInitialPage = true
+        list.scrollToPosition(start)
+      }
+    }
+  }
+
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    val childWidthSpec = MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
+    val childHeightSpec = MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY)
+    list.measure(childWidthSpec, childHeightSpec)
+  }
+
+  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+    list.layout(0, 0, right - left, bottom - top)
+  }
+
+  private fun relayoutList() {
+    if (width <= 0 || height <= 0) return
+    list.measure(
+      MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+      MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
+    )
+    list.layout(0, 0, width, height)
   }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -67,7 +109,13 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
       renderedWidth = w
       cache.evictAll()
       pageAdapter.notifyDataSetChanged()
+      relayoutList()
     }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    if (uri != null && renderer == null) open()
   }
 
   override fun onDetachedFromWindow() {
@@ -81,13 +129,21 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
     val token = ++generation
     worker.execute {
       try {
-        val file = File(URI(target))
+        val resolvedPath = Uri.parse(target).path?.takeIf { it.isNotEmpty() } ?: target
+        val file = File(resolvedPath)
         val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         val opened = try {
           PdfRenderer(pfd)
         } catch (error: Throwable) {
           pfd.close()
           throw error
+        }
+        val aspectRatio = if (opened.pageCount > 0) {
+          opened.openPage(0).use { page ->
+            page.height.toFloat() / page.width.coerceAtLeast(1)
+          }
+        } else {
+          DEFAULT_PAGE_ASPECT_RATIO
         }
         main.post {
           if (token != generation) {
@@ -97,10 +153,16 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
           descriptor = pfd
           renderer = opened
           pageCount = opened.pageCount
+          pageAspectRatio = aspectRatio
           renderedWidth = width
+          appliedInitialPage = false
           pageAdapter.notifyDataSetChanged()
+          relayoutList()
           val start = initialPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-          if (start > 0) list.scrollToPosition(start)
+          if (start > 0) {
+            appliedInitialPage = true
+            list.scrollToPosition(start)
+          }
           onLoad(mapOf("pageCount" to pageCount))
         }
       } catch (error: SecurityException) {
@@ -118,6 +180,7 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
     renderer = null
     descriptor = null
     pageCount = 0
+    appliedInitialPage = false
     cache.evictAll()
     pageAdapter.notifyDataSetChanged()
     if (closing != null) {
@@ -129,7 +192,7 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
   }
 
   private inner class PageHolder(val image: ImageView) : RecyclerView.ViewHolder(image) {
-    var position = -1
+    var boundPage = -1
   }
 
   private inner class PageAdapter : RecyclerView.Adapter<PageHolder>() {
@@ -137,48 +200,68 @@ class T3PdfRendererView(context: Context, appContext: AppContext) : ExpoView(con
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
       val image = ImageView(parent.context).apply {
-        adjustViewBounds = true
+        adjustViewBounds = false
         scaleType = ImageView.ScaleType.FIT_XY
         setBackgroundColor(Color.WHITE)
         layoutParams = RecyclerView.LayoutParams(
           RecyclerView.LayoutParams.MATCH_PARENT,
-          RecyclerView.LayoutParams.WRAP_CONTENT
+          1
         )
       }
       return PageHolder(image)
     }
 
+    private fun setHolderHeight(holder: PageHolder, nextHeight: Int) {
+      val params = holder.image.layoutParams
+      if (params.height != nextHeight) {
+        params.height = nextHeight
+        holder.image.layoutParams = params
+      }
+    }
+
     override fun onBindViewHolder(holder: PageHolder, position: Int) {
-      holder.position = position
+      holder.boundPage = position
+      val targetWidth = renderedWidth.takeIf { it > 0 } ?: width
+      if (targetWidth <= 0) {
+        setHolderHeight(holder, 1)
+        holder.image.setImageBitmap(null)
+        return
+      }
       val cached = cache.get(position)
       if (cached != null) {
+        setHolderHeight(holder, cached.height)
         holder.image.setImageBitmap(cached)
         return
       }
+      setHolderHeight(holder, (targetWidth * pageAspectRatio).toInt().coerceAtLeast(1))
       holder.image.setImageBitmap(null)
       val token = generation
-      val targetWidth = (renderedWidth.takeIf { it > 0 } ?: width).coerceAtLeast(1)
+      val active = renderer ?: return
       worker.execute {
-        val bitmap = renderPage(position, targetWidth) ?: return@execute
+        if (token != generation || active !== renderer) return@execute
+        val bitmap = renderPage(active, position, targetWidth) ?: return@execute
         main.post {
           if (token != generation) return@post
           cache.put(position, bitmap)
-          if (holder.position == position) holder.image.setImageBitmap(bitmap)
+          if (holder.boundPage == position) {
+            setHolderHeight(holder, bitmap.height)
+            holder.image.setImageBitmap(bitmap)
+            relayoutList()
+          }
         }
       }
     }
 
     override fun onViewRecycled(holder: PageHolder) {
-      holder.position = -1
+      holder.boundPage = -1
       holder.image.setImageBitmap(null)
     }
   }
 
-  private fun renderPage(index: Int, targetWidth: Int): Bitmap? {
-    val active = renderer ?: return null
+  private fun renderPage(active: PdfRenderer, index: Int, targetWidth: Int): Bitmap? {
     return try {
       active.openPage(index).use { page ->
-        val scale = targetWidth.toFloat() / page.width
+        val scale = targetWidth.toFloat() / page.width.coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(
           targetWidth,
           (page.height * scale).toInt().coerceAtLeast(1),

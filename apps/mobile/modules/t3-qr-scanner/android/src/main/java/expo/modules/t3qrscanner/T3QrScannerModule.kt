@@ -28,10 +28,18 @@ class T3QrScannerModule : Module() {
       val options = GmsBarcodeScannerOptions.Builder()
         .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
         .build()
-      GmsBarcodeScanning.getClient(activity, options).startScan()
-        .addOnSuccessListener { promise.resolve(it.rawValue) }
-        .addOnCanceledListener { promise.resolve(null) }
-        .addOnFailureListener { promise.reject("ERR_SCAN_FAILED", it.message ?: "Scan failed.", it) }
+      activity.runOnUiThread {
+        try {
+          GmsBarcodeScanning.getClient(activity, options).startScan()
+            .addOnSuccessListener { promise.resolve(it.rawValue) }
+            .addOnCanceledListener { promise.resolve(null) }
+            .addOnFailureListener {
+              promise.reject("ERR_SCAN_FAILED", it.message ?: "Scan failed.", it)
+            }
+        } catch (error: Throwable) {
+          promise.reject("ERR_SCAN_FAILED", error.message ?: "Scan failed.", error)
+        }
+      }
     }
   }
 }
