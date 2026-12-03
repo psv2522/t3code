@@ -9,7 +9,13 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import {
+  awaitCliNotarization,
+  deadStagedDirectories,
+  isDeadStagedFile,
+  pruneStagedRuntimeModules,
+  signMacArchiveContents,
+} from "./build-cli-archive.ts";
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -215,6 +221,52 @@ it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
       ).pipe(Effect.flip);
       assert.equal(error._tag, "CliArchiveNotarizationRejectedError");
       assert.isTrue(notarySubcommands(stub.calls)[0]?.includes("--wait"));
+    }).pipe(Effect.scoped),
+  );
+});
+
+it.layer(NodeServices.layer)("build-cli-archive runtime pruning", (it) => {
+  it("matches only files the runtime never loads", () => {
+    assert.isTrue(isDeadStagedFile("zod/index.d.cts"));
+    assert.isTrue(isDeadStagedFile("undici/types/agent.d.ts"));
+    assert.isTrue(isDeadStagedFile("playwright-core/lib/coreBundle.js.map"));
+    assert.isTrue(isDeadStagedFile("node-addon-api/napi.h"));
+    assert.isFalse(isDeadStagedFile("zod/index.cjs"));
+    assert.isFalse(isDeadStagedFile("@ff-labs/fff-bin-darwin-arm64/include/fff.h"));
+    assert.isFalse(deadStagedDirectories("win").includes("node-pty/third_party/conpty"));
+    assert.isTrue(deadStagedDirectories("mac").includes("node-pty/third_party/conpty"));
+  });
+
+  it.effect("removes dead files and directories and keeps the rest", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "prune-staged-" });
+      const files = [
+        "zod/index.cjs",
+        "zod/index.d.cts",
+        "zod/src/index.ts",
+        "playwright-core/lib/coreBundle.js",
+        "playwright-core/lib/vite/recorder/index.html",
+        "playwright-core/types/types.d.ts",
+        "node-addon-api/napi.h",
+        "node-pty/third_party/conpty/conpty.dll",
+        "node-pty/lib/index.js",
+      ];
+      for (const file of files) {
+        yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+        yield* fs.writeFileString(path.join(root, file), "x");
+      }
+      yield* pruneStagedRuntimeModules(root, "mac");
+      const kept = [];
+      for (const file of files) {
+        if (yield* fs.exists(path.join(root, file))) kept.push(file);
+      }
+      assert.deepEqual(kept, [
+        "zod/index.cjs",
+        "playwright-core/lib/coreBundle.js",
+        "node-pty/lib/index.js",
+      ]);
     }).pipe(Effect.scoped),
   );
 });
