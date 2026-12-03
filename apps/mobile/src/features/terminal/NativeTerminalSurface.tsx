@@ -17,6 +17,7 @@ import {
 } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { MOBILE_TERMINAL_FONT_FAMILY } from "../../lib/fontFamilies";
 import { MOBILE_TYPOGRAPHY } from "../../lib/typography";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
@@ -91,7 +92,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
   const fontSize = props.fontSize ?? MOBILE_TYPOGRAPHY.label.fontSize;
   const gt = useGT();
   const inputRef = useRef<TextInputInstance>(null);
-  const { themeAppearance, themeId, monoFontFamily } = useAppearancePreferences();
+  const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
   const statusLabel = props.readOnly
     ? gt`Viewing terminal output.`
@@ -145,7 +146,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
             selectable
             style={{
               color: theme.foreground,
-              fontFamily: monoFontFamily,
+              fontFamily: MOBILE_TERMINAL_FONT_FAMILY,
               fontSize,
               lineHeight: Math.round(fontSize * 1.35),
             }}
@@ -173,7 +174,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
           style={{
             color: theme.foreground,
             flex: 1,
-            fontFamily: monoFontFamily,
+            fontFamily: MOBILE_TERMINAL_FONT_FAMILY,
             padding: 0,
           }}
           onSubmitEditing={(event) => {
@@ -220,7 +221,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
   ...props
 }: ReadyTerminalSurfaceProps) {
   const fontSize = props.fontSize ?? MOBILE_TYPOGRAPHY.label.fontSize;
-  const { themeAppearance, themeId, monoFontFamily } = useAppearancePreferences();
+  const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
   const { onInput, onResize } = props;
   const NativeTerminalSurfaceView = resolveNativeTerminalSurfaceView();
@@ -295,7 +296,7 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
           terminalKey={props.terminalKey}
           initialBuffer={streaming ? "" : props.buffer}
           fontSize={fontSize}
-          fontFamily={monoFontFamily}
+          fontFamily={MOBILE_TERMINAL_FONT_FAMILY}
           sharedGrid={sharedGrid}
           style={{ flex: 1 }}
           themeConfig={buildGhosttyThemeConfig(theme)}
