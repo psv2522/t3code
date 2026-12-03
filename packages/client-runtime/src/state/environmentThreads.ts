@@ -65,7 +65,7 @@ import {
   recordProjectionArrayReplacement,
   restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import { makeThreadResumeRetention, THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { removedEnvironmentIds } from "./environmentStreams.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
@@ -1972,6 +1972,7 @@ const make = Effect.gen(function* () {
   );
   const activeResumes = new Map<EnvironmentIdType, Map<string, ThreadResumeCache>>();
   const activeStateKeys = new Set<string>();
+  const retention = makeThreadResumeRetention();
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
   const resumes = yield* RcMap.make({
     lookup: (key: string) =>
@@ -1985,10 +1986,12 @@ const make = Effect.gen(function* () {
             activeResumes.set(environmentId, entries);
           }
           entries.set(key, cache);
+          retention.register(key, cache);
           return cache;
         }),
         (cache) =>
           Effect.sync(() => {
+            retention.forget(key, cache);
             const { environmentId } = parseThreadKey(key);
             const entries = activeResumes.get(environmentId);
             if (entries === undefined || entries.get(key) !== cache) return;
@@ -2017,9 +2020,11 @@ const make = Effect.gen(function* () {
       const { environmentId, threadId } = parseThreadKey(key);
       const resume = yield* RcMap.get(resumes, key);
       activeStateKeys.add(key);
+      retention.activate(key);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           activeStateKeys.delete(key);
+          retention.deactivate(key);
         }),
       );
       const state = yield* SubscriptionRef.make(
