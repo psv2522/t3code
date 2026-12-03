@@ -72,6 +72,19 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
+it.effect("a large free backlog is reclaimed in one bigger pass", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = yield* DatabaseStorage.DatabaseStorage;
+    yield* sql`CREATE TABLE discarded (value BLOB)`;
+    yield* sql`INSERT INTO discarded VALUES (zeroblob(20971520))`;
+    yield* sql`DROP TABLE discarded`;
+    assert.isAbove(yield* freePages, 4096);
+    yield* storage.reclaim;
+    assert.equal(yield* freePages, 0);
+  }).pipe(Effect.provide(storageLayer(testConfig))),
+);
+
 const compactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
 ) =>
@@ -90,6 +103,7 @@ const startupTime = Date.UTC(2026, 9, 19);
 const emptyCompaction = {
   deletedEventCount: 0,
   deletedReceiptCount: 0,
+  trimmedOutputCount: 0,
   purgedRowCount: 0,
   reclaimableBytes: 0,
 };

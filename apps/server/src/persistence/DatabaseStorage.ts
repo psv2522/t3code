@@ -21,6 +21,10 @@ import { forkParked } from "../serverActivation.ts";
 
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
+// A large backlog gets a bigger pass, cut short by a time budget so it cannot hold the event loop.
+const LARGE_FREELIST_BYTES = 10 * 1024 * 1024;
+const RECLAIM_LARGE_PAGES_PER_PASS = 16_384;
+const RECLAIM_LARGE_BUDGET_NANOS = 50_000_000n;
 const COMPACTION_INTERVAL = Duration.hours(6);
 
 export class DatabaseStorage extends Context.Service<
@@ -88,6 +92,7 @@ const make = Effect.gen(function* () {
           return layout;
         }),
   );
+  let warnedNoAutoVacuum = false;
   const readPages = Effect.gen(function* () {
     const { pageSize, incrementalVacuum } = yield* readLayout;
     const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
@@ -120,13 +125,31 @@ const make = Effect.gen(function* () {
   const reclaim = Effect.suspend(() => {
     let page = 0;
     return Effect.gen(function* () {
-      if (!(yield* readLayout).incrementalVacuum) return;
+      const layoutNow = yield* readLayout;
+      if (!layoutNow.incrementalVacuum) {
+        if (!warnedNoAutoVacuum) {
+          warnedNoAutoVacuum = true;
+          yield* Effect.logWarning(
+            "Database auto_vacuum is off, so freed pages are never returned online",
+            { autoVacuum: layoutNow.autoVacuum, compactCommand },
+          );
+        }
+        return;
+      }
+      const { reclaimableBytes } = yield* readPages;
+      const large = reclaimableBytes > LARGE_FREELIST_BYTES;
+      const pageLimit = large ? RECLAIM_LARGE_PAGES_PER_PASS : RECLAIM_PAGES_PER_PASS;
+      const startedAt = yield* Clock.monotonicTimeNanos;
       // The driver steps once per statement; incremental_vacuum frees one page per step. Yield between pages.
-      for (; page < RECLAIM_PAGES_PER_PASS; page++) {
+      for (; page < pageLimit; page++) {
         const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         if ((free[0]?.freelist_count ?? 0) === 0) break;
         yield* sql`PRAGMA incremental_vacuum(1)`;
         yield* Effect.yieldNow;
+        if (large && (yield* Clock.monotonicTimeNanos) - startedAt >= RECLAIM_LARGE_BUDGET_NANOS) {
+          page++;
+          break;
+        }
       }
     }).pipe(
       Effect.ensuring(Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", page))),
@@ -156,6 +179,7 @@ const make = Effect.gen(function* () {
     if (
       result.deletedEventCount > 0 ||
       result.deletedReceiptCount > 0 ||
+      result.trimmedOutputCount > 0 ||
       result.purgedRowCount > 0
     ) {
       yield* Effect.logInfo("Compacted orchestration history", result);
