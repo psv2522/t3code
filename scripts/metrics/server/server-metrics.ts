@@ -1342,6 +1342,7 @@ const attachClient = Effect.fn("serverMetrics.attachClient")(function* (
           acceptCompactTurnItems: true,
           acceptCompactIds: true,
           acceptDedupedBodies: true,
+          acceptTextDeltas: true,
         }),
         synchronized,
         (item) => onThreadItem(threadId, item),

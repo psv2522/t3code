@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   restoreSubagentBodies,
+  restoreTextDelta,
   restoreTurnItemBodies,
   type DedupedBodySource,
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
@@ -446,25 +447,37 @@ export function applyOrchestrationV2ProjectionEvent(
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
     case "message.updated":
-      return { ...base, messages: upsertEntity(base.messages, event.payload) };
+      return {
+        ...base,
+        messages: upsertEntity(
+          base.messages,
+          restoreTextDelta(
+            event.payload,
+            base.messages.findLast((message) => message.id === event.payload.id)?.text,
+          ),
+        ),
+      };
     case "plan.updated":
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {
-      let payload = restoreTurnItemBodies(event.payload, latestBodies(projection));
       // Streamed updates land on the newest items, so search from the end.
       let itemIndex = projection.turnItems.length - 1;
-      while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== payload.id) {
+      while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== event.payload.id) {
         itemIndex -= 1;
       }
-      const deferredWork =
-        itemIndex === -1 ? undefined : projection.turnItems[itemIndex]?.deferredWork;
-      if (deferredWork !== undefined) payload = { ...payload, deferredWork };
+      const held = itemIndex === -1 ? undefined : projection.turnItems[itemIndex];
+      let payload = restoreTurnItemBodies(event.payload, latestBodies(projection));
+      if (held?.deferredWork !== undefined)
+        payload = { ...payload, deferredWork: held.deferredWork };
       if (
         partialTimeline &&
         itemIndex === -1 &&
         shouldDropMissingPartialTurnItem(projection, payload, latestLocalTurnOrdinal)
       ) {
         return projection;
+      }
+      if (payload.type === "reasoning") {
+        payload = restoreTextDelta(payload, held?.type === "reasoning" ? held.text : undefined);
       }
       const turnItems =
         itemIndex === -1

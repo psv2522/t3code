@@ -1081,6 +1081,17 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
 /**
+ * Wire-only, for clients that opted in with `acceptTextDeltas`: `text` is blank and the full text
+ * is the first `textDeltaFrom` characters of the text the client holds for the same record, then
+ * `textDelta`. Restore with `@t3tools/shared/orchestrationV2DedupedBodies`; never store or forward
+ * a delta value.
+ */
+const TextDeltaFields = {
+  textDeltaFrom: Schema.optionalKey(NonNegativeInt),
+  textDelta: Schema.optionalKey(Schema.String),
+} as const;
+
+/**
  * Where an app-owned task runs when it runs in a linked environment instead
  * of in a child thread here: that environment and the ordinary thread it runs
  * as there. Such a task has no `childThreadId`.
@@ -1623,6 +1634,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   nodeId: Schema.NullOr(NodeId),
   role: Schema.Literals(["user", "assistant", "system"]),
   text: Schema.String,
+  ...TextDeltaFields,
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
@@ -2054,6 +2066,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("reasoning"),
     text: Schema.String,
+    ...TextDeltaFields,
     streaming: Schema.Boolean,
   }),
   Schema.Struct({
@@ -2970,6 +2983,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("reasoning"),
     text: Schema.String,
+    ...TextDeltaFields,
     streaming: Schema.Boolean,
   }),
   Schema.Struct({
@@ -4536,6 +4550,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  /** The client rebuilds `textDelta` text from the record it already holds. */
+  acceptTextDeltas: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

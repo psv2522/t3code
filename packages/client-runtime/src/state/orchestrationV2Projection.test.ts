@@ -917,3 +917,91 @@ describe("provider-thread.updated", () => {
     ]);
   });
 });
+
+describe("text deltas", () => {
+  const messageId = MessageId.make("message-delta");
+  const message = (text: string, delta?: { from: number; text: string }) =>
+    ({
+      id: "event-message",
+      type: "message.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        id: messageId,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "assistant",
+        text,
+        ...(delta === undefined ? {} : { textDeltaFrom: delta.from, textDelta: delta.text }),
+        attachments: [],
+        streaming: true,
+        createdBy: "agent",
+        creationSource: "provider",
+        createdAt: now,
+        updatedAt: now,
+      },
+    }) as unknown as OrchestrationV2DomainEvent;
+  const thought = (text: string, delta?: { from: number; text: string }) =>
+    ({
+      id: "event-thought",
+      type: "turn-item.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: {
+        ...commandItem("thought"),
+        type: "reasoning",
+        input: undefined,
+        output: undefined,
+        exitCode: undefined,
+        text,
+        ...(delta === undefined ? {} : { textDeltaFrom: delta.from, textDelta: delta.text }),
+        streaming: true,
+      },
+    }) as unknown as OrchestrationV2DomainEvent;
+  const messageTextOf = (projection: OrchestrationV2ThreadProjection | null) =>
+    projection?.messages.find((candidate) => candidate.id === messageId);
+
+  it("rebuilds a message from the text the client holds", () => {
+    const first = applyOrchestrationV2ProjectionEvent(emptyProjection, message("Hello"));
+    const second = applyOrchestrationV2ProjectionEvent(
+      first,
+      message("", { from: 5, text: ", world" }),
+    );
+    const stored = messageTextOf(second);
+    expect(stored?.text).toBe("Hello, world");
+    expect(stored).not.toHaveProperty("textDelta");
+    expect(stored).not.toHaveProperty("textDeltaFrom");
+  });
+
+  it("rebuilds a reasoning item from the text the client holds", () => {
+    const first = applyOrchestrationV2ProjectionEvent(emptyProjection, thought("Think"));
+    const second = applyOrchestrationV2ProjectionEvent(
+      first,
+      thought("", { from: 5, text: "ing" }),
+    );
+    const item = second?.turnItems[0];
+    expect(item).toMatchObject({ type: "reasoning", text: "Thinking" });
+    expect(item).not.toHaveProperty("textDelta");
+  });
+
+  it("throws, so the stream resubscribes, when the base text is missing or a different length", () => {
+    expect(() =>
+      applyOrchestrationV2ProjectionEvent(emptyProjection, message("", { from: 5, text: "x" })),
+    ).toThrow("text delta");
+    const held = applyOrchestrationV2ProjectionEvent(emptyProjection, message("Hello"));
+    expect(() =>
+      applyOrchestrationV2ProjectionEvent(held, message("", { from: 3, text: "x" })),
+    ).toThrow("text delta");
+    expect(() =>
+      applyOrchestrationV2ProjectionEvent(emptyProjection, thought("", { from: 2, text: "x" })),
+    ).toThrow("text delta");
+  });
+
+  it("applies a whole body unchanged", () => {
+    const next = applyOrchestrationV2ProjectionEvent(emptyProjection, message("whole"));
+    expect(messageTextOf(next)?.text).toBe("whole");
+  });
+});

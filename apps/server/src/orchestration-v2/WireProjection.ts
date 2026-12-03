@@ -390,10 +390,12 @@ function remember<K, V>(memory: Map<K, V>, key: K, value: V): void {
  * subagent record) ships blank and marked. The other order, or a forgotten record, only costs
  * bytes: the repeat ships whole.
  */
-export function makeLiveBodyDeduper(): (
-  item: OrchestrationV2ThreadStreamItem,
-) => OrchestrationV2ThreadStreamItem {
+export function makeLiveBodyDeduper(options?: {
+  readonly textDeltas?: boolean;
+}): (item: OrchestrationV2ThreadStreamItem) => OrchestrationV2ThreadStreamItem {
+  const textDeltas = options?.textDeltas === true;
   const messageText = new Map<MessageId, string>();
+  const reasoningText = new Map<OrchestrationV2TurnItem["id"], string>();
   const checkpointFiles = new Map<CheckpointId, OrchestrationV2Checkpoint["files"]>();
   const subagents = new Map<NodeId, Pick<OrchestrationV2Subagent, "prompt" | "result">>();
   const source = {
@@ -416,9 +418,15 @@ export function makeLiveBodyDeduper(): (
     if (item.kind !== "event") return item;
     const { event } = item;
     switch (event.type) {
-      case "message.updated":
-        remember(messageText, event.payload.id, event.payload.text);
-        return item;
+      case "message.updated": {
+        const { id, text } = event.payload;
+        const previous = messageText.get(id);
+        remember(messageText, id, text);
+        const delta = textDeltas ? suffixDelta(previous, text) : undefined;
+        return delta === undefined
+          ? item
+          : { ...item, event: { ...event, payload: { ...event.payload, ...delta } } };
+      }
       case "checkpoint.captured":
         remember(checkpointFiles, event.payload.id, event.payload.files);
         return item;
@@ -428,11 +436,29 @@ export function makeLiveBodyDeduper(): (
         return payload === event.payload ? item : { ...item, event: { ...event, payload } };
       }
       case "turn-item.updated": {
-        const payload = dedupeTurnItemBodies(event.payload, source);
+        let payload = dedupeTurnItemBodies(event.payload, source);
+        if (payload.type === "reasoning") {
+          const previous = reasoningText.get(payload.id);
+          remember(reasoningText, payload.id, payload.text);
+          const delta = textDeltas ? suffixDelta(previous, payload.text) : undefined;
+          if (delta !== undefined) payload = { ...payload, ...delta };
+        }
         return payload === event.payload ? item : { ...item, event: { ...event, payload } };
       }
       default:
         return item;
     }
   };
+}
+
+/**
+ * The text the client holds is `previous`; when the update only appends to it, ship the appended
+ * suffix instead of the whole body. A missing, evicted or rewritten `previous` ships whole.
+ */
+function suffixDelta(
+  previous: string | undefined,
+  text: string,
+): { readonly text: ""; readonly textDeltaFrom: number; readonly textDelta: string } | undefined {
+  if (previous === undefined || previous === "" || !text.startsWith(previous)) return undefined;
+  return { text: "", textDeltaFrom: previous.length, textDelta: text.slice(previous.length) };
 }

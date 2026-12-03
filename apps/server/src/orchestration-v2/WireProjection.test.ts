@@ -485,11 +485,11 @@ describe("live body deduper", () => {
       ...rest,
     } as OrchestrationV2DomainEvent,
   });
-  const message = (sequence: number, text: string) =>
+  const message = (sequence: number, text: string, id = messageId) =>
     event(sequence, {
       type: "message.updated",
       payload: {
-        id: messageId,
+        id,
         threadId: base.threadId,
         runId: null,
         nodeId: null,
@@ -572,6 +572,79 @@ describe("live body deduper", () => {
     const filesTotal = { count: 250, additions: 500, deletions: 250 };
     expect(payloadOf(record!)).toMatchObject({ files: files.slice(0, 200), filesTotal });
     expect(payloadOf(card!)).toMatchObject({ files: [], filesOmitted: true, filesTotal });
+  });
+
+  const thought = (sequence: number, text: string) =>
+    event(sequence, {
+      type: "turn-item.updated",
+      payload: {
+        ...base,
+        id: TurnItemId.make("thought"),
+        status: "running",
+        type: "reasoning",
+        text,
+        streaming: true,
+      },
+    });
+
+  it("ships only the appended suffix of a streamed message to clients that accept deltas", () => {
+    const dedupe = makeLiveBodyDeduper({ textDeltas: true });
+    const delivered = [
+      message(1, "Hello"),
+      message(2, "Hello, wor"),
+      message(3, "Hello, world"),
+    ].map(dedupe);
+
+    expect(payloadOf(delivered[0]!)).toMatchObject({ text: "Hello" });
+    expect(payloadOf(delivered[1]!)).toMatchObject({
+      text: "",
+      textDeltaFrom: 5,
+      textDelta: ", wor",
+    });
+    expect(payloadOf(delivered[2]!)).toMatchObject({
+      text: "",
+      textDeltaFrom: 10,
+      textDelta: "ld",
+    });
+  });
+
+  it("still blanks the reply item against the full message text after a delta", () => {
+    const dedupe = makeLiveBodyDeduper({ textDeltas: true });
+    const delivered = [message(1, "a"), message(2, "ab"), reply(3, "ab")].map(dedupe);
+
+    expect(payloadOf(delivered[1]!)).toMatchObject({ text: "", textDeltaFrom: 1, textDelta: "b" });
+    expect(payloadOf(delivered[2]!)).toMatchObject({ text: "", textOmitted: true });
+  });
+
+  it("ships a whole body when the text was rewritten, was never sent, or deltas are off", () => {
+    const rewritten = makeLiveBodyDeduper({ textDeltas: true });
+    rewritten(message(1, "abc"));
+    expect(payloadOf(rewritten(message(2, "xyz")))).toMatchObject({ text: "xyz" });
+    expect(payloadOf(rewritten(message(3, "xyz!")))).toMatchObject({ textDelta: "!" });
+
+    const first = message(1, "abc");
+    expect(makeLiveBodyDeduper({ textDeltas: true })(first)).toBe(first);
+
+    const off = makeLiveBodyDeduper();
+    off(message(1, "abc"));
+    expect(payloadOf(off(message(2, "abcd")))).toMatchObject({ text: "abcd" });
+  });
+
+  it("forgets a message evicted from the deduper memory and ships it whole", () => {
+    const dedupe = makeLiveBodyDeduper({ textDeltas: true });
+    dedupe(message(1, "abc"));
+    for (let index = 0; index < 40; index += 1) {
+      dedupe(message(2 + index, "x", MessageId.make(`other-${index}`)));
+    }
+    expect(payloadOf(dedupe(message(60, "abcd")))).toMatchObject({ text: "abcd" });
+  });
+
+  it("ships the appended suffix of a streamed reasoning item", () => {
+    const dedupe = makeLiveBodyDeduper({ textDeltas: true });
+    const [first, second] = [thought(1, "Think"), thought(2, "Thinking")].map(dedupe);
+
+    expect(payloadOf(first!)).toMatchObject({ text: "Think" });
+    expect(payloadOf(second!)).toMatchObject({ text: "", textDeltaFrom: 5, textDelta: "ing" });
   });
 
   it("ships a reply whole when its message arrives after it", () => {

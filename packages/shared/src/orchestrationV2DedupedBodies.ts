@@ -68,6 +68,27 @@ export function restoreSubagentBodies<T extends WithSubagentBodies>(
   } as T;
 }
 
+interface TextDeltaValue {
+  readonly text: string;
+  readonly textDeltaFrom?: number | undefined;
+  readonly textDelta?: string | undefined;
+}
+
+/**
+ * Rebuilds the full text of a suffix delta from the text the client holds for the same record.
+ * The server sends a delta only against text it sent earlier on the same stream, so a base that
+ * is missing or a different length means a lost update: throwing makes the stream resubscribe
+ * with a snapshot instead of showing corrupt text.
+ */
+export function restoreTextDelta<T extends TextDeltaValue>(value: T, held: string | undefined): T {
+  if (value.textDelta === undefined) return value;
+  const { textDeltaFrom, textDelta, ...rest } = value;
+  if (held === undefined || held.length !== textDeltaFrom) {
+    throw new Error("A text delta arrived without the text it extends.");
+  }
+  return { ...rest, text: held + textDelta } as unknown as T;
+}
+
 export function dedupeTurnItemBodies(
   item: OrchestrationV2TurnItem,
   source: DedupedBodySource,
