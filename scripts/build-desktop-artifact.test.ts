@@ -544,6 +544,15 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it("keeps staged pnpm patches out of the packaged app", () => {
+    for (const file of ["patches", "patches/@cursor__sdk@1.5.3.patch"]) {
+      assert.isTrue(
+        DESKTOP_FILE_EXCLUSIONS.some((glob) => NodePath.matchesGlob(file, glob.slice(1))),
+        file,
+      );
+    }
+  });
+
   it("drops the other architecture's Darwin prebuilds from single-architecture Mac builds", () => {
     const excludes = (arch: "arm64" | "x64" | "universal", file: string) =>
       resolveMacFileExclusions(arch).some((glob) => NodePath.matchesGlob(file, glob.slice(1)));
