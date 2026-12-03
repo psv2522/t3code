@@ -117,40 +117,6 @@ function enrichedStyle(
       fontSize: style.fontSize * 0.9,
       ...block,
       padding: 12,
-      // Match desktop Pierre Dark and the contrast-adjusted t3-light syntax palette.
-      syntaxColors: dark
-        ? {
-            keyword: "#ff678d",
-            operator: "#08c0ef",
-            punctuation: "#636363",
-            string: "#5ecc71",
-            number: "#68cdf2",
-            constant: "#ffd452",
-            comment: "#737373",
-            function: "#9d6afb",
-            type: "#d568ea",
-            variable: "#ffa359",
-            property: "#ffa359",
-            tag: "#ff855e",
-            attribute: "#60d199",
-            embedded: "#fafafa",
-          }
-        : {
-            keyword: "#b12251",
-            operator: "#006781",
-            punctuation: "#4b4b4b",
-            string: "#106a2b",
-            number: "#0b5267",
-            constant: "#735b02",
-            comment: "#5c5c5c",
-            function: "#693acf",
-            type: "#912ba7",
-            variable: "#8f4e17",
-            property: "#8f4e17",
-            tag: "#a43d23",
-            attribute: "#0e6944",
-            embedded: "#0a0a0a",
-          },
     },
     blockquote: {
       ...body,
@@ -189,7 +155,7 @@ function enrichedStyle(
 }
 
 /**
- * Diagram and math fences, as web draws them, and code enriched-markdown cannot colour.
+ * Diagram and math fences, as web draws them, and every other fence, which the library draws without colour.
  * Diagrams and math stay native until the library reports them complete; fallback code keeps one block throughout.
  */
 function codeBlockElement(
