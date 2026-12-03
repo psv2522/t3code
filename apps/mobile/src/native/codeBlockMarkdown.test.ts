@@ -20,8 +20,11 @@ describe("codeFenceRenderer", () => {
     ["kotlin", true, { kind: "highlight", language: "kotlin" }],
     ["KOTLIN", true, { kind: "highlight", language: "kotlin" }],
     ["diff", true, { kind: "highlight", language: "diff" }],
-    ["ts", true, { kind: "native" }],
-    ["python", true, { kind: "native" }],
+    ["ts", true, { kind: "highlight", language: "ts" }],
+    ["python", true, { kind: "highlight", language: "python" }],
+    ["bash", true, { kind: "highlight", language: "bash" }],
+    ["golang", true, { kind: "highlight", language: "golang" }],
+    ["yml", true, { kind: "highlight", language: "yml" }],
     ["", true, { kind: "native" }],
     ["text", true, { kind: "native" }],
   ])("draws %j with math rendering %s as %j", (fence, mathRenderingEnabled, expected) => {
