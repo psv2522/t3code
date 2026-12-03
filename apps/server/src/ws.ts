@@ -96,6 +96,7 @@ import {
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
@@ -190,6 +191,7 @@ import {
   shellStreamItemsFromInitialSnapshot,
   loadSubscriberShellSnapshot,
   planShellResume,
+  makeTokenStreamGate,
   resumeIdentityRoots,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
@@ -1875,12 +1877,21 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       });
     });
 
+    const tokenGate = makeTokenStreamGate();
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
+      const gated = new Map<object, OrchestrationV2ThreadShell>();
+      for (const stored of coalesced) {
+        if (!("event" in stored)) continue;
+        const shell = tokenGate.shellFor(stored);
+        if (shell !== undefined) gated.set(stored.event, shell);
+      }
       const missing = coalesced.flatMap((stored) =>
-        "event" in stored && !shellReads.has(stored.event) ? [stored.event] : [],
+        "event" in stored && !gated.has(stored.event) && !shellReads.has(stored.event)
+          ? [stored.event]
+          : [],
       );
       // Share work only for this exact commit. Each socket still filters and
       // coalesces independently, and a new commit gets its own read immediately.
@@ -1922,7 +1933,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             if ("aggregateKind" in stored) {
               return yield* projectItem(stored);
             }
-            const shell = yield* shellReads.get(stored.event)!;
+            const held = gated.get(stored.event);
+            const shell = held ?? (yield* shellReads.get(stored.event)!);
+            tokenGate.record(stored, shell);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
