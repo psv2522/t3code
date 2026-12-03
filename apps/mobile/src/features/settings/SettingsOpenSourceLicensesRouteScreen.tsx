@@ -2,6 +2,7 @@ import { T, useGT, useMessages } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSearchToolbarInset } from "../../components/ui/useBarInset";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
@@ -11,26 +12,35 @@ import {
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "@t3tools/shared/thirdPartyLicenses";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 
-import { getMobileThirdPartyLicenses } from "./mobileThirdPartyLicenses";
+import { mobileThirdPartyLicensesAtom } from "./mobileThirdPartyLicenses";
 
 function useMobileThirdPartyLicenses() {
-  return useMemo(() => {
-    try {
-      return getMobileThirdPartyLicenses();
-    } catch {
-      return null;
-    }
-  }, []);
+  const result = useAtomValue(mobileThirdPartyLicensesAtom);
+  return {
+    manifest: result._tag === "Success" ? result.value : null,
+    loading: result._tag === "Initial" || (result._tag !== "Success" && result.waiting),
+  };
+}
+
+function LicensesLoading(props: { readonly title: string }) {
+  return (
+    <SettingsScreen title={props.title}>
+      <View className="flex-1 items-center justify-center">
+        <AppActivityIndicator />
+      </View>
+    </SettingsScreen>
+  );
 }
 
 function LicenseRow(props: {
@@ -62,7 +72,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
     clearAccessibilityLabel: gt`Clear package search`,
   };
   const searchInset = useSearchToolbarInset(search);
-  const manifest = useMobileThirdPartyLicenses();
+  const { manifest, loading } = useMobileThirdPartyLicenses();
   const entries = manifest?.entries ?? [];
   const filteredEntries = filterThirdPartyLicenseEntries(entries, query, messages);
   const renderItem = ({ item }: { readonly item: ThirdPartyLicenseEntry }) => (
@@ -76,6 +86,7 @@ export function SettingsOpenSourceLicensesRouteScreen() {
     />
   );
 
+  if (!manifest && loading) return <LicensesLoading title={gt`Open source licenses`} />;
   if (!manifest) {
     return (
       <SettingsScreen title={gt`Open source licenses`}>
@@ -123,12 +134,13 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
   const gt = useGT();
   const messages = useMessages();
   const insets = useSafeAreaInsets();
-  const manifest = useMobileThirdPartyLicenses();
+  const { manifest, loading } = useMobileThirdPartyLicenses();
   const entry = manifest
     ? findThirdPartyLicenseEntry(manifest.entries, route.params.entryKey)
     : undefined;
   const sourceUrl = entry?.sourceUrl?.match(/^https?:\/\//) ? entry.sourceUrl : null;
 
+  if (!entry && loading) return <LicensesLoading title={gt`License notice`} />;
   if (!entry) {
     return (
       <SettingsScreen title={gt`License notice`}>
