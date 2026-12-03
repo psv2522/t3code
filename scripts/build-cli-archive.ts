@@ -226,7 +226,54 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   }
   // Nested .bin shims are unused symlinks, which the npm registry rejects in tarballs.
   yield* removeNestedBinDirectories(fs, path, path.join(input.stageDir, "node_modules"));
+  yield* pruneStagedRuntimeModules(path.join(input.stageDir, "node_modules"), input.platform);
 });
+
+const DEAD_STAGED_FILE_SUFFIXES = [".d.ts", ".d.cts", ".d.mts", ".map"] as const;
+const DEAD_STAGED_FILE_PATTERNS = [/^node-addon-api\/[^/]+\.h$/] as const;
+// Source trees, type declarations, docs and bundles for runtimes the server never loads.
+const DEAD_STAGED_DIRECTORIES = [
+  "zod/src",
+  "playwright-core/types",
+  "playwright-core/lib/vite",
+  "undici/docs",
+  "node-pty/src",
+  "@cursor/sdk/dist/bundled",
+] as const;
+const DEAD_STAGED_DIRECTORIES_OUTSIDE_WINDOWS = ["node-pty/third_party/conpty"] as const;
+
+export function isDeadStagedFile(relativePath: string): boolean {
+  return (
+    DEAD_STAGED_FILE_SUFFIXES.some((suffix) => relativePath.endsWith(suffix)) ||
+    DEAD_STAGED_FILE_PATTERNS.some((pattern) => pattern.test(relativePath))
+  );
+}
+
+export function deadStagedDirectories(platform: BuildPlatform): ReadonlyArray<string> {
+  return platform === "win"
+    ? DEAD_STAGED_DIRECTORIES
+    : [...DEAD_STAGED_DIRECTORIES, ...DEAD_STAGED_DIRECTORIES_OUTSIDE_WINDOWS];
+}
+
+/** The archive ships only what Node loads at runtime; nothing here is resolved by the server. */
+export const pruneStagedRuntimeModules = Effect.fn("build-cli-archive.pruneStagedRuntimeModules")(
+  function* (nodeModulesDir: string, platform: BuildPlatform) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    for (const directory of deadStagedDirectories(platform)) {
+      yield* fs.remove(path.join(nodeModulesDir, directory), { recursive: true, force: true });
+    }
+    const entries = yield* fs
+      .readDirectory(nodeModulesDir, { recursive: true })
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const entry of entries) {
+      const relativePath = entry.split(path.sep).join("/");
+      if (isDeadStagedFile(relativePath)) {
+        yield* fs.remove(path.join(nodeModulesDir, entry), { force: true });
+      }
+    }
+  },
+);
 
 const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinDirectories")(
   function* (
