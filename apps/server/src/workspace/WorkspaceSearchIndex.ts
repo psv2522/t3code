@@ -43,13 +43,18 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
 
 // fff-node's native library stays external; single-executables require disk packages instead of importing them.
+// The addon loads with the first index, not at startup.
 const requireForFff = NodeModule.createRequire(import.meta.url);
-const { FileFinder } = requireForFff("@ff-labs/fff-node") as typeof import("@ff-labs/fff-node");
+type FileFinderClass = (typeof import("@ff-labs/fff-node"))["FileFinder"];
+let loadedFileFinder: FileFinderClass | undefined;
+const loadFileFinder = () =>
+  (loadedFileFinder ??= (requireForFff("@ff-labs/fff-node") as typeof import("@ff-labs/fff-node"))
+    .FileFinder);
 
-export const FileFinderCreate = Context.Reference<(typeof FileFinder)["create"]>(
+export const FileFinderCreate = Context.Reference<FileFinderClass["create"]>(
   "t3/workspace/WorkspaceSearchIndex/FileFinderCreate",
   {
-    defaultValue: () => (options) => FileFinder.create(options),
+    defaultValue: () => (options) => loadFileFinder().create(options),
   },
 );
 
