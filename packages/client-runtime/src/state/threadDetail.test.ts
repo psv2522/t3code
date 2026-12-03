@@ -236,6 +236,10 @@ describe("timelineVisibleTurnItemsAtom", () => {
     expect(registry.get(timelineAtom)).toBe(first);
     expect(registry.get(textAtom)).toBe("Hello");
 
+    push({ ...assistant, text: "Hello there", updatedAt: later });
+    expect(registry.get(timelineAtom)).toBe(first);
+    expect(registry.get(textAtom)).toBe("Hello there");
+
     push({ ...assistant, text: "Hello", streaming: false, status: "completed" });
     expect(registry.get(timelineAtom)[0]?.item).toMatchObject({ text: "Hello", streaming: false });
     registry.dispose();
@@ -372,6 +376,36 @@ it("only compares replaced entries in a streamed reducer delta", () => {
   });
   slotReads = 0;
 
+  expect(sameThreadStructure(before, next!)).toBe(true);
+  expect(slotReads).toBeLessThanOrEqual(2);
+});
+
+it("only compares the replaced message in a streamed reducer delta", () => {
+  const size = 100;
+  let slotReads = 0;
+  const messages = Array.from({ length: size }, (_, index) => ({
+    ...assistantMessage,
+    id: MessageId.make(`message-${index}`),
+  }));
+  const before = {
+    ...v2Projection,
+    messages: new Proxy(messages, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) slotReads++;
+        return Reflect.get(target, key, receiver);
+      },
+    }),
+  };
+  const next = applyOrchestrationV2ProjectionEvent(before, {
+    id: EventId.make("message-delta"),
+    type: "message.updated",
+    threadId: v2ThreadId,
+    occurredAt: later,
+    payload: { ...messages.at(-1)!, text: "Hello", updatedAt: later },
+  });
+  slotReads = 0;
+
+  expect(next?.messages).toHaveLength(size);
   expect(sameThreadStructure(before, next!)).toBe(true);
   expect(slotReads).toBeLessThanOrEqual(2);
 });

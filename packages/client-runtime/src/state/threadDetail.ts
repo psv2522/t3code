@@ -184,13 +184,24 @@ function sameApartFromStripped<T extends object>(
   );
 }
 
+// A streamed item is compared as a turn item and again inside its visible row.
+const turnItemStructureComparisons = new WeakMap<
+  TurnItem,
+  { readonly next: TurnItem; readonly same: boolean }
+>();
+
 function sameTurnItemStructure(previous: TurnItem, next: TurnItem): boolean {
   if (previous === next) return true;
+  const known = turnItemStructureComparisons.get(previous);
+  if (known?.next === next) return known.same;
   const structure = toThreadStructureTurnItem(previous);
-  if (previous.id !== next.id || previous.type !== next.type || structure === previous) {
-    return false;
-  }
-  return sameApartFromStripped(sameData, previous, structure, next);
+  const same =
+    previous.id === next.id &&
+    previous.type === next.type &&
+    structure !== previous &&
+    sameApartFromStripped(sameData, previous, structure, next);
+  turnItemStructureComparisons.set(previous, { next, same });
+  return same;
 }
 
 // A streaming reply's text also lands on its message; readers of that text read the live thread.
@@ -227,6 +238,9 @@ function sameVisibleTurnItemStructure(before: VisibleTurnItem, after: VisibleTur
   );
 }
 
+// Stops at the first visible character, where trim() copies the whole streamed text.
+const isBlank = (text: string) => !/\S/.test(text);
+
 /** Whether `next` only streams more text into assistant messages that were already streaming. */
 function sameApartFromStreamedAssistantText(
   previous: OrchestrationV2ThreadProjection["visibleTurnItems"],
@@ -242,7 +256,7 @@ function sameApartFromStreamedAssistantText(
         after.item.type === "assistant_message" &&
         after.item.streaming &&
         // An empty message can be absent from the feed until its first visible text.
-        (before.item.text.trim().length === 0) === (after.item.text.trim().length === 0) &&
+        isBlank(before.item.text) === isBlank(after.item.text) &&
         sameVisibleTurnItemStructure(before, after)),
   );
 }
@@ -398,9 +412,13 @@ export function createEnvironmentThreadDetailAtoms<E>(
   // each streaming message reads its text through assistantMessageTextAtom.
   const timelineVisibleTurnItemsAtomFamily = Atom.family((key: string) => {
     let previous = EMPTY_VISIBLE_TURN_ITEMS;
+    // The relation is transitive, so comparing with the latest rows is the same as comparing
+    // with the held ones, and lets consecutive replacements skip a scan of every row.
+    let latest = EMPTY_VISIBLE_TURN_ITEMS;
     return Atom.make((get) => {
       const next = get(visibleTurnItemsAtomFamily(key));
-      if (!sameApartFromStreamedAssistantText(previous, next)) previous = next;
+      if (!sameApartFromStreamedAssistantText(latest, next)) previous = next;
+      latest = next;
       return previous;
     }).pipe(
       Atom.setIdleTTL(0),
@@ -413,7 +431,8 @@ export function createEnvironmentThreadDetailAtoms<E>(
     const thread = key.slice(0, separator);
     const itemId = key.slice(separator + 1);
     return Atom.make((get) => {
-      const item = get(visibleTurnItemsAtomFamily(thread)).find(
+      // Streaming text belongs to the newest rows.
+      const item = get(visibleTurnItemsAtomFamily(thread)).findLast(
         (visibleItem) => visibleItem.item.id === itemId,
       )?.item;
       return item?.type === "assistant_message" ? item.text : null;
