@@ -66,6 +66,60 @@ describe("ElectronProtocol", () => {
     }).pipe(Effect.provide(Layer.merge(layerProtocol, NodeServices.layer))),
   );
 
+  it.effect("caches hashed assets forever and revalidates everything else", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.makeDirectory(`${directory}/assets`);
+      yield* fileSystem.writeFileString(`${directory}/index.html`, "<html>app</html>");
+      yield* fileSystem.writeFileString(`${directory}/favicon.ico`, "icon");
+      yield* fileSystem.writeFileString(`${directory}/assets/index-Dk3a9XqZ.js`, "export {};");
+      yield* fileSystem.writeFileString(`${directory}/assets/plain.js`, "export {};");
+      let handler: ((request: Request) => Promise<Response>) | undefined;
+      handleMock.mockImplementation((_scheme, nextHandler) => {
+        handler = nextHandler;
+      });
+      const protocol = yield* ElectronProtocol.ElectronProtocol;
+      yield* protocol.registerDesktopProtocol({
+        scheme: "t3code",
+        assetDirectory: directory,
+        clerkFrontendApiHostname: undefined,
+      });
+      const request = (pathname: string, init?: RequestInit) =>
+        Effect.promise(() => handler!(new Request(`t3code://app${pathname}`, init)));
+
+      const hashed = yield* request("/assets/index-Dk3a9XqZ.js");
+      assert.equal(hashed.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      assert.equal(hashed.headers.get("content-length"), "10");
+      assert.isString(hashed.headers.get("etag"));
+      assert.isString(hashed.headers.get("last-modified"));
+      assert.equal(yield* Effect.promise(() => hashed.text()), "export {};");
+
+      const unhashed = yield* request("/assets/plain.js");
+      assert.equal(unhashed.headers.get("cache-control"), "no-cache");
+
+      const page = yield* request("/settings");
+      assert.equal(page.headers.get("cache-control"), "no-cache");
+      const etag = page.headers.get("etag")!;
+      const lastModified = page.headers.get("last-modified")!;
+
+      const unchanged = yield* request("/settings", { headers: { "if-none-match": etag } });
+      assert.equal(unchanged.status, 304);
+      assert.equal(yield* Effect.promise(() => unchanged.text()), "");
+      assert.equal(unchanged.headers.get("cache-control"), "no-cache");
+      const notModified = yield* request("/favicon.ico", {
+        headers: { "if-modified-since": lastModified },
+      });
+      assert.equal(notModified.status, 304);
+      const stale = yield* request("/settings", { headers: { "if-none-match": 'W/"stale"' } });
+      assert.equal(stale.status, 200);
+
+      const head = yield* request("/assets/index-Dk3a9XqZ.js", { method: "HEAD" });
+      assert.equal(head.headers.get("content-length"), "10");
+      assert.equal(yield* Effect.promise(() => head.text()), "");
+    }).pipe(Effect.provide(Layer.merge(layerProtocol, NodeServices.layer))),
+  );
+
   it.effect("proxies the stable renderer origin to the current app server", () =>
     Effect.gen(function* () {
       let handler: ((request: Request) => Promise<Response>) | undefined;
