@@ -8,6 +8,7 @@ import * as Mime from "effect/http/Mime";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as Electron from "electron";
 
@@ -145,6 +146,8 @@ const registerDesktopSchemePrivileges = Effect.sync(registerDesktopSchemePrivile
 
 export const layerSchemePrivileges = Layer.effectDiscard(registerDesktopSchemePrivileges);
 
+const HASHED_ASSET_PATH = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+$/;
+
 const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   request: Request,
   assetDirectory: string,
@@ -164,13 +167,16 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
   if (assetPath !== root && !assetPath.startsWith(root + path.sep)) {
     return new Response(null, { status: 404 });
   }
-  // Only app routes fall back to index.html; bundled chunks can skip stat and rely on readFile.
-  const mayFallbackToIndex = path.extname(assetPath) === "" || isDocumentRequest(request);
   let filePath = assetPath;
-  if (mayFallbackToIndex) {
-    const stat = yield* fileSystem.stat(assetPath).pipe(Effect.orElseSucceed(() => null));
-    if (stat?.type !== "File") filePath = path.join(root, "index.html");
+  let stat = yield* fileSystem.stat(assetPath).pipe(Effect.orElseSucceed(() => null));
+  if (stat?.type !== "File") {
+    if (path.extname(assetPath) !== "" && !isDocumentRequest(request)) {
+      return new Response(null, { status: 404 });
+    }
+    filePath = path.join(root, "index.html");
+    stat = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
   }
+  if (stat?.type !== "File") return new Response(null, { status: 404 });
   let readPath = filePath;
   if (local) {
     const resolved = yield* fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => null));
@@ -179,18 +185,32 @@ const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
     }
     readPath = resolved;
   }
-  const contents = yield* fileSystem.readFile(readPath).pipe(Effect.orElseSucceed(() => null));
-  if (contents === null) return new Response(null, { status: 404 });
-  // Slice the exact view instead of copying, without exposing the rest of a pooled Buffer slab.
-  const body =
-    contents.buffer instanceof ArrayBuffer
-      ? new Uint8Array(contents.buffer, contents.byteOffset, contents.byteLength)
-      : new Uint8Array(contents);
-  return new Response(request.method === "HEAD" ? null : body, {
-    headers: {
-      "content-type": Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream"),
-    },
+
+  const modifiedAt = Option.getOrNull(stat.mtime);
+  const size = Number(stat.size);
+  const etag = `W/"${size.toString(16)}-${(modifiedAt?.getTime() ?? 0).toString(16)}"`;
+  const hashed = filePath === assetPath && HASHED_ASSET_PATH.test(pathname);
+  const headers = new Headers({
+    "content-type": Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream"),
+    "cache-control": hashed ? "public, max-age=31536000, immutable" : "no-cache",
+    etag,
   });
+  if (modifiedAt !== null) headers.set("last-modified", modifiedAt.toUTCString());
+
+  const ifNoneMatch = request.headers.get("if-none-match");
+  const ifModifiedSince = request.headers.get("if-modified-since");
+  const modifiedSince = ifModifiedSince === null ? Number.NaN : Date.parse(ifModifiedSince);
+  const fresh =
+    ifNoneMatch !== null
+      ? ifNoneMatch.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*")
+      : modifiedAt !== null &&
+        !Number.isNaN(modifiedSince) &&
+        Math.floor(modifiedAt.getTime() / 1000) <= Math.floor(modifiedSince / 1000);
+  if (fresh) return new Response(null, { status: 304, headers });
+
+  headers.set("content-length", String(size));
+  if (request.method === "HEAD") return new Response(null, { headers });
+  return new Response(Stream.toReadableStream(fileSystem.stream(readPath)), { headers });
 });
 
 function isDocumentRequest(request: Request) {
