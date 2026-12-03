@@ -54,6 +54,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     const val FLAG_OVERLINE = 1 shl 6
     const val FLAG_UNDERLINE = 1 shl 7
     const val FLAG_SELECTED = 1 shl 8
+    private const val TEXT_STYLE_FLAGS = FLAG_BOLD or FLAG_ITALIC or FLAG_UNDERLINE or FLAG_STRIKETHROUGH
 
     private const val MENU_COPY = 1
     private const val MENU_SELECT_ALL = 2
@@ -197,33 +198,8 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       height - contentPadding,
     )
 
-    for (row in 0 until currentFrame.rows) {
-      val top = contentPadding + row * cellHeightPx
-      val bottom = top + cellHeightPx
-      for (column in 0 until currentFrame.cols) {
-        val index = row * currentFrame.cols + column
-        val left = contentPadding + column * cellWidthPx
-        val right = left + cellWidthPx
-        val background = currentFrame.cellBackgrounds[index]
-        val flags = currentFrame.cellFlags[index]
-        paint.style = Paint.Style.FILL
-        paint.color = if (flags and FLAG_SELECTED != 0) {
-          blend(currentFrame.cursorColor, background, 0.32f)
-        } else {
-          background
-        }
-        if (paint.color != currentFrame.background || flags and FLAG_SELECTED != 0) {
-          canvas.drawRect(left, top, right + 0.5f, bottom + 0.5f, paint)
-        }
-
-        val text = currentFrame.cellText[index]
-        if (text.isNotEmpty() && flags and FLAG_INVISIBLE == 0) {
-          configureTextPaint(flags, currentFrame.cellForegrounds[index])
-          canvas.drawText(text, left, top + baselineOffsetPx, paint)
-          drawOverline(canvas, flags, left, top, right)
-        }
-      }
-    }
+    drawBackgrounds(canvas, currentFrame)
+    drawCellText(canvas, currentFrame)
 
     if (currentFrame.cursorVisible && cursorOn &&
       currentFrame.cursorX in 0 until currentFrame.cols &&
@@ -233,6 +209,106 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
     canvas.restore()
     drawSelectionHandles(canvas)
+  }
+
+  private fun fillAt(currentFrame: TerminalFrame, index: Int): Int {
+    val background = currentFrame.cellBackgrounds[index]
+    return if (currentFrame.cellFlags[index] and FLAG_SELECTED != 0) {
+      blend(currentFrame.cursorColor, background, 0.32f)
+    } else {
+      background
+    }
+  }
+
+  @Suppress("NestedBlockDepth")
+  private fun drawBackgrounds(canvas: Canvas, currentFrame: TerminalFrame) {
+    paint.style = Paint.Style.FILL
+    for (row in 0 until currentFrame.rows) {
+      val top = contentPadding + row * cellHeightPx
+      val bottom = top + cellHeightPx
+      var runActive = false
+      var runStart = 0
+      var runColor = 0
+      for (column in 0 until currentFrame.cols) {
+        val index = row * currentFrame.cols + column
+        val fill = fillAt(currentFrame, index)
+        val visible = fill != currentFrame.background ||
+          currentFrame.cellFlags[index] and FLAG_SELECTED != 0
+        if (visible && runActive && fill == runColor) continue
+        if (runActive) fillRun(canvas, runStart, column, top, bottom, runColor)
+        runActive = visible
+        if (visible) {
+          runStart = column
+          runColor = fill
+        }
+      }
+      if (runActive) fillRun(canvas, runStart, currentFrame.cols, top, bottom, runColor)
+    }
+  }
+
+  private fun fillRun(canvas: Canvas, start: Int, end: Int, top: Float, bottom: Float, color: Int) {
+    paint.color = color
+    canvas.drawRect(
+      contentPadding + start * cellWidthPx,
+      top,
+      contentPadding + end * cellWidthPx + 0.5f,
+      bottom + 0.5f,
+      paint,
+    )
+  }
+
+  @Suppress("NestedBlockDepth", "ComplexCondition", "LongMethod")
+  private fun drawCellText(canvas: Canvas, currentFrame: TerminalFrame) {
+    var configuredStyle = -1
+    var configuredColor = 0
+    for (row in 0 until currentFrame.rows) {
+      val top = contentPadding + row * cellHeightPx
+      var overlineStart = -1
+      var overlineColor = 0
+      for (column in 0 until currentFrame.cols) {
+        val index = row * currentFrame.cols + column
+        val text = currentFrame.cellText[index]
+        val flags = currentFrame.cellFlags[index]
+        val drawable = text.isNotEmpty() && flags and FLAG_INVISIBLE == 0
+        val color = if (drawable) currentFrame.cellForegrounds[index] else 0
+        val overline = drawable && flags and FLAG_OVERLINE != 0
+        if (overlineStart >= 0 && !(overline && color == overlineColor)) {
+          drawOverlineRun(canvas, overlineStart, column, top, overlineColor)
+          configuredStyle = -1
+          overlineStart = -1
+        }
+        if (!drawable) continue
+        if (overline && overlineStart < 0) {
+          overlineStart = column
+          overlineColor = color
+        }
+        val blank = text.length == 1 && text[0] == ' '
+        if (blank && flags and (FLAG_UNDERLINE or FLAG_STRIKETHROUGH) == 0) continue
+        val style = flags and TEXT_STYLE_FLAGS
+        if (style != configuredStyle || color != configuredColor) {
+          configureTextPaint(flags, color)
+          configuredStyle = style
+          configuredColor = color
+        }
+        canvas.drawText(text, contentPadding + column * cellWidthPx, top + baselineOffsetPx, paint)
+      }
+      if (overlineStart >= 0) {
+        drawOverlineRun(canvas, overlineStart, currentFrame.cols, top, overlineColor)
+        configuredStyle = -1
+      }
+    }
+  }
+
+  private fun drawOverlineRun(canvas: Canvas, start: Int, end: Int, top: Float, color: Int) {
+    paint.color = color
+    paint.style = Paint.Style.FILL
+    canvas.drawRect(
+      contentPadding + start * cellWidthPx,
+      top + 1f,
+      contentPadding + end * cellWidthPx,
+      top + max(2f, density),
+      paint,
+    )
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
