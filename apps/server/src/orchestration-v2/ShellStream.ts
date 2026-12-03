@@ -530,6 +530,8 @@ export type ShellApplicationEvent =
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
       readonly acknowledgesCommand?: true;
+      /** Every update behind this event only appended text to these messages or items. */
+      readonly tokenStreams?: ReadonlyArray<string>;
     };
 
 /** Optimistic client updates wait for these receipts, even when the command changed nothing. */
@@ -578,6 +580,33 @@ export function shouldPublishShellApplicationEvent(
   );
 }
 
+/**
+ * Names the message or item whose streamed text this event only extends. Text bodies are not part
+ * of a shell, so once a shell has counted the item, further tokens cannot change it.
+ */
+function tokenStreamKey(event: OrchestrationV2StoredEvent["event"]): string | undefined {
+  const payload = event.payload as
+    | {
+        readonly id?: string;
+        readonly type?: string;
+        readonly role?: string;
+        readonly streaming?: boolean;
+      }
+    | undefined;
+  if (payload?.streaming !== true || payload.id === undefined) return undefined;
+  if (event.type === "message.updated") {
+    return payload.role === "assistant" ? `message:${payload.id}` : undefined;
+  }
+  if (
+    event.type === "turn-item.updated" &&
+    (payload.type === "assistant_message" || payload.type === "reasoning") &&
+    !turnItemCanChangeUserWait(event.payload)
+  ) {
+    return `item:${payload.id}`;
+  }
+  return undefined;
+}
+
 /** Shell updates refetch an aggregate; drop transcript bodies before retaining an event. */
 export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellApplicationEvent {
   return "aggregateKind" in stored
@@ -591,19 +620,37 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         sequence: stored.sequence,
         event: { threadId: stored.event.threadId },
         ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
+        ...tokenStreamsOf(tokenStreamKey(stored.event)),
       };
+}
+
+function tokenStreamsOf(key: string | undefined) {
+  return key === undefined ? {} : { tokenStreams: [key] };
 }
 
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   events: ReadonlyArray<A>,
 ): ReadonlyArray<A> {
   const latestByAggregate = new Map<string, A>();
+  // A shell refetch can be skipped only when every event it stands for was a token update.
+  const tokenStreams = new Map<string, Set<string> | null>();
   for (const stored of events) {
     const key =
       "aggregateKind" in stored
         ? `project:${stored.aggregateId}`
         : `thread:${stored.event.threadId}`;
     const previous = latestByAggregate.get(key);
+    if (!("aggregateKind" in stored)) {
+      const tokens = tokenStreams.get(key);
+      const own = "tokenStreams" in stored ? stored.tokenStreams : undefined;
+      if (own === undefined || tokens === null) {
+        tokenStreams.set(key, null);
+      } else {
+        const merged = tokens ?? new Set<string>();
+        for (const token of own) merged.add(token);
+        tokenStreams.set(key, merged);
+      }
+    }
     latestByAggregate.set(
       key,
       previous && "acknowledgesCommand" in previous
@@ -611,9 +658,120 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
         : stored,
     );
   }
-  return Array.from(latestByAggregate.values()).sort(
-    (left, right) => left.sequence - right.sequence,
-  );
+  return Array.from(latestByAggregate, ([key, stored]) => {
+    if ("aggregateKind" in stored) return stored;
+    const tokens = tokenStreams.get(key);
+    const { tokenStreams: _own, ...rest } = stored as typeof stored & {
+      readonly tokenStreams?: ReadonlyArray<string>;
+    };
+    return (tokens ? { ...rest, tokenStreams: [...tokens] } : rest) as A;
+  }).sort((left, right) => left.sequence - right.sequence);
+}
+
+const MAX_TRACKED_TOKEN_STREAMS = 512;
+const MAX_CACHED_SHELLS = 128;
+const SHARED_SHELL_TTL_MS = 1_000;
+
+function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): void {
+  memory.delete(key);
+  memory.set(key, value);
+  if (memory.size > limit) memory.delete(memory.keys().next().value as K);
+}
+
+/**
+ * One per shell subscription. While a thread streams tokens into a message or item the shell has
+ * already counted, the stored shell is current: answer from it instead of reading SQLite, and let
+ * `skipUnchangedThreadShells` decide whether the update is worth sending. Any other event for the
+ * thread reads the shell and refreshes what the gate holds.
+ */
+export function makeTokenStreamGate() {
+  const known = new Set<string>();
+  const shells = new Map<OrchestrationV2ThreadShell["id"], OrchestrationV2ThreadShell>();
+  return {
+    shellFor(stored: Extract<ShellApplicationEvent, { readonly event: unknown }>) {
+      const { tokenStreams } = stored;
+      if (tokenStreams === undefined || !tokenStreams.every((token) => known.has(token))) {
+        return undefined;
+      }
+      return shells.get(stored.event.threadId);
+    },
+    record(
+      stored: Extract<ShellApplicationEvent, { readonly event: unknown }>,
+      shell: OrchestrationV2ThreadShell | null,
+    ) {
+      const { threadId } = stored.event;
+      if (shell === null || shell.archivedAt !== null) {
+        shells.delete(threadId);
+        return;
+      }
+      remember(shells, threadId, shell, MAX_CACHED_SHELLS);
+      for (const token of stored.tokenStreams ?? []) {
+        known.delete(token);
+        known.add(token);
+        if (known.size > MAX_TRACKED_TOKEN_STREAMS) known.delete(known.values().next().value!);
+      }
+    },
+  };
+}
+
+/**
+ * Subscribers receive the same events, so one that already read a thread's shell for an event at
+ * or after the sequence another needs can share the result. Keyed on the service that reads the
+ * shells, so separate stores never see each other's entries.
+ */
+const sharedShells = new WeakMap<
+  object,
+  Map<
+    OrchestrationV2ThreadShell["id"],
+    {
+      readonly sequence: number;
+      readonly at: number;
+      readonly shell: OrchestrationV2ThreadShell | null;
+    }
+  >
+>();
+
+export function makeSharedShellCache(owner: object) {
+  const entries = (() => {
+    const existing = sharedShells.get(owner);
+    if (existing !== undefined) return existing;
+    const created = new Map<
+      OrchestrationV2ThreadShell["id"],
+      {
+        readonly sequence: number;
+        readonly at: number;
+        readonly shell: OrchestrationV2ThreadShell | null;
+      }
+    >();
+    sharedShells.set(owner, created);
+    return created;
+  })();
+  return {
+    get(threadId: OrchestrationV2ThreadShell["id"], sequence: number, now: number) {
+      const entry = entries.get(threadId);
+      return entry !== undefined &&
+        entry.sequence >= sequence &&
+        now - entry.at < SHARED_SHELL_TTL_MS
+        ? entry
+        : undefined;
+    },
+    set(
+      threadId: OrchestrationV2ThreadShell["id"],
+      sequence: number,
+      now: number,
+      shell: OrchestrationV2ThreadShell | null,
+    ) {
+      const entry = entries.get(threadId);
+      if (
+        entry !== undefined &&
+        entry.sequence > sequence &&
+        now - entry.at < SHARED_SHELL_TTL_MS
+      ) {
+        return;
+      }
+      remember(entries, threadId, { sequence, at: now, shell }, MAX_CACHED_SHELLS);
+    },
+  };
 }
 
 /** Emit the authoritative initial snapshot before marked enrichment. */
