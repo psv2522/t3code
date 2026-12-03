@@ -1,4 +1,4 @@
-declare module "@t3tools/mobile-third-party-licenses" {
-  const manifest: unknown;
-  export default manifest;
+declare module "@t3tools/mobile-third-party-licenses/manifest.licenses" {
+  const asset: number;
+  export default asset;
 }

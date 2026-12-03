@@ -19,6 +19,60 @@ const escapedWorkspaceRoot = workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"
 const generatedDeviceStreamRoot = path.join(__dirname, ".generated", "device-stream");
 const generatedPreviewStreamRoot = path.join(__dirname, ".generated", "preview-stream");
 
+const LICENSE_ASSET_NAME = "manifest.licenses";
+const NON_SHIPPED_LICENSE_PACKAGES = [
+  "@babel/*",
+  "!@babel/runtime",
+  "@expo/cli",
+  "@expo/code-signing-certificates",
+  "@expo/config",
+  "@expo/config-plugins",
+  "@expo/config-types",
+  "@expo/devcert",
+  "@expo/env",
+  "@expo/fingerprint",
+  "@expo/image-utils",
+  "@expo/json-file",
+  "@expo/local-build-cache-provider",
+  "@expo/metro",
+  "@expo/metro-config",
+  "@expo/metro-file-map",
+  "@expo/osascript",
+  "@expo/package-manager",
+  "@expo/plist",
+  "@expo/prebuild-config",
+  "@expo/require-utils",
+  "@expo/router-server",
+  "@expo/sdk-runtime-versions",
+  "@expo/spawn-async",
+  "@expo/sudo-prompt",
+  "@expo/xcpretty",
+  "@react-native/babel-plugin-codegen",
+  "@react-native/codegen",
+  "@react-native/community-cli-plugin",
+  "@react-native/debugger-*",
+  "@react-native/dev-middleware",
+  "@react-native/gradle-plugin",
+  "baseline-browser-mapping",
+  "browserslist",
+  "caniuse-lite",
+  "electron-to-chromium",
+  "lightningcss*",
+  "metro",
+  "metro-babel-transformer",
+  "metro-cache",
+  "metro-cache-key",
+  "metro-config",
+  "metro-core",
+  "metro-file-map",
+  "metro-minify-terser",
+  "metro-resolver",
+  "metro-source-map",
+  "metro-symbolicate",
+  "metro-transform-plugins",
+  "metro-transform-worker",
+];
+
 config.watchFolders = [...new Set([...(config.watchFolders ?? []), workspaceRoot])];
 const withImportCondition = (conditions = []) => [...new Set([...conditions, "import"])];
 config.resolver = {
@@ -36,6 +90,7 @@ config.resolver = {
         : []),
     new RegExp(`${escapedWorkspaceRoot}[/\\\\]\\.t3[/\\\\].*`),
   ],
+  assetExts: [...new Set([...(config.resolver?.assetExts ?? []), "licenses"])],
   extraNodeModules: {
     ...config.resolver?.extraNodeModules,
     "@t3tools/mobile-third-party-licenses": generatedLicenseModuleRoot,
@@ -64,24 +119,19 @@ async function writeFileIfChanged(filePath, contents) {
 async function generateMobileThirdPartyLicenses() {
   await fs.promises.mkdir(generatedLicenseModuleRoot, { recursive: true });
   const generatorVersion = (await fs.promises.stat(licenseGeneratorSource)).mtimeMs;
-  const { generateThirdPartyLicenseManifest } = await import(
+  const { compactThirdPartyLicenseManifest, generateThirdPartyLicenseManifest } = await import(
     `${pathToFileURL(licenseGeneratorSource).href}?version=${String(generatorVersion)}`
   );
   const manifest = await generateThirdPartyLicenseManifest({
     configFile: path.join(workspaceRoot, "third-party-licenses.config.json"),
     packageManifests: [{ bundle: "mobile", path: path.join(__dirname, "package.json") }],
+    excludePackages: NON_SHIPPED_LICENSE_PACKAGES,
   });
 
-  await Promise.all([
-    writeFileIfChanged(
-      path.join(generatedLicenseModuleRoot, "index.js"),
-      `module.exports = ${JSON.stringify(manifest)};\n`,
-    ),
-    writeFileIfChanged(
-      path.join(generatedLicenseModuleRoot, "package.json"),
-      '{"main":"index.js"}\n',
-    ),
-  ]);
+  await writeFileIfChanged(
+    path.join(generatedLicenseModuleRoot, LICENSE_ASSET_NAME),
+    `${JSON.stringify(compactThirdPartyLicenseManifest(manifest))}\n`,
+  );
 }
 
 async function prepareStreamScripts() {
