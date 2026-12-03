@@ -468,6 +468,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidCommitExhaustionGuard.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
+    "./plugins/withAndroidLocaleFilter.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
