@@ -892,6 +892,45 @@ const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) 
   return info.type === "File" ? { file, info } : null;
 });
 
+const PRECOMPRESSED_ENCODINGS = [
+  { encoding: "br", extension: ".br" },
+  { encoding: "gzip", extension: ".gz" },
+] as const;
+
+function acceptedPrecompressedEncodings(
+  acceptEncoding: string | undefined,
+): ReadonlyArray<(typeof PRECOMPRESSED_ENCODINGS)[number]> {
+  if (!acceptEncoding) return [];
+  const accepted = new Set<string>();
+  for (const part of acceptEncoding.split(",")) {
+    const [name, ...params] = part.trim().toLowerCase().split(";");
+    const quality = params
+      .map((param) => /^\s*q\s*=\s*([0-9.]+)\s*$/.exec(param)?.[1])
+      .find((value) => value !== undefined);
+    if (name && (quality === undefined || Number(quality) > 0)) accepted.add(name.trim());
+  }
+  return PRECOMPRESSED_ENCODINGS.filter(({ encoding }) => accepted.has(encoding));
+}
+
+// The build writes .br and .gz siblings so large assets skip per-request compression.
+const openPrecompressedSibling = Effect.fn("openPrecompressedSibling")(function* (
+  filePath: string,
+  original: FileSystem.File.Info,
+  acceptEncoding: string | undefined,
+) {
+  for (const candidate of acceptedPrecompressedEncodings(acceptEncoding)) {
+    const sibling = yield* openStaticFile(`${filePath}${candidate.extension}`).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (sibling?.file == null) continue;
+    const originalModified = Option.getOrUndefined(original.mtime)?.getTime() ?? 0;
+    const siblingModified = Option.getOrUndefined(sibling.info.mtime)?.getTime() ?? 0;
+    if (siblingModified < originalModified) continue;
+    return { ...sibling, file: sibling.file, encoding: candidate.encoding };
+  }
+  return null;
+});
+
 const streamStaticFile = (file: FileSystem.File, size: bigint) =>
   Stream.unfold(
     0n,
@@ -998,20 +1037,27 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath) &&
       immutableBuildAssets.has(relativePath);
     const cacheControl = immutable ? "public, max-age=31536000, immutable" : "no-cache";
-    const validators = (info: FileSystem.File.Info) => {
+    const validators = (info: FileSystem.File.Info, encoding?: string) => {
       // Deployments can preserve HTML size and mtime while changing its bundle URLs.
       const modifiedAt = isHtml ? undefined : Option.getOrUndefined(info.mtime);
       return modifiedAt
         ? {
-            ETag: weakFileEtag(info.size, modifiedAt.getTime()),
+            ETag: weakFileEtag(info.size, modifiedAt.getTime(), encoding ? `${encoding}-` : ""),
             "Last-Modified": modifiedAt.toUTCString(),
           }
         : {};
     };
+    const precompressed =
+      isHtml || opened.file === null
+        ? null
+        : yield* openPrecompressedSibling(filePath, fileInfo, request.headers["accept-encoding"]);
     const headers: Record<string, string> = {
       "Cache-Control": cacheControl,
       ...(isHtml ? SPA_FRAME_HEADERS : {}),
-      ...validators(fileInfo),
+      ...validators(precompressed?.info ?? fileInfo, precompressed?.encoding),
+      ...(precompressed
+        ? { "Content-Encoding": precompressed.encoding, Vary: "Accept-Encoding" }
+        : {}),
     };
     const etag = headers.ETag;
     const lastModified = headers["Last-Modified"];
@@ -1047,6 +1093,14 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
     // The request scope closes the handle for GET, HEAD, 304, errors, and cancellation.
     // HEAD still passes through compression, which selects headers without reading the stream.
+    if (precompressed) {
+      return HttpServerResponse.stream(
+        request.method === "HEAD"
+          ? Stream.empty
+          : streamStaticFile(precompressed.file, precompressed.info.size),
+        { headers, contentType, contentLength: Number(precompressed.info.size) },
+      );
+    }
     return HttpServerResponse.stream(
       opened.file === null ? Stream.empty : streamStaticFile(opened.file, fileInfo.size),
       {
