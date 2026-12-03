@@ -306,6 +306,69 @@ it.effect("prunes events the projections cover once the retained day has passed"
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("drops week-old receipts and trims week-old finished command output", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:stale-rows");
+    const oversized = "y".repeat(70_000);
+    const finished = itemEvent(threadId, now, itemSpecs[0], 69);
+    const running = itemEvent(threadId, now, itemSpecs[3], 0);
+    if (
+      finished.type !== "turn-item.updated" ||
+      finished.payload.type !== "command_execution" ||
+      running.type !== "turn-item.updated" ||
+      running.payload.type !== "command_execution"
+    ) {
+      return assert.fail("expected command items");
+    }
+    yield* sink.write({
+      events: [
+        threadCreated(makeThread(threadId, now), now),
+        { ...finished, payload: { ...finished.payload, output: oversized } },
+        { ...running, payload: { ...running.payload, output: oversized } },
+      ],
+    });
+    const accepted = (hoursAgo: number) =>
+      DateTime.formatIso(DateTime.subtract(now, { hours: hoursAgo }));
+    yield* sql`
+      INSERT INTO orchestration_command_receipts (
+        command_id, aggregate_kind, aggregate_id, command_type, accepted_at,
+        result_sequence, status, error
+      ) VALUES
+        ('command:old', 'thread', ${threadId}, 'thread.turn.start', ${accepted(24 * 8)}, 1, 'accepted', NULL),
+        ('command:recent', 'thread', ${threadId}, 'thread.turn.start', ${accepted(24 * 6)}, 2, 'accepted', NULL)
+    `;
+
+    const early = yield* maintenance.pruneEventStore();
+    assert.equal(early.deletedReceiptCount, 1);
+    assert.equal(early.trimmedOutputCount, 0);
+    assert.deepEqual(
+      (yield* sql<{ readonly command_id: string }>`
+        SELECT command_id FROM orchestration_command_receipts
+      `).map((row) => row.command_id),
+      ["command:recent"],
+    );
+
+    yield* TestClock.adjust("8 days");
+    const late = yield* maintenance.pruneEventStore();
+    assert.equal(late.trimmedOutputCount, 1);
+    assert.equal((yield* maintenance.pruneEventStore()).trimmedOutputCount, 0);
+    const outputs = yield* sql<{ readonly status: string; readonly length: number }>`
+      SELECT status, length(json_extract(payload_json, '$.output')) AS length
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = ${threadId} AND type = 'command_execution'
+      ORDER BY status
+    `;
+    assert.deepEqual(outputs, [
+      { status: "completed", length: 65_536 + "\n[output truncated]".length },
+      { status: "running", length: 70_000 },
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps the anchor a retained stream head borrows from", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;

@@ -71,6 +71,19 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
+it.effect("a large free backlog is reclaimed in one bigger pass", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = yield* DatabaseStorage.DatabaseStorage;
+    yield* sql`CREATE TABLE discarded (value BLOB)`;
+    yield* sql`INSERT INTO discarded VALUES (zeroblob(20971520))`;
+    yield* sql`DROP TABLE discarded`;
+    assert.isAbove(yield* freePages, 4096);
+    yield* storage.reclaim;
+    assert.equal(yield* freePages, 0);
+  }).pipe(Effect.provide(storageLayer(testConfig))),
+);
+
 // NONE is a database from before automatic shrinking, which the repair converts.
 const reclaimLayer = (
   restart: Effect.Effect<void> | null,

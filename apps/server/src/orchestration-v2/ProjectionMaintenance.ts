@@ -32,6 +32,7 @@ export interface ProjectionMaintenanceV2Shape {
     {
       readonly deletedEventCount: number;
       readonly deletedReceiptCount: number;
+      readonly trimmedOutputCount: number;
       readonly purgedRowCount: number;
       readonly reclaimableBytes: number;
     },
@@ -62,6 +63,11 @@ const PURGE_BATCH_SIZE = 50;
 // Only the v2 migration made legacy receipts, so every later receipt has a higher rowid. This
 // holds the newest legacy thread receipt a pass left, and later passes read no further.
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
+// Receipts older than the retained event tail guard no retry, and finished command output past
+// this age keeps only its head.
+const STALE_ROW_AGE = Duration.days(7);
+const COMMAND_OUTPUT_CAP = 65_536;
+const COMMAND_OUTPUT_TRUNCATION_NOTICE = "\n[output truncated]";
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
 
@@ -295,6 +301,73 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         cursor = rows.at(-1)?.row_id ?? cursor;
       }
       return { deletedEventCount, deletedReceiptCount, legacyReceiptsThrough };
+    });
+
+    const pruneStaleReceipts = Effect.fnUntraced(function* (
+      cutoff: string,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      let deleted = 0;
+      for (;;) {
+        const rows = yield* sql<{ readonly command_id: string }>`
+          SELECT command_id FROM orchestration_command_receipts
+          WHERE accepted_at < ${cutoff}
+          ORDER BY rowid ASC
+          LIMIT ${PAGE_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        if (rows.length > 0) {
+          const ids = rows.map((row) => row.command_id);
+          yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id IN ${sql.in(ids)}`;
+          deleted += ids.length;
+          yield* Effect.yieldNow;
+        }
+        yield* betweenPages;
+        if (rows.length < PAGE_SIZE) return deleted;
+      }
+    });
+
+    const trimFinishedCommandOutput = Effect.fnUntraced(function* (
+      cutoff: string,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const oversizedOutput = COMMAND_OUTPUT_CAP + COMMAND_OUTPUT_TRUNCATION_NOTICE.length;
+      let trimmed = 0;
+      for (let cursor = 0; ;) {
+        const rows = yield* sql<{ readonly row_id: number }>`
+          SELECT rowid AS row_id FROM orchestration_v2_projection_turn_items
+          WHERE rowid > ${cursor}
+            AND type = 'command_execution'
+            AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
+            AND updated_at < ${cutoff}
+            AND length(payload_json) > ${COMMAND_OUTPUT_CAP}
+            AND length(json_extract(payload_json, '$.output')) > ${oversizedOutput}
+          ORDER BY rowid ASC
+          LIMIT ${PURGE_BATCH_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        if (rows.length > 0) {
+          const rowIds = rows.map((row) => row.row_id);
+          // A row that started running again since discovery is left alone.
+          yield* sql`
+            UPDATE orchestration_v2_projection_turn_items
+            SET payload_json = json_set(
+              payload_json,
+              '$.output',
+              substr(json_extract(payload_json, '$.output'), 1, ${COMMAND_OUTPUT_CAP})
+                || ${COMMAND_OUTPUT_TRUNCATION_NOTICE}
+            )
+            WHERE rowid IN ${sql.in(rowIds)}
+              AND status IN ('completed', 'failed', 'cancelled', 'interrupted')
+              AND length(json_extract(payload_json, '$.output')) > ${oversizedOutput}
+          `;
+          trimmed += rowIds.length;
+          yield* Effect.yieldNow;
+        }
+        yield* betweenPages;
+        if (rows.length < PURGE_BATCH_SIZE) return trimmed;
+        cursor = rows.reduce((max, row) => Math.max(max, row.row_id), cursor);
+      }
     });
 
     // A run fork shows its source's history without copying it, through any chain of forks, and a
@@ -598,6 +671,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
         }
 
+        const staleCutoff = DateTime.formatIso(DateTime.subtractDuration(now, STALE_ROW_AGE));
+        const staleReceiptCount = yield* pruneStaleReceipts(staleCutoff, betweenPages);
+        const trimmedOutputCount = yield* trimFinishedCommandOutput(staleCutoff, betweenPages);
+
         const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
         const reclaimableBytes =
@@ -605,7 +682,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
         return {
           deletedEventCount,
-          deletedReceiptCount: legacy.deletedReceiptCount,
+          deletedReceiptCount: legacy.deletedReceiptCount + staleReceiptCount,
+          trimmedOutputCount,
           purgedRowCount,
           reclaimableBytes,
         };
