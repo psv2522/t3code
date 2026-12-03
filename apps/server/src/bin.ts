@@ -71,12 +71,20 @@ if (
   // The launcher owns shutdown until its child exits, so it bypasses the Effect CLI runtime.
   // A service unit passes nothing, or on Windows the launcher's own flags; help and anything
   // else go through the full CLI.
+  const command = process.argv[2];
   const launcher =
-    process.argv[2] === "__service-launcher" ? await import("./cli/serviceLauncher.ts") : undefined;
+    command === "__service-launcher" ? await import("./cli/serviceLauncher.ts") : undefined;
   const launcherOptions = launcher?.parseServiceLauncherArgs(process.argv.slice(3));
   if (launcher !== undefined && launcherOptions !== undefined) {
     await launcher.runServiceLauncherCli(launcherOptions);
-  } else if (process.argv[2] === "__process-launcher") {
+  } else if (command === "acp-mcp-bridge" || command === "acp-mcp-call") {
+    // An ACP agent spawns one bridge per session. It needs only Effect and fetch, so it skips the embedded CLI.
+    const [{ extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval }, bridge] =
+      await Promise.all([import("./outboundHttp.ts"), import("./mcp/AcpMcpStdioBridge.ts")]);
+    ignoreMacosTypeOfServiceEinval();
+    extendConnectionAttemptTimeout();
+    await bridge.runAcpMcpCliFastPath(command, process.argv.slice(3));
+  } else if (command === "__process-launcher") {
     // Single executables host the launcher here; other builds run it with `node -e`.
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
