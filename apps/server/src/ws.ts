@@ -15,6 +15,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import { isDirectLoopbackRequest } from "./auth/utils.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
@@ -1519,6 +1520,17 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     );
   },
 );
+
+// A 4 KiB server window with no context takeover bounds each socket's zlib state; `threshold` only
+// applies without takeover. Never set `clientMaxWindowBits`: ws then rejects offers that omit
+// `client_max_window_bits` (Android's OkHttp sends a bare `permessage-deflate`) with a 400.
+export const perMessageDeflate = {
+  serverNoContextTakeover: true,
+  clientNoContextTakeover: true,
+  threshold: 1024,
+  serverMaxWindowBits: 12,
+  zlibDeflateOptions: { level: 4, memLevel: 5 },
+};
 
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
@@ -4088,8 +4100,9 @@ export const layer = Layer.unwrap(
             failEnvironmentInternal("internal_error", error),
           ),
         );
-        // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
-        if (session.subject === "desktop-bootstrap") {
+        // Compressing a loopback socket only spends CPU. Desktop bootstrap sessions connect to
+        // their own backend, including same-machine WSL.
+        if (session.subject === "desktop-bootstrap" || isDirectLoopbackRequest(request)) {
           delete NodeHttpServerRequest.toIncomingMessage(request).headers[
             "sec-websocket-extensions"
           ];

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveAuthClientMetadata, resolveSessionCookieName } from "./utils.ts";
+import {
+  deriveAuthClientMetadata,
+  isDirectLoopbackRequest,
+  resolveSessionCookieName,
+} from "./utils.ts";
 
 describe("deriveAuthClientMetadata", () => {
   it("labels Electron user agents as Electron instead of Chrome", () => {
@@ -172,5 +176,35 @@ describe("session cookie isolation", () => {
     });
 
     expect(first).toBe(second);
+  });
+});
+
+describe("isDirectLoopbackRequest", () => {
+  const request = (remoteAddress: string, headers: Record<string, string>) =>
+    ({ headers, source: { remoteAddress } }) as never;
+
+  it("accepts a local client that used a loopback address", () => {
+    for (const [peer, host] of [
+      ["127.0.0.1", "127.0.0.1:3773"],
+      ["::1", "[::1]:3773"],
+      ["::ffff:127.0.0.1", "localhost:3773"],
+    ] as const) {
+      expect(isDirectLoopbackRequest(request(peer, { host }))).toBe(true);
+    }
+  });
+
+  it("rejects a remote client, a proxied one and a request without a host", () => {
+    expect(isDirectLoopbackRequest(request("192.168.1.20", { host: "127.0.0.1:3773" }))).toBe(
+      false,
+    );
+    expect(isDirectLoopbackRequest(request("127.0.0.1", { host: "mac.tail1234.ts.net" }))).toBe(
+      false,
+    );
+    expect(
+      isDirectLoopbackRequest(
+        request("127.0.0.1", { host: "127.0.0.1:3773", "x-forwarded-for": "100.64.0.9" }),
+      ),
+    ).toBe(false);
+    expect(isDirectLoopbackRequest(request("127.0.0.1", {}))).toBe(false);
   });
 });
