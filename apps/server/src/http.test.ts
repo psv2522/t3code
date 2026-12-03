@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Builds real compressed fixtures.
+import * as NodeZlib from "node:zlib";
 import { expect, it } from "@effect/vitest";
 import { describe, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -431,6 +433,58 @@ it.layer(
       expect(changed.status).toBe(200);
       expect(changed.headers["etag"]).not.toBe(etag);
       expect(yield* changed.text).toContain("next build");
+    }),
+  );
+
+  it.effect("serves precompressed siblings with their own validators", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-precompressed-" });
+      const assetPath = path.join(staticDir, "app.js");
+      yield* fs.writeFileString(assetPath, "x".repeat(4096));
+      const original = Buffer.from("x".repeat(4096));
+      const brotli = NodeZlib.brotliCompressSync(original);
+      yield* fs.writeFile(`${assetPath}.br`, brotli);
+      yield* fs.writeFile(`${assetPath}.gz`, NodeZlib.gzipSync(original));
+      const request = yield* makeStaticRequest(staticDir);
+
+      const br = yield* request("/app.js", { headers: { "accept-encoding": "gzip, br" } });
+      expect(br.status).toBe(200);
+      expect(br.headers["content-encoding"]).toBe("br");
+      expect(br.headers["vary"]).toContain("Accept-Encoding");
+      expect(br.headers["content-length"]).toBe(String(brotli.byteLength));
+      expect(br.headers["content-type"]).toContain("javascript");
+      expect(br.headers["etag"]).toMatch(/-br"$/);
+      expect(yield* br.text).toBe(original.toString());
+
+      const gzip = yield* request("/app.js", { headers: { "accept-encoding": "gzip, br;q=0" } });
+      expect(gzip.headers["content-encoding"]).toBe("gzip");
+      expect(gzip.headers["etag"]).toMatch(/-gzip"$/);
+      expect(gzip.headers["etag"]).not.toBe(br.headers["etag"]);
+
+      const unchanged = yield* request("/app.js", {
+        headers: { "accept-encoding": "br", "if-none-match": br.headers["etag"]! },
+      });
+      expect(unchanged.status).toBe(304);
+
+      const head = yield* request("/app.js", {
+        method: "HEAD",
+        headers: { "accept-encoding": "br" },
+      });
+      expect(head.headers["content-encoding"]).toBe("br");
+      expect(head.headers["content-length"]).toBe(String(brotli.byteLength));
+      expect(yield* head.text).toBe("");
+
+      const identity = yield* request("/app.js", { headers: { "accept-encoding": "identity" } });
+      expect(identity.headers["content-encoding"]).toBeUndefined();
+      expect(identity.headers["content-length"]).toBe("4096");
+
+      yield* fs.writeFileString(assetPath, "y".repeat(4096));
+      yield* fs.utimes(`${assetPath}.br`, 0, 0);
+      const stale = yield* request("/app.js", { headers: { "accept-encoding": "br" } });
+      expect(stale.headers["etag"]).not.toMatch(/-br"$/);
+      expect(yield* stale.text).toBe("y".repeat(4096));
     }),
   );
 
