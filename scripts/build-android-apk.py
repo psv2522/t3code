@@ -348,6 +348,20 @@ def prepare_gradle_distribution(android, gradle_home):
         temporary.replace(archive)
 
 
+def build_parallelism():
+    return os.cpu_count() or 10
+
+
+def gradle_arguments(abi, properties, workers):
+    return ['./gradlew', ':app:assembleRelease', f'-PreactNativeArchitectures={abi}',
+            '--build-cache', '--parallel', f'--max-workers={workers}', '--daemon',
+            '--no-configuration-cache',
+            '-Dorg.gradle.daemon.idletimeout=300000',
+            '-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m',
+            '-Pkotlin.compiler.execution.strategy=in-process',
+            *[f'-P{k}={v}' for k, v in properties.items()], '--console=plain']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--source', default=UPSTREAM, help='Git URL or local repository')
@@ -469,11 +483,9 @@ def main():
         prepare_gradle_distribution(android, state / 'gradle')
         signing_env = env.copy()
         key, certificate = signing_identity(state, signing_env)
-        gradle_args = ['./gradlew', ':app:assembleRelease', f'-PreactNativeArchitectures={args.abi}',
-                       '--build-cache', '--max-workers=2', '--no-daemon', '--no-configuration-cache',
-                       '-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m',
-                       '-Pkotlin.compiler.execution.strategy=in-process',
-                       *[f'-P{k}={v}' for k, v in PROPERTIES.items()], '--console=plain']
+        workers = build_parallelism()
+        env['CMAKE_BUILD_PARALLEL_LEVEL'] = str(workers)
+        gradle_args = gradle_arguments(args.abi, PROPERTIES, workers)
         build_started = time.monotonic()
         run(gradle_args, cwd=android, env=env)
         gradle_seconds = time.monotonic() - build_started
