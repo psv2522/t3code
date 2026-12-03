@@ -316,6 +316,7 @@ cmd_build() {
   grep -aq 'relay.t3.codes' "$app/Contents/Resources/app.asar" || die "relay.t3.codes is not baked into the desktop bundle."
   grep -arqs 'relay.t3.codes' "$REPO/apps/server/dist" || die "relay.t3.codes is not baked into the server bundle."
   rm -f "$app/Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/"{libvk_swiftshader.dylib,vk_swiftshader_icd.json}
+  rm -f "$app/Contents/Resources/LICENSES.chromium.html"
   run codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$app" || die "Signing with '$SIGN_IDENTITY' failed."
   run codesign --verify --deep --strict "$app" || die "Built app failed codesign verification."
   [[ "$(codesign -dv "$app" 2>&1 | sed -n 's/^Identifier=//p')" == "com.t3tools.t3code" ]] ||
