@@ -23,6 +23,9 @@ import { forkParked } from "../serverActivation.ts";
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
 const RECLAIM_BATCH_SIZE = 4;
+// A large backlog gets a bigger pass; the batches still yield the writer between them.
+const LARGE_FREELIST_BYTES = 10 * 1024 * 1024;
+const RECLAIM_LARGE_PAGES_PER_PASS = 16_384;
 const COMPACTION_INTERVAL = Duration.hours(6);
 
 export class DatabaseStorage extends Context.Service<
@@ -93,6 +96,7 @@ const make = Effect.gen(function* () {
           return layout;
         }),
   );
+  let warnedNoAutoVacuum = false;
   const readPages = Effect.gen(function* () {
     const { pageSize, incrementalVacuum } = yield* readLayout;
     const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
@@ -136,9 +140,24 @@ const make = Effect.gen(function* () {
       );
     }, Effect.scoped);
     return Effect.gen(function* () {
-      if (!(yield* readLayout).incrementalVacuum) return;
+      const layoutNow = yield* readLayout;
+      if (!layoutNow.incrementalVacuum) {
+        if (!warnedNoAutoVacuum) {
+          warnedNoAutoVacuum = true;
+          yield* Effect.logWarning(
+            "Database auto_vacuum is off, so freed pages are never returned online",
+            { autoVacuum: layoutNow.autoVacuum, compactCommand },
+          );
+        }
+        return;
+      }
+      const { reclaimableBytes } = yield* readPages;
+      const pageLimit =
+        reclaimableBytes > LARGE_FREELIST_BYTES
+          ? RECLAIM_LARGE_PAGES_PER_PASS
+          : RECLAIM_PAGES_PER_PASS;
       const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
-      const limit = Math.min(free[0]?.freelist_count ?? 0, RECLAIM_PAGES_PER_PASS);
+      const limit = Math.min(free[0]?.freelist_count ?? 0, pageLimit);
       while (reclaimed < limit) {
         // Immediately rejoining the writer queue increases foreground write latency.
         if (reclaimed > 0) yield* Effect.sleep(2);
@@ -176,6 +195,7 @@ const make = Effect.gen(function* () {
     if (
       result.deletedEventCount > 0 ||
       result.deletedReceiptCount > 0 ||
+      result.trimmedOutputCount > 0 ||
       result.purgedRowCount > 0
     ) {
       yield* Effect.logInfo("Compacted orchestration history", result);

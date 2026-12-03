@@ -386,6 +386,15 @@ repoint_launcher() {
   ln -sfn "$target" "$HOME/.local/bin/t3"
 }
 
+request_database_reclaim() {
+  local db="$T3_HOME/userdata/statev2.sqlite" mode
+  [[ -f "$db" ]] || return 0
+  mode="$(sqlite3 -readonly "file:$db?mode=ro" "PRAGMA auto_vacuum;" 2>/dev/null || true)"
+  [[ "$mode" == "0" ]] || return 0
+  date +%s000 > "$T3_HOME/userdata/reclaim-requested"
+  log "statev2.sqlite has auto_vacuum off; the server restart will compact it"
+}
+
 backup_state() {
   local backup="$1"
   mkdir -p "$backup/userdata"
@@ -501,6 +510,7 @@ cmd_install() {
     [[ "$tries" -lt 25 ]] || die "Local release server did not start."
     sleep 0.2
   done
+  request_database_reclaim
   keep_tunnel_across_restart
   must "t3 update failed. Nothing was replaced yet; reopen $INSTALLED_APP_NAME. Backup: $backup." \
     env T3CODE_RELEASE_BASE_URL="http://127.0.0.1:$port" "$previous_t3" update "$version" --yes
