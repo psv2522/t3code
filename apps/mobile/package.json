@@ -160,6 +160,7 @@
     "tailwindcss": "^4.3.5"
   },
   "enriched-markdown": {
+    "enableCodeHighlight": false,
     "enableMath": true,
     "enableVideo": false
   },
