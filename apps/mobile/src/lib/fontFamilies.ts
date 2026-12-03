@@ -37,6 +37,10 @@ export const MOBILE_MONO_FONT_FAMILIES: Readonly<Record<MobileMonoFontId, string
   meslo: "MesloLGS-NF-Regular",
 };
 
+// Menlo ships only with Apple platforms; MesloLGS NF is Menlo's glyphs and spacing for Android.
+export const MOBILE_TERMINAL_FONT_FAMILY =
+  Platform.OS === "ios" ? "Menlo" : MOBILE_MONO_FONT_FAMILIES.meslo;
+
 export const DEFAULT_MOBILE_FONT_ID: MobileFontId = Platform.OS === "ios" ? "system" : "dm-sans";
 export const DEFAULT_MOBILE_MONO_FONT_ID: MobileMonoFontId = "system";
 
