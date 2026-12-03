@@ -213,6 +213,28 @@ export function isTailscalePeerRequest(request: HttpServerRequest.HttpServerRequ
   );
 }
 
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "[::1]"]);
+
+/**
+ * The browser or app is on this machine and reached the server by a loopback address. A proxy on
+ * loopback (Tailscale Serve, a tunnel) fails the host or forwarded-address check, so a remote
+ * client behind one keeps its compression.
+ */
+export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  const client = resolveClientIpAddress(request);
+  if (!client || !isLoopbackIpAddress(client)) return false;
+  const host = request.headers.host;
+  if (!host) return false;
+  try {
+    const { hostname } = new URL(`http://${host}`);
+    return (
+      LOOPBACK_HOSTNAMES.has(hostname) || (NodeNet.isIPv4(hostname) && hostname.startsWith("127."))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function deriveAuthClientMetadata(input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly presented?: AuthClientPresentationMetadata;

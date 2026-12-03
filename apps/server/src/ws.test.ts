@@ -1664,9 +1664,18 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
 );
 
 it.live.each([
-  { subject: "desktop-bootstrap", extensions: "" },
-  { subject: "one-time-token", extensions: "permessage-deflate" },
-])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
+  { subject: "desktop-bootstrap", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: "mac.tailnet.ts.net", extensions: "permessage-deflate" },
+  {
+    subject: "one-time-token",
+    host: "mac.tailnet.ts.net",
+    extensions: "permessage-deflate",
+    bareOffer: true,
+  },
+])(
+  "negotiates compression for $subject sessions (host=$host, bareOffer=$bareOffer)",
+  ({ subject, host, extensions, bareOffer }) =>
   Effect.gen(function* () {
     const services = Layer.mergeAll(
       overrideService(EnvironmentAuth.EnvironmentAuth, {
@@ -1701,7 +1710,7 @@ it.live.each([
           NodeHttpServer.layer(NodeHttp.createServer, {
             host: "127.0.0.1",
             port: 0,
-            websocket: { perMessageDeflate: true },
+            websocket: { perMessageDeflate: Ws.perMessageDeflate },
           }),
         ),
         Layer.provide(services),
@@ -1716,6 +1725,9 @@ it.live.each([
             `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
             {
               origin: "t3code://app",
+              ...(host ? { headers: { host } } : {}),
+              // 0 offers `permessage-deflate` without `client_max_window_bits`, as OkHttp does.
+              ...(bareOffer ? { perMessageDeflate: { clientMaxWindowBits: 0 } } : {}),
             },
           ),
       ),
