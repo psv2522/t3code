@@ -156,7 +156,9 @@ const makeLazy = Effect.gen(function* () {
         "PRAGMA user_version",
       );
       if ((schema?.user_version ?? 0) < DATABASE_SCHEMA_VERSION) {
-        await database.execAsync("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+        await database.execAsync(
+          "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        );
         await database.withExclusiveTransactionAsync(async (transaction) => {
           await transaction.execAsync(`
                 CREATE TABLE IF NOT EXISTS client_cache (
