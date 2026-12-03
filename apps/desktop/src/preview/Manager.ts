@@ -2770,10 +2770,25 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (!serverTab) return;
-    browserHost.setShown(serverTab, shown);
-    yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab) return;
+    if (tab.serverTab) {
+      browserHost.setShown(tab.serverTab, shown);
+      yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+      return;
+    }
+    // Server tabs keep their timers while hidden for background heartbeats; a hidden user tab
+    // throttles unless a capture holds it unthrottled.
+    if (
+      tab.webContentsId === null ||
+      (yield* SynchronizedRef.get(frameCaptureSessionsRef)).has(tabId)
+    ) {
+      return;
+    }
+    const wc = webContents.fromId(tab.webContentsId);
+    if (wc && !wc.isDestroyed()) {
+      yield* setFrameCaptureWebContentsBackgroundThrottling(wc, !shown).pipe(Effect.ignore);
+    }
   });
 
   const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (

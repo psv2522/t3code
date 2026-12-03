@@ -1323,6 +1323,17 @@ describe("PreviewManager", () => {
       ),
   );
 
+  effectIt.effect("throttles a hidden user tab and releases it when shown", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const { wc } = yield* setupStill(manager);
+        yield* manager.setShown("tab_still", false);
+        yield* manager.setShown("tab_still", true);
+        expect(wc.setBackgroundThrottling.mock.calls).toEqual([[true], [false]]);
+      }),
+    ),
+  );
+
   effectIt.effect("captures final pixels after warmup fails and paint readiness settles", () =>
     withManager((manager) =>
       Effect.gen(function* () {
