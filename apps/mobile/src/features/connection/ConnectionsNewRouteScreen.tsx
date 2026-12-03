@@ -5,7 +5,6 @@ import { ListRow } from "../../components/ui/ListRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAuth } from "@clerk/expo";
-import { CameraView, useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
 import {
   StackActions,
@@ -16,7 +15,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
@@ -28,6 +27,7 @@ import { FrostedCutout } from "../../components/ui/FrostedCutout";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { PairingCameraView, usePairingScanner } from "./pairingScanner";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { CloudEnvironmentRows } from "./CloudEnvironmentRows";
 import {
@@ -112,7 +112,6 @@ function PairingForm({
   );
   const connecting = isSubmitting || autoConnect.connecting;
   const pairingConnectionError = submitError ?? autoConnect.error;
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const screenFocused = useIsFocused();
   const mountedRef = useRef(true);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records unmount so a pairing that settles after this form is gone does not update or navigate
@@ -127,8 +126,7 @@ function PairingForm({
   const signInFirst = showSignIn && !routeFor && !routePairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
-  const cameraActive = cameraPermission?.granted === true && screenFocused && !scannerPaused;
-
+  
   const headerIconColor = useUniwindTheme()["--color-icon"];
 
   const connectDisabled = connecting || hostInput.trim().length === 0;
@@ -154,24 +152,7 @@ function PairingForm({
     clearError();
   };
 
-  const handleScanPress = async () => {
-    const permission = await requestCameraPermission();
-    if (permission.granted) {
-      setScannerPaused(false);
-      return;
-    }
-    if (permission.canAskAgain) return;
-    Dialog.alert(
-      gt`Camera access needed`,
-      gt`Camera access was denied for this app. Open Settings to enable it.`,
-      [
-        { text: gt`Cancel`, style: "cancel" },
-        { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
-      ],
-    );
-  };
-
-  const handleQrScan = ({ data }: { readonly data: string }) => {
+  const handleQrScan = (data: string) => {
     if (scannerLocked) {
       return;
     }
@@ -199,6 +180,9 @@ function PairingForm({
       }, 600);
     }
   };
+
+  const scanner = usePairingScanner(handleQrScan);
+  const cameraActive = scanner.cameraReady && screenFocused && !scannerPaused;
 
   const handleSubmit = async () => {
     const pairingUrl = buildPairingUrl(hostInput, codeInput);
@@ -279,7 +263,10 @@ function PairingForm({
             compact={signInFirst}
             cameraActive={cameraActive}
             onScan={handleQrScan}
-            onScanPress={() => void handleScanPress()}
+            onScanPress={() => {
+              setScannerPaused(false);
+              void scanner.start();
+            }}
           />
 
           <View collapsable={false} className="gap-2">
@@ -342,7 +329,7 @@ const SCAN_RETICLE_RADIUS = 28;
 function PairingScanCard(props: {
   readonly compact: boolean;
   readonly cameraActive: boolean;
-  readonly onScan: (result: { readonly data: string }) => void;
+  readonly onScan: (data: string) => void;
   readonly onScanPress: () => void;
 }) {
   const gt = useGT();
@@ -384,12 +371,7 @@ function PairingScanCard(props: {
 
       {props.cameraActive ? (
         <>
-          <CameraView
-            active
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={props.onScan}
-            style={StyleSheet.absoluteFill}
-          />
+          <PairingCameraView onScan={props.onScan} />
           <FrostedCutout
             cutoutTop={SCAN_RETICLE_TOP}
             cutoutWidth={SCAN_RETICLE_SIZE}

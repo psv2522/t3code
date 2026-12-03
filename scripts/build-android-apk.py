@@ -128,14 +128,6 @@ def native_fingerprint(mobile, env):
     return match.group(1)
 
 
-def default_pdfium(env, home):
-    directory = home / '.cache/t3-android/pdfium'
-    key = 'ORG_GRADLE_PROJECT_pdfJsiPdfiumDir'
-    if key not in env and (directory / 'lib/arm64-v8a/libpdfn.so').is_file():
-        env[key] = str(directory)
-        print(f'Using cached PDFium: {directory}', flush=True)
-
-
 def file_sha(path):
     with open(path, 'rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -397,7 +389,6 @@ def main():
         raise RuntimeError('Another APK build is running in this state directory')
     env = dict(os.environ, APP_VARIANT='preview', NODE_ENV='production', CI='1',
                EXPO_NO_GIT_STATUS='1', T3CODE_MOBILE_UPDATES_ENABLED='0')
-    default_pdfium(env, Path.home())
     if args.java_home:
         env['JAVA_HOME'] = str(args.java_home.resolve())
     if env.get('JAVA_HOME'):
