@@ -432,11 +432,7 @@ const layerHttpServer = Layer.unwrap(
         host: bindHost,
         port: config.port,
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
-        // Context takeover stays enabled (ws default) so the compression
-        // window is shared across frames — that also makes small frames cheap
-        // to compress, so no size threshold is set (ws only honors
-        // `threshold` when context takeover is disabled).
-        websocket: { perMessageDeflate: true },
+        websocket: { perMessageDeflate: Ws.perMessageDeflate },
       },
     ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
   }),

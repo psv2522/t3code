@@ -1727,11 +1727,24 @@ const layerConfigSources = Layer.mergeAll(
 );
 
 it.live.each([
-  { subject: "desktop-bootstrap", extensions: "", framed: false },
-  { subject: "one-time-token", extensions: "permessage-deflate", framed: false },
+  { subject: "desktop-bootstrap", host: undefined, extensions: "", framed: false },
+  { subject: "one-time-token", host: undefined, extensions: "", framed: false },
+  {
+    subject: "one-time-token",
+    host: "mac.tailnet.ts.net",
+    extensions: "permessage-deflate",
+    framed: false,
+  },
+  {
+    subject: "one-time-token",
+    host: "mac.tailnet.ts.net",
+    extensions: "permessage-deflate",
+    framed: false,
+    bareOffer: true,
+  },
 ])(
-  "negotiates compression for $subject sessions (framed=$framed)",
-  ({ subject, extensions, framed }) =>
+  "negotiates compression for $subject sessions (host=$host, framed=$framed, bareOffer=$bareOffer)",
+  ({ subject, host, extensions, framed, bareOffer }) =>
     Effect.gen(function* () {
       const services = Layer.mergeAll(
         layerUnusedConfigRpcServices,
@@ -1785,7 +1798,7 @@ it.live.each([
             NodeHttpServer.layer(NodeHttp.createServer, {
               host: "127.0.0.1",
               port: 0,
-              websocket: { perMessageDeflate: true },
+              websocket: { perMessageDeflate: Ws.perMessageDeflate },
             }),
           ),
           Layer.provide(services),
@@ -1801,6 +1814,9 @@ it.live.each([
               `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}${framed ? `&${SOCKET_FRAME_PARTS_QUERY_PARAM}=1` : ""}`,
               {
                 origin: "t3code://app",
+                ...(host ? { headers: { host } } : {}),
+                // 0 offers `permessage-deflate` without `client_max_window_bits`, as OkHttp does.
+                ...(bareOffer ? { perMessageDeflate: { clientMaxWindowBits: 0 } } : {}),
               },
             ),
         ),
