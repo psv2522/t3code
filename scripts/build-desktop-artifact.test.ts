@@ -553,6 +553,28 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }
   });
 
+  it("keeps resources electron-builder already copies out of the asar", () => {
+    const excluded = (file: string) =>
+      DESKTOP_FILE_EXCLUSIONS.some((glob) => NodePath.matchesGlob(file, glob.slice(1)));
+    for (const file of [
+      "apps/desktop/prod-resources/resource-monitor/t3-resource-monitor",
+      "apps/desktop/resources/icon.icns",
+      "apps/desktop/resources/dmg/dmg-background-latest.png",
+      "apps/desktop/resources/installer.nsh",
+      "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml",
+      "apps/server/dist/client/assets/index-abc12345.js.br",
+      "apps/server/dist/client/assets/index-abc12345.js.gz",
+    ]) {
+      assert.isTrue(excluded(file), file);
+    }
+    for (const file of [
+      "apps/server/dist/client/assets/index-abc12345.js",
+      "node_modules/@electric-sql/pglite/dist/tcn.tar.gz",
+    ]) {
+      assert.isFalse(excluded(file), file);
+    }
+  });
+
   it("drops the other architecture's Darwin prebuilds from single-architecture Mac builds", () => {
     const excludes = (arch: "arm64" | "x64" | "universal", file: string) =>
       resolveMacFileExclusions(arch).some((glob) => NodePath.matchesGlob(file, glob.slice(1)));
