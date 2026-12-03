@@ -314,8 +314,9 @@ const config: ExpoConfig = {
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
-    // expo-sensors declares this for its pedometer, which the app does not use.
-    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    // expo-sensors declares ACTIVITY_RECOGNITION for a pedometer the app does not use. CAMERA comes
+    // from expo-camera, which only iOS pairing uses; Android scans through Play Services.
+    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION", "android.permission.CAMERA"],
     intentFilters: [
       {
         action: "VIEW",
