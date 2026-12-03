@@ -9,7 +9,7 @@ export function enableCliCompileCache(): void {
     const cacheRoot =
       process.env.XDG_CACHE_HOME ||
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
-      (process.platform === "linux" ? NodePath.join(NodeOS.homedir(), ".cache") : NodeOS.tmpdir());
+      (process.platform === "win32" ? NodeOS.tmpdir() : NodePath.join(NodeOS.homedir(), ".cache"));
     const directory = NodePath.join(cacheRoot, "t3code", "compile-cache");
     if (process.env.APPIMAGE) {
       // AppImage paths change each launch. Older shims cached anyway, filling Node's engine folders.
@@ -20,6 +20,11 @@ export function enableCliCompileCache(): void {
       }
       return;
     }
-    NodeModule.enableCompileCache(directory);
+    // Portable entries survive the install path changing between versions; older Nodes reject the options object.
+    try {
+      NodeModule.enableCompileCache({ directory, portable: true });
+    } catch {
+      NodeModule.enableCompileCache(directory);
+    }
   } catch {}
 }
