@@ -25,6 +25,7 @@ import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
 import * as DateTime from "effect/DateTime";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
@@ -92,6 +93,7 @@ import {
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
@@ -183,6 +185,8 @@ import {
   shellStreamItemsFromInitialSnapshot,
   loadSubscriberShellSnapshot,
   planShellResume,
+  makeSharedShellCache,
+  makeTokenStreamGate,
   resumeIdentityRoots,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
@@ -1749,18 +1753,36 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       });
     });
 
+    const tokenGate = makeTokenStreamGate();
+    const sharedShells = makeSharedShellCache(threadManagement);
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
-      const threadIds = coalesced.flatMap((stored) =>
-        "aggregateKind" in stored ? [] : [stored.event.threadId],
-      );
+      const now = yield* Clock.currentTimeMillis;
+      const known = new Map<string, OrchestrationV2ThreadShell | null>();
+      const unread: Array<ThreadId> = [];
+      for (const stored of coalesced) {
+        if ("aggregateKind" in stored) continue;
+        const threadId = stored.event.threadId;
+        const gated = tokenGate.shellFor(stored);
+        if (gated !== undefined) {
+          known.set(threadId, gated);
+          continue;
+        }
+        const shared = sharedShells.get(threadId, stored.sequence, now);
+        if (shared !== undefined) {
+          known.set(threadId, shared.shell);
+          tokenGate.record(stored, shared.shell);
+        } else {
+          unread.push(threadId);
+        }
+      }
       // A failed batch can't name its thread, so the scalar reads below report which one is bad.
       const batch =
-        threadIds.length > 1
+        unread.length > 1
           ? yield* threadManagement
-              .getShellSnapshot({ threadIds })
+              .getShellSnapshot({ threadIds: unread })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const batchedShells =
@@ -1779,10 +1801,15 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               return yield* projectItem(stored);
             }
             const threadId = stored.event.threadId;
+            if (known.has(threadId)) {
+              return shellStreamItemFromThreadShell({ stored, shell: known.get(threadId) ?? null });
+            }
             const shell =
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
+            sharedShells.set(threadId, stored.sequence, now, shell);
+            tokenGate.record(stored, shell);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },

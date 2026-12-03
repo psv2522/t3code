@@ -29,6 +29,8 @@ import {
   dedupeShellEnrichment,
   diffThreadShell,
   guardShellChains,
+  makeSharedShellCache,
+  makeTokenStreamGate,
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
@@ -1292,4 +1294,97 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         ]);
       }),
   );
+});
+
+describe("token stream gate", () => {
+  const thread = ThreadId.make("streaming");
+  const stored = (sequence: number, type: string, payload: object): ApplicationStoredEvent =>
+    ({ sequence, event: { threadId: thread, type, payload } }) as ApplicationStoredEvent;
+  const token = (sequence: number, id = "m1") =>
+    stored(sequence, "message.updated", { id, role: "assistant", streaming: true });
+  const threadShell = (archivedAt: unknown = null) =>
+    ({ id: thread, archivedAt }) as unknown as OrchestrationV2ThreadShell;
+  const coalesced = (events: ReadonlyArray<ApplicationStoredEvent>) =>
+    coalesceShellApplicationEvents(events.map(toShellApplicationEvent)) as ReadonlyArray<
+      Extract<ReturnType<typeof toShellApplicationEvent>, { readonly event: unknown }>
+    >;
+
+  it("tags only token updates and keeps the tag only when every coalesced event has one", () => {
+    expect(coalesced([token(1)])[0]?.tokenStreams).toEqual(["message:m1"]);
+    expect(
+      coalesced([
+        token(1),
+        stored(2, "turn-item.updated", { id: "r1", type: "reasoning", streaming: true }),
+        token(3),
+      ])[0]?.tokenStreams,
+    ).toEqual(["message:m1", "item:r1"]);
+    expect(
+      coalesced([
+        token(1),
+        stored(2, "turn-item.updated", { id: "c1", type: "command_execution" }),
+      ])[0],
+    ).not.toHaveProperty("tokenStreams");
+    expect(
+      coalesced([token(1), stored(2, "message.updated", { id: "m1", streaming: false })])[0],
+    ).not.toHaveProperty("tokenStreams");
+    expect(
+      coalesced([stored(1, "message.updated", { id: "u1", role: "user", streaming: true })])[0],
+    ).not.toHaveProperty("tokenStreams");
+    expect(
+      coalesced([
+        stored(1, "turn-item.updated", { id: "a", type: "assistant_message", streaming: false }),
+      ])[0],
+    ).not.toHaveProperty("tokenStreams");
+  });
+
+  it("answers from the held shell only after a read counted the streaming message", () => {
+    const gate = makeTokenStreamGate();
+    const [first] = coalesced([token(1)]);
+    expect(gate.shellFor(first!)).toBeUndefined();
+    const shell = threadShell();
+    gate.record(first!, shell);
+    const [next] = coalesced([token(2)]);
+    expect(gate.shellFor(next!)).toBe(shell);
+    const [other] = coalesced([token(3, "m2")]);
+    expect(gate.shellFor(other!)).toBeUndefined();
+    const [plain] = coalesced([stored(4, "run.updated", {})]);
+    expect(gate.shellFor(plain!)).toBeUndefined();
+  });
+
+  it("forgets an archived or removed thread's shell", () => {
+    const gate = makeTokenStreamGate();
+    const [first] = coalesced([token(1)]);
+    gate.record(first!, threadShell());
+    gate.record(first!, threadShell("2026-01-01"));
+    expect(gate.shellFor(coalesced([token(2)])[0]!)).toBeUndefined();
+    gate.record(first!, threadShell());
+    gate.record(first!, null);
+    expect(gate.shellFor(coalesced([token(3)])[0]!)).toBeUndefined();
+  });
+});
+
+describe("shared shell cache", () => {
+  const thread = ThreadId.make("shared");
+  const shell = { id: thread } as unknown as OrchestrationV2ThreadShell;
+
+  it("serves a read made for the same or a later sequence while it is fresh", () => {
+    const owner = {};
+    const cache = makeSharedShellCache(owner);
+    cache.set(thread, 10, 1_000, shell);
+    expect(cache.get(thread, 10, 1_500)?.shell).toBe(shell);
+    expect(cache.get(thread, 9, 1_500)?.shell).toBe(shell);
+    expect(cache.get(thread, 11, 1_500)).toBeUndefined();
+    expect(cache.get(thread, 10, 2_000)).toBeUndefined();
+  });
+
+  it("keeps the newer read and separates owners", () => {
+    const owner = {};
+    const cache = makeSharedShellCache(owner);
+    const newer = { id: thread, title: "newer" } as unknown as OrchestrationV2ThreadShell;
+    cache.set(thread, 12, 1_000, newer);
+    cache.set(thread, 10, 1_100, shell);
+    expect(cache.get(thread, 12, 1_200)?.shell).toBe(newer);
+    expect(makeSharedShellCache({}).get(thread, 1, 1_200)).toBeUndefined();
+    expect(makeSharedShellCache(owner).get(thread, 12, 1_200)?.shell).toBe(newer);
+  });
 });
