@@ -94,21 +94,6 @@ class BuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'native fingerprint'):
                 builder.native_fingerprint(Path('/mobile'), {})
 
-    def test_default_pdfium_respects_override_and_requires_library(self):
-        with tempfile.TemporaryDirectory() as temp:
-            cache = Path(temp) / '.cache/t3-android/pdfium'
-            env = {}
-            builder.default_pdfium(env, Path(temp))
-            self.assertNotIn('ORG_GRADLE_PROJECT_pdfJsiPdfiumDir', env)
-            library = cache / 'lib/arm64-v8a/libpdfn.so'
-            library.parent.mkdir(parents=True)
-            library.touch()
-            builder.default_pdfium(env, Path(temp))
-            self.assertEqual(env['ORG_GRADLE_PROJECT_pdfJsiPdfiumDir'], str(cache))
-            env['ORG_GRADLE_PROJECT_pdfJsiPdfiumDir'] = 'custom'
-            builder.default_pdfium(env, Path(temp))
-            self.assertEqual(env['ORG_GRADLE_PROJECT_pdfJsiPdfiumDir'], 'custom')
-
     def test_numeric_nightly_order_excludes_moving_android_tag(self):
         self.assertGreater(builder.version_key('v0.1.4-nightly.20261028.3824'),
                            builder.version_key('v0.1.4-nightly.20261027.99999'))

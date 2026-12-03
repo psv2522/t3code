@@ -59,8 +59,6 @@ into the build checkout's `.env`, preserving existing assignments. Existing
 `.env.local` and environment overrides still apply; disabled or inconsistent
 sign-in configuration fails validation. No private EAS credentials are needed.
 
-When `~/.cache/t3-android/pdfium/lib/arm64-v8a/libpdfn.so` exists, the builder uses that cached PDFium by default; set `ORG_GRADLE_PROJECT_pdfJsiPdfiumDir` to override it. This avoids the broken PDFium download in react-native-pdf-jsi 6.1.1. If the directory is missing, copy `libpdfn.so` into it from `node_modules/.pnpm/react-native-pdf-jsi@*/node_modules/react-native-pdf-jsi/android/build/intermediates/cxx/*/*/obj/arm64-v8a/`.
-
 Each revision gets a frozen, filtered workspace install with its exact pinned
 pnpm. The mobile typecheck then runs on every build and a failure stops it before
 Expo generation or Gradle. Native inputs, environment, and tool changes trigger clean Expo generation

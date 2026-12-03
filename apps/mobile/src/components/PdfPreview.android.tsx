@@ -1,4 +1,4 @@
-import { FilePasswordPrompt } from "../features/files/FilePasswordPrompt";
+import { requireNativeView, requireNativeModule } from "expo";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
@@ -7,14 +7,21 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import { msg, useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
-import { PdfView } from "react-native-pdf-jsi";
 
 import { FilePreviewLoading, FilePreviewNotice } from "../features/files/FilePreviewFeedback";
-import { pdfInitialPage, pdfLinkUrl, preparePdfPreview } from "../lib/pdfPreview";
+import { beginForegroundHandoff } from "../lib/foreground-handoff";
+import { pdfInitialPage, preparePdfPreview } from "../lib/pdfPreview";
 import { m } from "../i18n/messages";
-import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import { ControlPill } from "./ui/ControlPill";
 import type { PdfPreviewProps } from "./PdfPreview";
+
+const NativePdfView = requireNativeView<{
+  readonly uri: string;
+  readonly initialPage: number;
+  readonly onError: () => void;
+  readonly onUnsupported: () => void;
+  readonly style: { readonly flex: number; readonly width: "100%" };
+}>("T3PdfRenderer");
 
 const preparedPdfAtom = Atom.family((uri: string) =>
   Atom.make(
@@ -95,10 +102,8 @@ function PdfPreviewSession(props: {
   // A render failure belongs to the downloaded copy that failed; Retry replaces it.
   const [unrenderable, setUnrenderable] = useState<unknown>(null);
   const file = prepared._tag === "Success" && !prepared.waiting ? prepared.value : null;
-  const [challenge, setChallenge] = useState<{ file: typeof file; incorrect: boolean } | null>(
-    null,
-  );
-  const [attempt, setAttempt] = useState<{ file: typeof file; password: string } | null>(null);
+  const [unsupported, setUnsupported] = useState<unknown>(null);
+  const [handoffFailed, setHandoffFailed] = useState(false);
   const error =
     file !== null && unrenderable === file
       ? gt`The PDF could not be rendered. It may be damaged.`
@@ -120,38 +125,42 @@ function PdfPreviewSession(props: {
   if (localUri === null || retrying)
     return <FilePreviewLoading message={gt`Loading PDF...`} background="card" />;
 
+  if (unsupported === file) {
+    return (
+      <View className="flex-1 gap-4 bg-card">
+        <FilePreviewNotice title={gt`Can't preview this PDF`}>
+          {handoffFailed
+            ? gt`No app could open this PDF.`
+            : gt`This PDF is protected or uses features the built-in viewer can't show.`}
+        </FilePreviewNotice>
+        <View className="items-center">
+          <ControlPill
+            label={gt`Open in another app`}
+            variant="pill"
+            onPress={() => {
+              const endHandoff = beginForegroundHandoff();
+              void requireNativeModule<{ openFile(uri: string, mimeType: string): Promise<void> }>(
+                "T3NativeControls",
+              )
+                .openFile(localUri, "application/pdf")
+                .catch(() => setHandoffFailed(true))
+                .finally(endHandoff);
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View className="flex-1 bg-card">
-      {challenge !== null && challenge.file === file ? (
-        <FilePasswordPrompt
-          incorrect={challenge.incorrect}
-          onSubmit={(password) => {
-            setAttempt({ file, password });
-            setChallenge(null);
-          }}
-        />
-      ) : (
-        <PdfView
-          password={attempt?.file === file ? attempt?.password : undefined}
-          onPasswordRequired={({ incorrect }) => {
-            setAttempt(null);
-            setChallenge({ file, incorrect });
-          }}
-          source={{ uri: localUri }}
-          fitPolicy="width"
-          initialPage={pdfInitialPage(props.uri) - 1}
-          enableAnnotationRendering
-          enableDoubleTapZoom
-          onLinkPress={({ url: href }) => {
-            const url = pdfLinkUrl(href, props.uri);
-            if (url !== null) void tryOpenExternalUrl(url, "file-preview");
-          }}
-          onError={() => {
-            setUnrenderable(file);
-          }}
-          style={{ flex: 1, width: "100%" }}
-        />
-      )}
+      <NativePdfView
+        uri={localUri}
+        initialPage={pdfInitialPage(props.uri) - 1}
+        onError={() => setUnrenderable(file)}
+        onUnsupported={() => setUnsupported(file)}
+        style={{ flex: 1, width: "100%" }}
+      />
     </View>
   );
 }

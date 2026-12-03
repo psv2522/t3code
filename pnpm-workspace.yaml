@@ -24,8 +24,6 @@ allowBuilds:
   node-pty: true
   # Ships N-API prebuilds; its install script only rebuilds from source.
   objc-js: false
-  # postinstall only prints a sponsor banner.
-  react-native-pdf-jsi: false
   "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.21-cc403e25-tablesel.tgz": true
   sharp: true
   utf-8-validate: false
@@ -143,7 +141,6 @@ overrides:
   react-native-reanimated: 4.8.0
   react-native-worklets: 0.14.0
   react-native-keyboard-controller: 1.23.0
-  react-native-pdf-jsi: 6.1.1
   react-native-webview: 14.0.1
   react-native-svg: 15.16.1
   app-builder-lib: 26.18.0
@@ -309,8 +306,6 @@ patchedDependencies:
   alchemy@2.0.0-beta.85: patches/alchemy@2.0.0-beta.85.patch
   # Android: a marker orient other than "auto" or a number (auto-start-reverse) no longer throws.
   react-native-svg@15.16.1: patches/react-native-svg@15.16.1.patch
-  # Android: double-tap zoom no longer cancels itself, and taps near a link open it.
-  react-native-pdf-jsi@6.1.1: patches/react-native-pdf-jsi@6.1.1.patch
   expo-camera@58.0.14: patches/expo-camera@58.0.14.patch
   # The MCP Events extension (SEP-3415) on effect/ai, until Effect ships it.
   effect@4.2.0: patches/effect@4.2.0.patch
