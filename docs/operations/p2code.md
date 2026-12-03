@@ -6,7 +6,7 @@ Moved out of AGENTS.md so it loads only when needed. Read it before changing `sc
 
 1. Requires a clean tree and the `p2code/custom` and `main` branches. Adds the `origin` remote if missing.
 2. Fetches upstream, fast-forwards `main`, rebases `p2code/custom` onto it. Warns if files under `apps/server/src/persistence/Migrations` changed since the installed build.
-3. Runs the dependency guard, `vp i`, the `lazyDriver` test and the workspace typecheck (cached per package). A failure in any of these hands off to a fix thread (see Failed steps below).
+3. Runs the dependency guard, `vp i`, the `lazyDriver` test and the workspace typecheck (`effect-tsgo tsrs --noEmit` per package; upstream dropped the per-package tasks, and `vp run check` also fails on lint rules carried code does not meet). A failure in any of these hands off to a fix thread (see Failed steps below).
 4. Pushes `main` and `p2code/custom` (skipped with `--no-push`).
 5. Stops if `HEAD` equals `~/.p2code/installed-head` (override with `--force`).
 6. Builds, then installs. Inside T3 Code it builds only and tells the owner to run `p2code install`.
@@ -53,7 +53,7 @@ python3 scripts/build-android-apk.py \
   --confirm-arm64 'realme P3 Ultra 5G; Dimensity 8350 ARM64'
 ```
 
-The builder builds arm64 only: `--abi` defaults to `arm64-v8a` and reaches Gradle as `-PreactNativeArchitectures`, so do not pass another ABI. The builder uses cached PDFium from `~/.cache/t3-android/pdfium` when present; see the Android APK guide. Run the build detached with `nohup` so a T3 server restart does not kill it.
+The builder builds arm64 only: `--abi` defaults to `arm64-v8a` and reaches Gradle as `-PreactNativeArchitectures`, so do not pass another ABI. Run the build detached with `nohup` so a T3 server restart does not kill it.
 
 Leave `--output` unset. After validation the builder sends the APK to the owner's realme phone through Taildrop and deletes it on success. If the transfer fails, it keeps one APK at the printed path for retry:
 
@@ -63,7 +63,7 @@ tailscale file cp "<APK path>" prathmesh-android: && rm -f -- "<APK path>"
 
 Confirm the phone's current destination with `tailscale file cp --targets` if needed. Report transfer failures and keep the cached APK for retry; delete it after a successful retry. Do not copy or move build artifacts into the Mac's Downloads folder.
 
-The realme P3 Ultra 5G supports ARM64. The builder is sized for this 16 GiB Mac: two Gradle workers, a 3 GiB heap, in-process Kotlin, and Java 17 toolchains provisioned by Gradle. Leave those settings alone, and preserve upstream minification, resource shrinking, the uncompressed Hermes bundle, compressed native libraries, disabled over-the-air updates, and the persistent signing identity under `~/.cache/t3-android/signing`. Do not raise the heap or run Gradle clean routinely. Follow [Local Nightly Android APK](android-apk.md) for cache preservation, fresh Metro temp directories, revision selection, and validation. Send only the APK through Taildrop. Keep receipts under `~/.cache/t3-android/receipts`. The builder signs with v4 signing off, so there is no `.idsig` sidecar to send. Report phone installation and launch as untested unless you tested them; never uninstall an app or erase data automatically.
+The realme P3 Ultra 5G supports ARM64. The builder is sized for this 16 GiB, 10-core Mac: one Gradle worker per core with `--parallel`, a 6 GiB heap, a Gradle daemon that exits after five idle minutes, in-process Kotlin, and Java 17 toolchains provisioned by Gradle. Leave those settings alone, and preserve upstream minification, resource shrinking, the uncompressed Hermes bundle, compressed native libraries, disabled over-the-air updates, and the persistent signing identity under `~/.cache/t3-android/signing`. Do not raise the heap further or run Gradle clean routinely. Follow [Local Nightly Android APK](android-apk.md) for cache preservation, fresh Metro temp directories, revision selection, and validation. Send only the APK through Taildrop. Keep receipts under `~/.cache/t3-android/receipts`. The builder signs with v4 signing off, so there is no `.idsig` sidecar to send. Report phone installation and launch as untested unless you tested them; never uninstall an app or erase data automatically.
 
 ## Install and rollback
 

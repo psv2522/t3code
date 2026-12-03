@@ -5,8 +5,9 @@ macOS and Linux. Install git, a JDK compatible with the selected revision (17+
 for the tested revision), and Android SDK command-line tools first. Set
 `ANDROID_HOME` and `JAVA_HOME`, or pass `--sdk` and `--java-home`. Accept the SDK
 licenses with `sdkmanager --licenses`. Allow at least 16 GiB total memory and
-sufficient free disk space for dependencies and native outputs. The builder uses
-two Gradle workers, a 3 GiB heap, and in-process Kotlin. It does not depend on a
+sufficient free disk space for dependencies and native outputs. The builder runs
+one Gradle worker per CPU core with `--parallel`, a 6 GiB heap, a Gradle daemon that
+exits after five idle minutes, and in-process Kotlin. It does not depend on a
 custom memory-cap helper and does not enable WSL.
 
 Build the current custom branch's committed source in place. With a local
@@ -66,7 +67,8 @@ while preserving only `android/.gradle` and `android/app/.cxx`. Generated build
 outputs are discarded on regeneration. Unchanged native inputs skip prebuild.
 Each invocation gets a separate disk-backed Metro temp directory, removed on
 exit. Gradle build caching stays enabled; configuration caching stays disabled.
-`--no-daemon` prevents a persistent Gradle JVM; it is not a compilation speed claim.
+The build leaves a Gradle daemon running for five minutes so a rebuild starts warm;
+the `--version` probe still uses `--no-daemon`.
 
 The generated preview app uses `com.t3tools.t3code.preview`. Validation checks
 its signing certificate, launchable activity, ABIs, embedded preview and Connect

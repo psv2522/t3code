@@ -72,6 +72,22 @@ class BuilderTests(unittest.TestCase):
                 self.assertFalse(signed.exists())
                 self.assertFalse(old.exists())
 
+    def test_gradle_uses_every_core_a_warm_daemon_and_a_larger_heap(self):
+        arguments = builder.gradle_arguments('arm64-v8a', {'expo.example': 'on'}, 10)
+        self.assertIn('--parallel', arguments)
+        self.assertIn('--max-workers=10', arguments)
+        self.assertIn('--daemon', arguments)
+        self.assertNotIn('--no-daemon', arguments)
+        self.assertIn('--no-configuration-cache', arguments)
+        self.assertIn('-Dorg.gradle.daemon.idletimeout=300000', arguments)
+        self.assertIn('-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m', arguments)
+        self.assertIn('-PreactNativeArchitectures=arm64-v8a', arguments)
+        self.assertIn('-Pexpo.example=on', arguments)
+        with patch.object(builder.os, 'cpu_count', return_value=None):
+            self.assertEqual(builder.build_parallelism(), 10)
+        with patch.object(builder.os, 'cpu_count', return_value=8):
+            self.assertEqual(builder.build_parallelism(), 8)
+
     def test_native_environment_ignores_sessions_and_keeps_build_inputs(self):
         env = {'CLAUDE_CODE_SESSION_ID': 'one', 'T3CODE_THREAD_ID': 'thread',
                'EXPO_PUBLIC_KEY': 'key', 'T3CODE_RELAY_URL': 'relay',
