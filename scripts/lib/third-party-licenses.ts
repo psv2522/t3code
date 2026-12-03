@@ -970,9 +970,46 @@ function assertUniqueEntries(entries: ReadonlyArray<ThirdPartyLicenseEntry>): vo
   }
 }
 
+export interface CompactThirdPartyLicenseManifest {
+  readonly schemaVersion: 1;
+  readonly templates: ReadonlyArray<string>;
+  readonly entries: ReadonlyArray<
+    Omit<ThirdPartyLicenseEntry, "noticeText"> & { readonly noticeTemplate: number }
+  >;
+}
+
+export function compactThirdPartyLicenseManifest(
+  manifest: ThirdPartyLicenseManifest,
+): CompactThirdPartyLicenseManifest {
+  const templates: Array<string> = [];
+  const templateIndex = new Map<string, number>();
+  const entries = manifest.entries.map(({ noticeText, ...entry }) => {
+    let noticeTemplate = templateIndex.get(noticeText);
+    if (noticeTemplate === undefined) {
+      noticeTemplate = templates.length;
+      templates.push(noticeText);
+      templateIndex.set(noticeText, noticeTemplate);
+    }
+    return { ...entry, noticeTemplate };
+  });
+  return { schemaVersion: 1, templates, entries };
+}
+
+function isExcludedPackage(name: string, patterns: ReadonlyArray<string>): boolean {
+  let excluded = false;
+  for (const pattern of patterns) {
+    const include = pattern.startsWith("!");
+    const body = include ? pattern.slice(1) : pattern;
+    const matches = body.endsWith("*") ? name.startsWith(body.slice(0, -1)) : name === body;
+    if (matches) excluded = !include;
+  }
+  return excluded;
+}
+
 export async function generateThirdPartyLicenseManifest(input: {
   readonly configFile?: string | URL;
   readonly packageManifests: ReadonlyArray<ThirdPartyLicensePackageManifest>;
+  readonly excludePackages?: ReadonlyArray<string>;
   readonly bundledModuleIds?: ReadonlyArray<string>;
   readonly bundleName?: string;
 }): Promise<ThirdPartyLicenseManifest> {
@@ -982,6 +1019,12 @@ export async function generateThirdPartyLicenseManifest(input: {
   ]);
   if (input.bundledModuleIds && input.bundleName) {
     await addBundledModulePackages(collection, input.bundledModuleIds, input.bundleName);
+  }
+  if (input.excludePackages && input.excludePackages.length > 0) {
+    for (const [identity, collected] of collection.byIdentity) {
+      const name = typeof collected.packageJson.name === "string" ? collected.packageJson.name : "";
+      if (isExcludedPackage(name, input.excludePackages)) collection.byIdentity.delete(identity);
+    }
   }
 
   const packageNotices = new Map<string, Promise<string | null>>();

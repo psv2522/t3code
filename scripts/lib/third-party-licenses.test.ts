@@ -6,7 +6,10 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { generateThirdPartyLicenseManifest } from "./third-party-licenses.js";
+import {
+  compactThirdPartyLicenseManifest,
+  generateThirdPartyLicenseManifest,
+} from "./third-party-licenses.js";
 
 const tempDirectories: string[] = [];
 
@@ -98,6 +101,45 @@ describe("third-party license generation", () => {
         },
       ],
     });
+  });
+
+  it("stores each distinct notice text once in a compact manifest", () => {
+    const entry = {
+      bundles: ["mobile"],
+      kind: "package" as const,
+      license: "MIT",
+      sourceUrl: null,
+      version: "1.0.0",
+    };
+    const compact = compactThirdPartyLicenseManifest({
+      schemaVersion: 1,
+      entries: [
+        { ...entry, name: "a", noticeText: "Shared" },
+        { ...entry, name: "b", noticeText: "Other" },
+        { ...entry, name: "c", noticeText: "Shared" },
+      ],
+    });
+
+    expect(compact.templates).toEqual(["Shared", "Other"]);
+    expect(compact.entries.map((item) => item.noticeTemplate)).toEqual([0, 1, 0]);
+    expect(compact.entries[0]).not.toHaveProperty("noticeText");
+  });
+
+  it("leaves excluded packages out and lets later patterns bring some back", async () => {
+    const fixture = await createFixture();
+    const included = await generateThirdPartyLicenseManifest({
+      configFile: fixture.configFile,
+      packageManifests: [{ bundle: "web", path: fixture.appManifest }],
+      excludePackages: ["demo-*", "!demo-dependency"],
+    });
+    const excluded = await generateThirdPartyLicenseManifest({
+      configFile: fixture.configFile,
+      packageManifests: [{ bundle: "web", path: fixture.appManifest }],
+      excludePackages: ["demo-dependency"],
+    });
+
+    expect(included.entries.map((entry) => entry.name)).toContain("demo-dependency");
+    expect(excluded.entries.map((entry) => entry.name)).not.toContain("demo-dependency");
   });
 
   it("fails when a production package has no distributable notice text", async () => {

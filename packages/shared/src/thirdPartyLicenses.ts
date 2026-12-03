@@ -87,6 +87,36 @@ export function decodeThirdPartyLicenseManifest(
   };
 }
 
+export function decodeCompactThirdPartyLicenseManifest(
+  value: unknown,
+  resolve: M = mFallback,
+): ThirdPartyLicenseManifest {
+  const templates = isRecord(value) ? value.templates : undefined;
+  if (
+    !isRecord(value) ||
+    !isStringArray(templates) ||
+    !Array.isArray(value.entries) ||
+    !value.entries.every(
+      (entry) =>
+        isRecord(entry) &&
+        typeof entry.noticeTemplate === "number" &&
+        templates[entry.noticeTemplate] !== undefined,
+    )
+  ) {
+    throw new Error(resolve(msg("The open-source license manifest has an unsupported format.")));
+  }
+  return decodeThirdPartyLicenseManifest(
+    {
+      schemaVersion: value.schemaVersion,
+      entries: value.entries.map(({ noticeTemplate, ...entry }) => ({
+        ...entry,
+        noticeText: templates[noticeTemplate],
+      })),
+    },
+    resolve,
+  );
+}
+
 export function filterThirdPartyLicenseEntries(
   entries: ReadonlyArray<ThirdPartyLicenseEntry>,
   query: string,

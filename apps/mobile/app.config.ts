@@ -470,6 +470,7 @@ const config: ExpoConfig = {
     "./plugins/withAndroidCommitExhaustionGuard.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidLocaleFilter.cjs",
+    "./plugins/withAndroidBaselineProfile.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
