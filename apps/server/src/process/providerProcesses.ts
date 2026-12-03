@@ -4,7 +4,6 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -45,6 +44,9 @@ export const ProviderProcesses = Context.Reference<{
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   if (platform !== "linux") return { hasOtherLiveOwner: false };
+  const AcpSessionRuntime = yield* Effect.promise(
+    () => import("@t3tools/provider-acp/server/AcpSessionRuntime"),
+  );
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const processLauncher = yield* ProcessLauncher.ProcessLauncher;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
