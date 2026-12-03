@@ -43,6 +43,14 @@ function isOrchestrationV2SupersededInterrupt(input: {
   return !hasMatchingRequest;
 }
 
+// Streamed items belong to the newest runs, so look there first.
+function someFromEnd<T>(items: ReadonlyArray<T>, predicate: (item: T) => boolean): boolean {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (predicate(items[index]!)) return true;
+  }
+  return false;
+}
+
 // A run that started received its queued input, even if recovery cancelled it later.
 function isHeldRun(run: TimelineRun): boolean {
   return run.status === "queued" || (run.status === "cancelled" && run.startedAt == null);
@@ -57,7 +65,7 @@ export function isOrchestrationV2TurnItemVisible(input: {
   const { item } = input;
   if (
     item.runId !== null &&
-    input.runs.some((run) => run.id === item.runId && run.status === "rolled_back")
+    someFromEnd(input.runs, (run) => run.id === item.runId && run.status === "rolled_back")
   ) {
     return false;
   }
@@ -68,7 +76,7 @@ export function isOrchestrationV2TurnItemVisible(input: {
     item.type === "user_message" &&
     item.inputIntent === "queued_turn" &&
     item.runId !== null &&
-    input.runs.some((run) => run.id === item.runId && isHeldRun(run))
+    someFromEnd(input.runs, (run) => run.id === item.runId && isHeldRun(run))
   ) {
     return false;
   }
