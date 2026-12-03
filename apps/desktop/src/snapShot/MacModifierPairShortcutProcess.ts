@@ -38,17 +38,13 @@ function run(argv) {
   return "orphaned";
 }`;
 
-export function startMacModifierPairShortcutProcess(
-  modifier: SnapShotModifier,
+function runPoller(
+  command: string,
+  args: readonly string[],
   onTrigger: () => void,
   onFailure: (error: Error) => void,
 ): Promise<() => void> {
-  const [left, right] = MAC_MODIFIER_PAIR_DEVICE_MASKS[modifier];
-  const poller = NodeChildProcess.spawn(
-    "/usr/bin/osascript",
-    ["-l", "JavaScript", "-e", POLLER_SCRIPT, String(left), String(right)],
-    { stdio: ["ignore", "ignore", "pipe"] },
-  );
+  const poller = NodeChildProcess.spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -95,4 +91,26 @@ export function startMacModifierPairShortcutProcess(
       fail(new Error(`Snapshot shortcut helper exited with code ${code}`));
     });
   });
+}
+
+// The native helper polls the same CoreGraphics state as the script but needs no scripting runtime.
+// A helper that cannot start falls back to the script.
+export async function startMacModifierPairShortcutProcess(
+  modifier: SnapShotModifier,
+  onTrigger: () => void,
+  onFailure: (error: Error) => void,
+  helperPath?: string,
+): Promise<() => void> {
+  const [left, right] = MAC_MODIFIER_PAIR_DEVICE_MASKS[modifier];
+  if (helperPath !== undefined) {
+    try {
+      return await runPoller(helperPath, [String(left), String(right)], onTrigger, onFailure);
+    } catch {}
+  }
+  return runPoller(
+    "/usr/bin/osascript",
+    ["-l", "JavaScript", "-e", POLLER_SCRIPT, String(left), String(right)],
+    onTrigger,
+    onFailure,
+  );
 }
