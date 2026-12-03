@@ -13,7 +13,7 @@ import {
   StoredOrchestrationThreadSnapshot,
 } from "./orchestrationCache.ts";
 
-// Keep the full format for web/desktop; older clients discard compact records.
+// Older clients discard compact records, which only costs them a refetch.
 export const COMPACT_THREAD_CACHE_SCHEMA_VERSION = 6 as const;
 
 /**

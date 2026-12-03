@@ -123,6 +123,17 @@ describe("cooperative thread cache encoding", () => {
     }),
   );
 
+  it.effect("still decodes records written in the full format", () =>
+    Effect.gen(function* () {
+      const projection = projectionWith(40);
+      const encoded = yield* makeStoredThreadSnapshotEncoder({ format: "full" })(
+        stored(projection),
+      );
+      const decoded = yield* decodeStoredThreadSnapshot(Option.getOrThrow(encoded));
+      expect(decoded.snapshot.projection).toEqual(projection);
+    }),
+  );
+
   it.effect("encodes nothing once the rows exceed the budget, warm or cold", () =>
     Effect.gen(function* () {
       const small = stored(projectionWith(4));
