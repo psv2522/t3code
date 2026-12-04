@@ -26,6 +26,7 @@ import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
+import type { providerCommand } from "./cli/provider.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
 import { sharedServerCommandFlags } from "./cli/serverFlags.ts";
 import type { serviceCommand } from "./cli/service.ts";
@@ -123,6 +124,7 @@ type LoadedCliSubcommand =
   | typeof mcpCommand
   | typeof browserCommand
   | typeof projectCommand
+  | typeof providerCommand
   | typeof threadCommand
   | typeof feedbackCommand
   | typeof workflowCommand
@@ -220,6 +222,11 @@ function makeSubcommandEntries(
       name: "project",
       description: "Manage projects.",
       load: () => import("./cli/project.ts").then((m) => m.projectCommand),
+    },
+    {
+      name: "provider",
+      description: "Manage provider installations on the running server.",
+      load: () => import("./cli/provider.ts").then((m) => m.providerCommand),
     },
     {
       name: "thread",
