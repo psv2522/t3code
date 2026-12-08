@@ -324,7 +324,7 @@ export function turnItemNeedsDetailFetch(item: OrchestrationV2TurnItem): boolean
     case "checkpoint":
       return item.filesOmitted === true;
     case "command_execution":
-      return item.outputOmitted === true;
+      return item.outputOmitted === true || item.inputTruncated === true;
     case "dynamic_tool":
       return item.outputOmitted === true || isSummarizedValue(item.input);
     case "notification":
