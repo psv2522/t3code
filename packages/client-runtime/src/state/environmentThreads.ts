@@ -318,6 +318,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
+  const inlineWorkItemLimit = yield* ThreadSnapshotLoader.InlineWorkItemLimit;
   const historyController = yield* Effect.serviceOption(
     ThreadHistoryController.ThreadHistoryController,
   );
@@ -1835,6 +1836,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     acceptCompactIds: true as const,
                     acceptPrunedOffWindowMessages: true as const,
                     ...(historyGap ? { acceptHistoryGap: true as const } : {}),
+                    ...(inlineWorkItemLimit === undefined ? {} : { inlineWorkItemLimit }),
                   }
                 : {}),
               acceptDedupedBodies: true as const,

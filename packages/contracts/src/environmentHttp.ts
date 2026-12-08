@@ -805,6 +805,8 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
   pruneOffWindowMessages: Schema.optionalKey(Schema.String),
   /** "1" when the client draws history gaps; see `historyGapCursor`. */
   historyGap: Schema.optionalKey(Schema.String),
+  /** With deferWork="1", folds completed work groups longer than this; the server clamps it. */
+  inlineWorkItemLimit: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({

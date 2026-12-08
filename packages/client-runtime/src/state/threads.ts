@@ -38,6 +38,7 @@ export * as ThreadShellUpdates from "./threadShellUpdates.ts";
 export * from "./archivedThreads.ts";
 export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
+export { InlineWorkItemLimit } from "./threadSnapshotHttp.ts";
 export * as ThreadHistoryController from "./threadHistoryController.ts";
 export type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
 export * from "./threadHistoryAutoLoad.ts";
