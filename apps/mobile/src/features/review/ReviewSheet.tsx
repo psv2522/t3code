@@ -60,6 +60,7 @@ import { buildReviewSectionMenu } from "./review-section-menu";
 import { reportShowcaseSceneRendered } from "../showcase/showcaseRenderSignal";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { useHideTestFilesPreference } from "../pull-requests/usePullRequestFileFilter";
+import { useStableCallback } from "../../lib/useStableCallback";
 
 function ReviewHeader(
   props: Parameters<typeof useReviewHeaderPresentation>[0] & {
@@ -579,12 +580,15 @@ export function ReviewSheet(props: ReviewSheetProps) {
     loadVisibleFile(event.nativeEvent.fileId ?? null);
     reviewFileNavigatorRef.current?.setVisibleFile(event.nativeEvent.fileId ?? null);
   };
+  const selectFileFromInspector = useStableCallback((fileId: string | null) => {
+    void handleSelectFile(fileId);
+  });
   const renderInspector = () => (
     <ReviewFileNavigator
       ref={reviewFileNavigatorRef}
       files={nativeReviewDiffData.files}
       sectionId={selectedSection?.id ?? null}
-      onSelectFile={(fileId) => void handleSelectFile(fileId)}
+      onSelectFile={selectFileFromInspector}
     />
   );
 

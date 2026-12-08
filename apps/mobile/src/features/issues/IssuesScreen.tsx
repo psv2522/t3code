@@ -1,4 +1,4 @@
-import { useAtom, useAtomValue } from "@effect/atom-react";
+import { useAtom } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import {
   applyIssueContinuations,
@@ -40,7 +40,11 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
-import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useProjects } from "../../state/entities";
 import { issueEnvironment, useIssueList } from "../../state/issues";
 import { useDebouncedValue } from "../../state/queries";
@@ -123,7 +127,11 @@ export function IssuesScreen(
   const tab = useWorkspaceTabsSelector((state) => state.tabs.issues)!;
   const { environments } = useWorkspaceState();
   // Without providers, so a provider status check does not re-render the list.
-  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  // A retained, hidden tab holds the configs it last showed.
+  const configs = useAtomValueWhileVisible(
+    environmentPresentations.serverConfigsAtom,
+    use(NativeWorkspaceTabActivityContext)?.active ?? true,
+  );
   const projects = useProjects();
   const insets = useSafeAreaInsets();
   const contentTopInset = useContentTopInset();

@@ -54,9 +54,25 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
 export function HomeRouteScreen() {
+  const nativePrimaryColumn = use(NativePrimaryColumnContext);
+  const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { state: catalogState } = useWorkspaceState();
+  const navigation = useNavigation();
+  if (layout.usesSplitView && !nativePrimaryColumn) {
+    return (
+      <WorkspaceListEmptyDetail
+        hasConnections={catalogState.hasConnections}
+        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
+        onStartNewTask={startNewTask}
+      />
+    );
+  }
+  return <HomeRouteList />;
+}
+
+function HomeRouteList() {
   const gt = useGT();
   const m = useMessages();
-  const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
@@ -70,9 +86,7 @@ export function HomeRouteScreen() {
   // From the query, not its setters, which the native search bar and recents bypass. Results
   // read live rows, so the held list is off screen and catches up meanwhile.
   const searching = searchQuery.trim().length > 0;
-  useThreadListOnScreen(
-    visible && !searching && (!layout.usesSplitView || Boolean(nativePrimaryColumn)),
-  );
+  useThreadListOnScreen(visible && !searching);
   const threads = useLaunchingThreads(
     useAtomValueWhileVisible(
       searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
@@ -182,16 +196,6 @@ export function HomeRouteScreen() {
     (resetSelection || !visible) && selection.active ? exitThreadSelection() : selection;
   if (effectiveSelection !== selection) {
     setSelection(effectiveSelection);
-  }
-
-  if (layout.usesSplitView && !nativePrimaryColumn) {
-    return (
-      <WorkspaceListEmptyDetail
-        hasConnections={catalogState.hasConnections}
-        onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
-        onStartNewTask={startNewTask}
-      />
-    );
   }
 
   return (
