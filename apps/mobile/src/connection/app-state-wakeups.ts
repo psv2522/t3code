@@ -20,9 +20,14 @@ export function mobileApplicationActiveWakeup(
   backgroundedAtMs: number | null,
   activeAtMs: number,
   os: PlatformOSType,
+  /** Android's background watch kept the socket open and serviced the whole time. */
+  watchedThroughBackground = false,
 ): MobileApplicationActiveWakeup | null {
   // iOS goes inactive without suspending for Control Center, alerts, and the app switcher.
   if (backgroundedAtMs === null) return null;
+  // A watched socket kept receiving, so its data is current: probe it instead of
+  // replacing a healthy socket on unlock.
+  if (watchedThroughBackground) return "application-active-probe";
   return activeAtMs - backgroundedAtMs >= mobileBackgroundReconnectAfterMs(os)
     ? "application-active-long"
     : "application-active-probe";

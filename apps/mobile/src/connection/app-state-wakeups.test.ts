@@ -10,4 +10,10 @@ describe("mobileApplicationActiveWakeup", () => {
   ] as const)("%s", (_case, backgroundedAtMs, activeAtMs, expected) => {
     expect(mobileApplicationActiveWakeup(backgroundedAtMs, activeAtMs, "ios")).toBe(expected);
   });
+
+  it("probes a socket the background watch kept open", () => {
+    expect(mobileApplicationActiveWakeup(0, 600_000, "android", true)).toBe(
+      "application-active-probe",
+    );
+  });
 });
