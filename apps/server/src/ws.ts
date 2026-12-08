@@ -26,6 +26,7 @@ import { isDirectLoopbackRequest } from "./auth/utils.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
@@ -1883,10 +1884,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
+      const now = yield* Clock.currentTimeMillis;
       const gated = new Map<object, OrchestrationV2ThreadShell>();
       for (const stored of coalesced) {
         if (!("event" in stored)) continue;
-        const shell = tokenGate.shellFor(stored);
+        const shell = tokenGate.shellFor(stored, now);
         if (shell !== undefined) gated.set(stored.event, shell);
       }
       const missing = coalesced.flatMap((stored) =>
@@ -1936,7 +1938,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             }
             const held = gated.get(stored.event);
             const shell = held ?? (yield* shellReads.get(stored.event)!);
-            tokenGate.record(stored, shell);
+            tokenGate.record(stored, shell, now);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
