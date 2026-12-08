@@ -515,7 +515,7 @@ export function installAppUpdateChecks(
       deferral.pendingInstall,
     );
     backgroundedAtMs = null;
-    if (shouldCheck) void runAppUpdateCheck({ client, deferral });
+    if (shouldCheck) setTimeout(() => void runAppUpdateCheck({ client, deferral }), 400);
   });
   return () => subscription.remove();
 }

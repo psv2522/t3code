@@ -1,6 +1,6 @@
 import { Atom } from "effect/reactivity";
 
-import { subscribeAppActive } from "./appState";
+import { subscribeAppActiveDeferred } from "./appState";
 
 /**
  * A system permission or device capability as the app last saw it. Reads it
@@ -24,7 +24,7 @@ export function makePermissionStatusAtom<S>(options: {
         });
       };
       refresh();
-      get.addFinalizer(subscribeAppActive(refresh));
+      get.addFinalizer(subscribeAppActiveDeferred(refresh));
       return options.initial;
     },
     (ctx, status: S) => ctx.setSelf(status),

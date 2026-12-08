@@ -5,6 +5,9 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { type AgentAwarenessPhase, projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
 
 import type { ThreadModelResolver } from "./threadModelDisplay";
 
@@ -60,19 +63,19 @@ function phasePriority(phase: AgentAwarenessPhase): number {
 function statusForPhase(phase: AgentAwarenessPhase): string {
   switch (phase) {
     case "waiting_for_approval":
-      return "Approval";
+      return m(msg({ context: "agent status" })`Approval`);
     case "waiting_for_input":
-      return "Input";
+      return m(msg({ context: "agent status" })`Input`);
     case "completed":
-      return "Done";
+      return m(msg({ context: "agent status" })`Done`);
     case "failed":
-      return "Failed";
+      return m(msg({ context: "agent status" })`Failed`);
     case "starting":
-      return "Connecting";
+      return m(msg({ context: "agent status" })`Connecting`);
     case "running":
-      return "Working";
+      return m(msg({ context: "agent status" })`Working`);
     case "stale":
-      return "Waiting";
+      return m(msg({ context: "agent status" })`Waiting`);
   }
 }
 
@@ -118,6 +121,20 @@ function rowForThread(
   return row;
 }
 
+const projectTitlesMemo = new WeakMap<
+  ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>,
+  ReadonlyMap<string, string>
+>();
+
+function projectTitles(projects: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>) {
+  let titles = projectTitlesMemo.get(projects);
+  if (titles === undefined) {
+    titles = new Map(projects.map((project) => [project.id, project.title]));
+    projectTitlesMemo.set(projects, titles);
+  }
+  return titles;
+}
+
 /** Unchanged threads keep their identity across shell updates, so only changed ones are projected. */
 export function collectLocalActivityRows(
   environmentId: EnvironmentId,
@@ -125,7 +142,7 @@ export function collectLocalActivityRows(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
   resolveModel?: ThreadModelResolver,
 ): ReadonlyArray<LocalActivityRow> {
-  const titles = new Map(projects.map((project) => [project.id, project.title]));
+  const titles = projectTitles(projects);
   const rows: LocalActivityRow[] = [];
   for (const thread of threads) {
     const projectTitle = titles.get(thread.projectId);

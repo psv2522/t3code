@@ -10,6 +10,7 @@ import {
   setBackgroundWatchActive,
 } from "../../connection/background-watch";
 import { environmentCatalog } from "../../connection/catalog";
+import { subscribeAppActiveDeferred } from "../../lib/appState";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -38,6 +39,8 @@ import {
 import { threadModelResolverFor } from "./threadModelDisplay";
 
 const REPOST_AFTER_MS = 30 * 60_000;
+// On screen the app shows the same state, so the card catches up at this pace instead of per update.
+const FOREGROUND_PROCESS_DELAY_MS = 5_000;
 const EMPTY_SIGNATURE = localActivityPayloadSignature(buildLocalActivityPayload([], 0));
 
 const shellSnapshotsAtom = Atom.make((get) => {
@@ -64,6 +67,7 @@ function startWatching(): () => void {
   let lastSignature = EMPTY_SIGNATURE;
   let lastPostedAt = 0;
   let scheduled = false;
+  let foregroundTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
   const ensureService = () => {
@@ -74,6 +78,8 @@ function startWatching(): () => void {
 
   const process = () => {
     scheduled = false;
+    clearTimeout(foregroundTimer);
+    foregroundTimer = undefined;
     if (disposed) return;
     // Environments that publish through T3 Connect already reach this device by push.
     const coveredByPush = getAgentAwarenessRegistrationStatus() === "registered";
@@ -131,6 +137,17 @@ function startWatching(): () => void {
   const schedule = () => {
     if (scheduled || disposed) return;
     scheduled = true;
+    if (AppState.currentState === "active") {
+      foregroundTimer = setTimeout(process, FOREGROUND_PROCESS_DELAY_MS);
+    } else {
+      queueMicrotask(process);
+    }
+  };
+
+  const flush = () => {
+    if (foregroundTimer === undefined) return;
+    clearTimeout(foregroundTimer);
+    foregroundTimer = undefined;
     queueMicrotask(process);
   };
 
@@ -139,9 +156,10 @@ function startWatching(): () => void {
     appAtomRegistry.subscribe(shellSnapshotsAtom, schedule),
     appAtomRegistry.subscribe(environmentServerConfigsAtom, schedule),
     subscribeAgentAwarenessRegistrationStatus(schedule),
+    subscribeAppActiveDeferred(ensureService),
     (() => {
       const subscription = AppState.addEventListener("change", (appState) => {
-        if (appState === "active") ensureService();
+        if (appState !== "active") flush();
       });
       return () => subscription.remove();
     })(),
@@ -154,6 +172,7 @@ function startWatching(): () => void {
 
   return () => {
     disposed = true;
+    clearTimeout(foregroundTimer);
     for (const unsubscribe of unsubscribes) unsubscribe();
     stopAndroidBackgroundWatch();
     setBackgroundWatchActive(false);
