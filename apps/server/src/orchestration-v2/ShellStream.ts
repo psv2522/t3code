@@ -567,6 +567,8 @@ export type ShellApplicationEvent =
       readonly acknowledgesCommand?: true;
       /** Every update behind this event only appended text to these messages or items. */
       readonly tokenStreams?: ReadonlyArray<string>;
+      /** Some update behind this event only moved the shell's item counters (a tool call). */
+      readonly counterOnly?: true;
     };
 
 /** Optimistic client updates wait for these receipts, even when the command changed nothing. */
@@ -652,6 +654,23 @@ function tokenStreamKey(event: OrchestrationV2StoredEvent["event"]): string | un
   return undefined;
 }
 
+const COUNTER_ONLY_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+]);
+
+/**
+ * Tool calls during a run change only `itemCount`/`visibleItemCount`, which clients read only
+ * as zero or non-zero. Their shell refresh can wait for the next meaningful event.
+ */
+function isCounterOnlyEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
+  if (event.type !== "turn-item.updated") return false;
+  const type = (event.payload as { readonly type?: string } | undefined)?.type;
+  return type !== undefined && COUNTER_ONLY_TURN_ITEM_TYPES.has(type);
+}
+
 /** Shell updates refetch an aggregate; drop transcript bodies before retaining an event. */
 export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellApplicationEvent {
   return "aggregateKind" in stored
@@ -666,6 +685,7 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         event: { threadId: stored.event.threadId },
         ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
         ...tokenStreamsOf(tokenStreamKey(stored.event)),
+        ...(isCounterOnlyEvent(stored.event) && { counterOnly: true }),
       };
 }
 
@@ -677,8 +697,9 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   events: ReadonlyArray<A>,
 ): ReadonlyArray<A> {
   const latestByAggregate = new Map<string, A>();
-  // A shell refetch can be skipped only when every event it stands for was a token update.
+  // A shell refetch can be skipped only when every event it stands for was a token or counter update.
   const tokenStreams = new Map<string, Set<string> | null>();
+  const counterOnly = new Set<string>();
   for (const stored of events) {
     const key =
       "aggregateKind" in stored
@@ -688,12 +709,15 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
     if (!("aggregateKind" in stored)) {
       const tokens = tokenStreams.get(key);
       const own = "tokenStreams" in stored ? stored.tokenStreams : undefined;
-      if (own === undefined || tokens === null) {
+      const counter = "counterOnly" in stored && stored.counterOnly === true;
+      if ((own === undefined && !counter) || tokens === null) {
         tokenStreams.set(key, null);
+        counterOnly.delete(key);
       } else {
         const merged = tokens ?? new Set<string>();
-        for (const token of own) merged.add(token);
+        for (const token of own ?? []) merged.add(token);
         tokenStreams.set(key, merged);
+        if (counter) counterOnly.add(key);
       }
     }
     latestByAggregate.set(
@@ -706,14 +730,25 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   return Array.from(latestByAggregate, ([key, stored]) => {
     if ("aggregateKind" in stored) return stored;
     const tokens = tokenStreams.get(key);
-    const { tokenStreams: _own, ...rest } = stored as typeof stored & {
+    const {
+      tokenStreams: _own,
+      counterOnly: _counter,
+      ...rest
+    } = stored as typeof stored & {
       readonly tokenStreams?: ReadonlyArray<string>;
+      readonly counterOnly?: true;
     };
-    return (tokens ? { ...rest, tokenStreams: [...tokens] } : rest) as A;
+    if (!tokens) return rest as A;
+    return {
+      ...rest,
+      ...(tokens.size > 0 || !counterOnly.has(key) ? { tokenStreams: [...tokens] } : {}),
+      ...(counterOnly.has(key) ? { counterOnly: true as const } : {}),
+    } as A;
   }).sort((left, right) => left.sequence - right.sequence);
 }
 
 const MAX_TRACKED_TOKEN_STREAMS = 512;
+export const COUNTER_ONLY_SHELL_REFRESH_MS = 3_000;
 const MAX_CACHED_SHELLS = 128;
 const SHARED_SHELL_TTL_MS = 1_000;
 
@@ -731,25 +766,46 @@ function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): voi
  */
 export function makeTokenStreamGate() {
   const known = new Set<string>();
-  const shells = new Map<OrchestrationV2ThreadShell["id"], OrchestrationV2ThreadShell>();
+  const shells = new Map<
+    OrchestrationV2ThreadShell["id"],
+    { readonly shell: OrchestrationV2ThreadShell; readonly readAt: number }
+  >();
   return {
-    shellFor(stored: Extract<ShellApplicationEvent, { readonly event: unknown }>) {
-      const { tokenStreams } = stored;
-      if (tokenStreams === undefined || !tokenStreams.every((token) => known.has(token))) {
+    shellFor(stored: Extract<ShellApplicationEvent, { readonly event: unknown }>, now: number) {
+      const { tokenStreams, counterOnly } = stored;
+      if (tokenStreams === undefined && counterOnly !== true) return undefined;
+      if (tokenStreams !== undefined && !tokenStreams.every((token) => known.has(token))) {
         return undefined;
       }
-      return shells.get(stored.event.threadId);
+      const held = shells.get(stored.event.threadId);
+      if (held === undefined) return undefined;
+      // A tool call can end a blocking thread wait, so only throttle counters outside one.
+      if (
+        counterOnly === true &&
+        (now - held.readAt >= COUNTER_ONLY_SHELL_REFRESH_MS || held.shell.blockedOnThreadWait)
+      ) {
+        return undefined;
+      }
+      return held.shell;
     },
     record(
       stored: Extract<ShellApplicationEvent, { readonly event: unknown }>,
       shell: OrchestrationV2ThreadShell | null,
+      now: number,
     ) {
       const { threadId } = stored.event;
       if (shell === null || shell.archivedAt !== null) {
         shells.delete(threadId);
         return;
       }
-      remember(shells, threadId, shell, MAX_CACHED_SHELLS);
+      const held = shells.get(threadId);
+      // Answering from the held shell must not restart its refresh window.
+      remember(
+        shells,
+        threadId,
+        held !== undefined && held.shell === shell ? held : { shell, readAt: now },
+        MAX_CACHED_SHELLS,
+      );
       for (const token of stored.tokenStreams ?? []) {
         known.delete(token);
         known.add(token);

@@ -1766,7 +1766,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       for (const stored of coalesced) {
         if ("aggregateKind" in stored) continue;
         const threadId = stored.event.threadId;
-        const gated = tokenGate.shellFor(stored);
+        const gated = tokenGate.shellFor(stored, now);
         if (gated !== undefined) {
           known.set(threadId, gated);
           continue;
@@ -1774,7 +1774,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         const shared = sharedShells.get(threadId, stored.sequence, now);
         if (shared !== undefined) {
           known.set(threadId, shared.shell);
-          tokenGate.record(stored, shared.shell);
+          tokenGate.record(stored, shared.shell, now);
         } else {
           unread.push(threadId);
         }
@@ -1810,7 +1810,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
             sharedShells.set(threadId, stored.sequence, now, shell);
-            tokenGate.record(stored, shell);
+            tokenGate.record(stored, shell, now);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
