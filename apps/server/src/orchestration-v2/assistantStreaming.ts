@@ -190,6 +190,21 @@ interface StreamTrack {
   readonly scan: AssistantTextScan;
 }
 
+interface PairDecision {
+  readonly type: ProviderAdapter.ProviderAdapterV2Event["type"];
+  readonly input: string;
+  readonly ready: string | null;
+  readonly dueAt: number;
+}
+
+function mirrorPairKey(event: ProviderAdapter.ProviderAdapterV2Event): string | undefined {
+  if (event.type === "message.updated" && event.message.role === "assistant")
+    return event.message.id;
+  if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message")
+    return event.turnItem.messageId;
+  return undefined;
+}
+
 function streamedMessage(event: ProviderAdapter.ProviderAdapterV2Event): StreamedMessage | null {
   if (event.type === "message.updated" && event.message.role === "assistant") return event.message;
   if (
@@ -223,6 +238,9 @@ export function makeAssistantStreamingFilter(
   idleFlushMs = ASSISTANT_IDLE_FLUSH_MS,
 ) {
   const tracks = new Map<string, StreamTrack>();
+  // A message and its mirrored turn item arrive as a pair with the same text. The second follows
+  // the first's decision, so a 400ms boundary between them cannot deliver one and hold the other.
+  const pairs = new Map<string, PairDecision>();
   // Earliest deadline of any held snapshot, or earlier: a newer snapshot only pushes its own
   // deadline later, so the cache stays O(1) per event and is recomputed when it comes due.
   let nextDueAt: number | null = null;
@@ -240,6 +258,7 @@ export function makeAssistantStreamingFilter(
     readonly key?: string;
     /** Recorded under `key`; null forgets the message. */
     readonly track?: StreamTrack | null;
+    readonly pair?: { readonly key: string; readonly decision: PairDecision | null };
   } => {
     if (
       event.type === "node.updated" &&
@@ -250,10 +269,31 @@ export function makeAssistantStreamingFilter(
     const message = streamedMessage(event);
     if (!message) return { delivered: event };
     const key = `${event.type}:${message.id}`;
-    if (!message.streaming) return { delivered: event, key, track: null };
+    const pairKey = mirrorPairKey(event);
+    if (!message.streaming) {
+      return {
+        delivered: event,
+        key,
+        track: null,
+        ...(pairKey === undefined ? {} : { pair: { key: pairKey, decision: null } }),
+      };
+    }
     if (mode === "turn") return { delivered: null };
     const previous = tracks.get(key);
     const delivered = previous?.text ?? "";
+    const leader = pairKey === undefined ? undefined : pairs.get(pairKey);
+    const follows =
+      leader !== undefined && leader.type !== event.type && leader.input === message.text;
+    const dueAt = follows ? leader.dueAt : now + idleFlushMs;
+    const decide = (ready: string | null) =>
+      pairKey === undefined
+        ? {}
+        : {
+            pair: {
+              key: pairKey,
+              decision: follows ? null : { type: event.type, input: message.text, ready, dueAt },
+            },
+          };
     const hold = (scan = previous?.scan ?? EMPTY_SCAN) => ({
       delivered: null,
       key,
@@ -261,14 +301,20 @@ export function makeAssistantStreamingFilter(
         text: delivered,
         at: previous?.at ?? Number.NEGATIVE_INFINITY,
         held: message.text !== delivered ? event : null,
-        dueAt: now + idleFlushMs,
+        dueAt,
         scan,
       },
+      ...decide(null),
     });
-    if (previous && now - previous.at < 400) return hold();
+    if (follows ? leader.ready === null : previous && now - previous.at < 400) return hold();
     const scan = advanceScan(previous?.scan ?? EMPTY_SCAN, message.text);
     const boundary = readyBoundary(scan);
-    const ready = boundary === -1 ? "" : message.text.slice(0, boundary);
+    const ready =
+      follows && leader.ready !== null
+        ? leader.ready
+        : boundary === -1
+          ? ""
+          : message.text.slice(0, boundary);
     // An idle delivery may already show more than the next boundary; never shrink it. A
     // provider rewrite or truncation is not a prefix and replaces it.
     if (extendsPrefix(delivered, ready)) return hold(scan);
@@ -279,9 +325,10 @@ export function makeAssistantStreamingFilter(
         text: ready,
         at: now,
         held: ready !== message.text ? event : null,
-        dueAt: now + idleFlushMs,
+        dueAt,
         scan,
       },
+      ...decide(ready),
     };
   };
   return {
@@ -289,10 +336,14 @@ export function makeAssistantStreamingFilter(
       event: ProviderAdapter.ProviderAdapterV2Event,
       now: number,
     ): ProviderAdapter.ProviderAdapterV2Event | null {
-      const { delivered, key, track: next } = plan(event, now);
+      const { delivered, key, track: next, pair } = plan(event, now);
       if (key !== undefined && next !== undefined) {
         if (next === null) tracks.delete(key);
         else track(key, next);
+      }
+      if (pair !== undefined) {
+        if (pair.decision === null) pairs.delete(pair.key);
+        else pairs.set(pair.key, pair.decision);
       }
       return delivered;
     },

@@ -1,4 +1,4 @@
-import { MessageId, ProviderDriverKind, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, ThreadId, TurnItemId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import { assert, it } from "vite-plus/test";
@@ -199,4 +199,53 @@ it.each(paragraphCases)("paragraph streaming holds and idle-delivers $name", ({ 
         step.shows,
       );
   }
+});
+
+it("delivers a mirrored turn item with its message across the 400ms gate", () => {
+  const filter = makeAssistantStreamingFilter("paragraph", 800);
+  const mirror = (text: string) => {
+    const { message } = snapshot("m", text, true);
+    return {
+      type: "turn_item.updated",
+      driver: ProviderDriverKind.make("codex"),
+      turnItem: {
+        id: TurnItemId.make("item"),
+        threadId: message.threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: null,
+        startedAt: createdAt,
+        completedAt: null,
+        updatedAt: createdAt,
+        type: "assistant_message",
+        messageId: message.id,
+        text,
+        streaming: true,
+      },
+    } satisfies ProviderAdapter.ProviderAdapterV2Event;
+  };
+  const shownItem = (event: ProviderAdapter.ProviderAdapterV2Event | null) =>
+    event?.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+      ? event.turnItem.text
+      : null;
+  assert.equal(shown(filter.filter(snapshot("m", "A\n\nB", true), 0)), "A\n\n");
+  assert.equal(shownItem(filter.filter(mirror("A\n\nB"), 0)), "A\n\n");
+  assert.isNull(filter.filter(snapshot("m", "A\n\nB\n\nC", true), 399));
+  assert.isNull(filter.filter(mirror("A\n\nB\n\nC"), 400));
+  assert.deepEqual(filter.takeIdleFlushes(1_198), []);
+  assert.deepEqual(
+    filter.takeIdleFlushes(1_199).map((event) => shown(event) ?? shownItem(event)),
+    ["A\n\nB\n\nC", "A\n\nB\n\nC"],
+  );
+  assert.equal(
+    shown(filter.filter(snapshot("m", "A\n\nB\n\nC\n\nD", true), 1_599)),
+    "A\n\nB\n\nC\n\n",
+  );
+  assert.equal(shownItem(filter.filter(mirror("A\n\nB\n\nC\n\nD"), 1_600)), "A\n\nB\n\nC\n\n");
 });
