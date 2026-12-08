@@ -60,12 +60,16 @@ function isOrchestrationV2SupersededInterrupt(input: {
   return !hasMatchingRequest;
 }
 
-// Streamed items belong to the newest runs, so look there first.
-function someFromEnd<T>(items: ReadonlyArray<T>, predicate: (item: T) => boolean): boolean {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (predicate(items[index]!)) return true;
+// Streamed items belong to the newest runs, so look there first and stop at the match:
+// a status check inside the scan would walk every run for each active item.
+function findRunFromEnd(
+  runs: ReadonlyArray<TimelineRun>,
+  runId: TimelineRun["id"],
+): TimelineRun | undefined {
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    if (runs[index]!.id === runId) return runs[index];
   }
-  return false;
+  return undefined;
 }
 
 // A run that started received its queued input, even if recovery cancelled it later.
@@ -80,20 +84,16 @@ export function isOrchestrationV2TurnItemVisible(input: {
   readonly items: ReadonlyArray<TimelineTurnItem>;
 }): boolean {
   const { item } = input;
-  if (
-    item.runId !== null &&
-    someFromEnd(input.runs, (run) => run.id === item.runId && run.status === "rolled_back")
-  ) {
-    return false;
-  }
+  const run = item.runId === null ? undefined : findRunFromEnd(input.runs, item.runId);
+  if (run?.status === "rolled_back") return false;
 
   // A steer can return to the queue before delivery. Keep its retained item out
   // of conversation history until its run starts; cancelled undelivered inputs stay hidden.
   if (
     item.type === "user_message" &&
     item.inputIntent === "queued_turn" &&
-    item.runId !== null &&
-    someFromEnd(input.runs, (run) => run.id === item.runId && isHeldRun(run))
+    run !== undefined &&
+    isHeldRun(run)
   ) {
     return false;
   }
