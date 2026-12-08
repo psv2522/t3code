@@ -30,32 +30,46 @@ export type ApplyOrchestrationV2ProjectionEventOptions = {
   readonly latestLocalTurnOrdinal?: number | null;
 };
 
-// Only this exact pair differs at one index. Both keys are weak so hints
+// Only this exact pair differs, at these indices. Both keys are weak so hints
 // neither retain streaming history nor apply to replacement snapshots.
 const arrayReplacements = new WeakMap<
   ReadonlyArray<unknown>,
-  WeakMap<ReadonlyArray<unknown>, number>
+  WeakMap<ReadonlyArray<unknown>, ReadonlySet<number>>
 >();
+
+type OwnedArray = {
+  readonly source: ReadonlyArray<unknown>;
+  readonly indices: Set<number>;
+} | null;
+
+// Arrays copied during the current batch, which no reader has seen yet. Later events of the
+// batch change them in place, so a batch copies each array once instead of once per event.
+let batchArrays: Map<ReadonlyArray<unknown>, OwnedArray> | null = null;
+
+export function getProjectionArrayReplacementIndices(
+  previous: ReadonlyArray<unknown>,
+  next: ReadonlyArray<unknown>,
+): ReadonlySet<number> | undefined {
+  return arrayReplacements.get(previous)?.get(next);
+}
 
 export function getProjectionArrayReplacementIndex(
   previous: ReadonlyArray<unknown>,
   next: ReadonlyArray<unknown>,
 ): number | undefined {
-  return arrayReplacements.get(previous)?.get(next);
+  const indices = getProjectionArrayReplacementIndices(previous, next);
+  return indices?.size === 1 ? indices.values().next().value : undefined;
 }
 
-export function recordProjectionArrayReplacement(
-  previous: ReadonlyArray<unknown>,
-  next: ReadonlyArray<unknown>,
-  index: number,
-): void {
-  if (previous === next) return;
-  let replacements = arrayReplacements.get(previous);
-  if (replacements === undefined) {
-    replacements = new WeakMap();
-    arrayReplacements.set(previous, replacements);
+/** Applies a batch of projection updates whose intermediate projections nothing keeps. */
+export function applyProjectionBatch<A>(apply: () => A): A {
+  if (batchArrays !== null) return apply();
+  batchArrays = new Map();
+  try {
+    return apply();
+  } finally {
+    batchArrays = null;
   }
-  replacements.set(next, index);
 }
 
 export function replaceProjectionArrayItem<T>(
@@ -63,10 +77,38 @@ export function replaceProjectionArrayItem<T>(
   index: number,
   item: T,
 ): ReadonlyArray<T> {
+  const owned = batchArrays?.get(items);
+  if (owned !== undefined) {
+    (items as Array<T>)[index] = item;
+    owned?.indices.add(index);
+    return items;
+  }
   const next = items.slice();
   next[index] = item;
-  recordProjectionArrayReplacement(items, next, index);
+  let replacements = arrayReplacements.get(items);
+  if (replacements === undefined) {
+    replacements = new WeakMap();
+    arrayReplacements.set(items, replacements);
+  }
+  const indices = new Set([index]);
+  replacements.set(next, indices);
+  batchArrays?.set(next, { source: items, indices });
   return next;
+}
+
+function appendProjectionArrayItem<T>(items: ReadonlyArray<T>, item: T): ReadonlyArray<T> {
+  const owned = batchArrays?.get(items);
+  if (owned === undefined) {
+    const next = [...items, item];
+    batchArrays?.set(next, null);
+    return next;
+  }
+  if (owned !== null) {
+    arrayReplacements.get(owned.source)?.delete(items);
+    batchArrays!.set(items, null);
+  }
+  (items as Array<T>).push(item);
+  return items;
 }
 
 function upsertEntity<T extends { readonly id: unknown }>(
@@ -76,7 +118,9 @@ function upsertEntity<T extends { readonly id: unknown }>(
   // Streamed updates land on the newest entities, and a recorded replacement
   // lets structure checks skip comparing the other entries.
   const index = items.findLastIndex((candidate) => candidate.id === item.id);
-  return index === -1 ? [...items, item] : replaceProjectionArrayItem(items, index, item);
+  return index === -1
+    ? appendProjectionArrayItem(items, item)
+    : replaceProjectionArrayItem(items, index, item);
 }
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.
@@ -283,6 +327,13 @@ function upsertVisibleTurnItem(
       insertion = candidate;
       break;
     }
+  }
+  if (
+    index === -1 &&
+    insertion === rows.length &&
+    rows.every((row, position) => row.position === position)
+  ) {
+    return appendProjectionArrayItem(rows, { ...next, position: rows.length });
   }
   const updated: Array<(typeof rows)[number]> = [];
   for (let source = 0; source < rows.length; source += 1) {
@@ -510,7 +561,7 @@ export function applyOrchestrationV2ProjectionEvent(
       }
       const turnItems =
         itemIndex === -1
-          ? [...projection.turnItems, payload]
+          ? appendProjectionArrayItem(projection.turnItems, payload)
           : replaceProjectionArrayItem(projection.turnItems, itemIndex, payload);
       const next = { ...base, turnItems };
       // Only interrupt requests can change another item's visibility. Streaming

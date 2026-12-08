@@ -45,7 +45,10 @@ import {
   type PendingThreadRequests,
 } from "./threadRequests.ts";
 import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
+import {
+  getProjectionArrayReplacementIndex,
+  getProjectionArrayReplacementIndices,
+} from "./orchestrationV2Projection.ts";
 
 const NO_FORK = Atom.make(null);
 const EMPTY_VISIBLE_TURN_ITEMS: OrchestrationV2ThreadProjection["visibleTurnItems"] = Object.freeze(
@@ -251,12 +254,12 @@ function sameProjectionArray<T>(
 ): boolean {
   if (previous === next) return true;
   if (previous.length !== next.length) return false;
-  const replacedIndex = getProjectionArrayReplacementIndex(previous, next);
-  if (replacedIndex !== undefined) return same(previous[replacedIndex]!, next[replacedIndex]!);
-  for (let index = 0; index < previous.length; index += 1) {
-    if (!same(previous[index]!, next[index]!)) return false;
+  const replaced = getProjectionArrayReplacementIndices(previous, next);
+  if (replaced !== undefined) {
+    for (const index of replaced) if (!same(previous[index]!, next[index]!)) return false;
+    return true;
   }
-  return true;
+  return previous.every((item, index) => same(item, next[index]!));
 }
 
 function sameVisibleTurnItemStructure(before: VisibleTurnItem, after: VisibleTurnItem): boolean {

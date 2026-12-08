@@ -25,7 +25,8 @@ import * as DateTime from "effect/DateTime";
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
-  getProjectionArrayReplacementIndex,
+  applyProjectionBatch,
+  getProjectionArrayReplacementIndices,
 } from "./orchestrationV2Projection.ts";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -961,11 +962,15 @@ describe("applyOrchestrationV2ThreadTextDelta", () => {
       updatedAt: later,
     });
     expect(mid?.visibleTurnItems[0]?.item).toBe(mid?.turnItems[0]);
-    expect(getProjectionArrayReplacementIndex(baseProjection.messages, mid!.messages)).toBe(0);
-    expect(getProjectionArrayReplacementIndex(baseProjection.turnItems, mid!.turnItems)).toBe(0);
+    expect(getProjectionArrayReplacementIndices(baseProjection.messages, mid!.messages)).toEqual(
+      new Set([0]),
+    );
+    expect(getProjectionArrayReplacementIndices(baseProjection.turnItems, mid!.turnItems)).toEqual(
+      new Set([0]),
+    );
     expect(
-      getProjectionArrayReplacementIndex(baseProjection.visibleTurnItems, mid!.visibleTurnItems),
-    ).toBe(0);
+      getProjectionArrayReplacementIndices(baseProjection.visibleTurnItems, mid!.visibleTurnItems),
+    ).toEqual(new Set([0]));
 
     const finished = applyOrchestrationV2ThreadTextDelta(mid, {
       kind: "text-delta",
@@ -990,6 +995,45 @@ describe("applyOrchestrationV2ThreadTextDelta", () => {
       completedAt: laterStill,
       updatedAt: laterStill,
     });
+  });
+
+  it("copies each array once per batch and hints every index the batch replaced", () => {
+    const batched = applyProjectionBatch(() => {
+      const reply = applyOrchestrationV2ThreadTextDelta(baseProjection, {
+        kind: "text-delta",
+        sequence: 10,
+        target: "message",
+        id: messageId,
+        mirrorItemId: replyId,
+        offset: 3,
+        chunk: "lo",
+        occurredAt: later,
+      });
+      const reasoning = applyOrchestrationV2ThreadTextDelta(reply, {
+        kind: "text-delta",
+        sequence: 11,
+        target: "turn-item",
+        id: reasoningId,
+        offset: 5,
+        chunk: "ing",
+        occurredAt: later,
+      });
+      expect(reasoning?.turnItems).toBe(reply?.turnItems);
+      return reasoning;
+    });
+    expect(baseProjection.turnItems[0]).toBe(streamingReply);
+    expect(baseProjection.turnItems[1]).toBe(streamingReasoning);
+    expect(batched?.turnItems[0]).toMatchObject({ text: "Hello" });
+    expect(batched?.turnItems[1]).toMatchObject({ text: "Thinking" });
+    expect(
+      getProjectionArrayReplacementIndices(baseProjection.turnItems, batched!.turnItems),
+    ).toEqual(new Set([0, 1]));
+    expect(
+      getProjectionArrayReplacementIndices(
+        baseProjection.visibleTurnItems,
+        batched!.visibleTurnItems,
+      ),
+    ).toEqual(new Set([0, 1]));
   });
 
   it("applies reasoning turn-item deltas while retaining deferredWork, and fused plan deltas", () => {
