@@ -63,7 +63,7 @@ const subscribeVcsStatus = (cwd: string, mode: StatusMode) => {
     ...(includeRemote ? {} : { includeRemote: false }),
     omitWorkingTreeFiles: !includeFiles,
   };
-  return subscribe(WS_METHODS.subscribeVcsStatus, input);
+  return subscribe(WS_METHODS.subscribeVcsStatus, input, { pauseInBackground: true });
 };
 
 export class VcsStatuses extends Context.Service<

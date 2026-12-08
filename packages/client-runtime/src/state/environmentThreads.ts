@@ -1665,7 +1665,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   > =>
     subscribeDynamicWithInput(
       ORCHESTRATION_V2_WS_METHODS.subscribeThread,
-      Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
+      Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session, resumed) {
         yield* startAttempt;
         const deltaRetryDelay = yield* Ref.getAndSet(pendingDeltaResyncDelay, undefined);
         if (deltaRetryDelay !== undefined) {
@@ -1679,6 +1679,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
         const config = yield* Effect.option(session.initialConfig);
         yield* Ref.set(awaitingCompletion, true);
+        // Returning to the app resumes from the cursor; a live thread stays live unless it is behind.
+        if (resumed.afterBackground && current.status === "live")
+          yield* Ref.set(resumingLive, true);
         yield* markSynchronizing;
         yield* Ref.set(resumingLive, false);
 
@@ -1876,6 +1879,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             }),
           ),
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        pauseInBackground: true,
       },
     ).pipe(
       Stream.runForEachArray((items) =>

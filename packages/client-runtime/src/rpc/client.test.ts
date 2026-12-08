@@ -29,7 +29,13 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, refreshVcsBranch } from "./client.ts";
+import {
+  ClientForeground,
+  runStream,
+  subscribe,
+  subscribeDynamicWithInput,
+  refreshVcsBranch,
+} from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -159,6 +165,58 @@ describe("environment RPC", () => {
 
       expect(subscriptions).toEqual(["first", "second"]);
       expect(yield* Ref.get(retryCount)).toBe(0);
+    }),
+  );
+
+  it.effect("closes background-paused subscriptions and reopens them on return", () =>
+    Effect.gen(function* () {
+      const events: string[] = [];
+      const changes = yield* Queue.unbounded<void>();
+      const client = {
+        [WS_METHODS.subscribeTerminalMetadata]: () => {
+          events.push("open");
+          Queue.offerUnsafe(changes, undefined);
+          return Stream.never.pipe(
+            Stream.ensuring(
+              Effect.sync(() => {
+                events.push("close");
+                Queue.offerUnsafe(changes, undefined);
+              }),
+            ),
+          );
+        },
+      } as unknown as WsRpcProtocolClient;
+      const { activeSession, supervisor } = yield* makeHarness();
+      const foreground = yield* SubscriptionRef.make(true);
+      const attempts: boolean[] = [];
+      const awaitEvents = Effect.fn("TestEnvironmentRpc.awaitEvents")(function* (count: number) {
+        while (events.length < count) yield* Queue.take(changes);
+      });
+
+      const fiber = yield* subscribeDynamicWithInput(
+        WS_METHODS.subscribeTerminalMetadata,
+        (_session, attempt) =>
+          Effect.sync(() => {
+            attempts.push(attempt.afterBackground);
+            return {};
+          }),
+        { pauseInBackground: true },
+      ).pipe(
+        Stream.runDrain,
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(ClientForeground, SubscriptionRef.changes(foreground)),
+        Effect.forkChild,
+      );
+      yield* SubscriptionRef.set(activeSession, Option.some(session(client)));
+      yield* awaitEvents(1);
+      yield* SubscriptionRef.set(foreground, false);
+      yield* awaitEvents(2);
+      yield* SubscriptionRef.set(foreground, true);
+      yield* awaitEvents(3);
+      yield* Fiber.interrupt(fiber);
+
+      expect(events.slice(0, 3)).toEqual(["open", "close", "open"]);
+      expect(attempts).toEqual([false, true]);
     }),
   );
 
