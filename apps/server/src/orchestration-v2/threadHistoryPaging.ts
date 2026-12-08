@@ -33,6 +33,16 @@ export const THREAD_HISTORY_PAGE_POLICY = {
 
 export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
 
+const MIN_INLINE_WORK_ITEM_LIMIT = 20;
+
+export function clampInlineWorkItemLimit(limit: number | undefined): number | undefined {
+  if (limit === undefined || !Number.isFinite(limit)) return undefined;
+  return Math.min(
+    Math.max(Math.floor(limit), MIN_INLINE_WORK_ITEM_LIMIT),
+    THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  );
+}
+
 export const OLDER_THREAD_USER_TURN_LIMIT = 40;
 
 export const THREAD_HISTORY_MAX_RAW_TURNS = 150;

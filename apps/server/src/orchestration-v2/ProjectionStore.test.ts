@@ -5251,6 +5251,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         deferWork: true,
       });
       assert.isFalse(inlineWindow.projection.visibleTurnItems.some((row) => row.item.deferredWork));
+      const compactWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
+        rowLimit: sqlPageLimit,
+        userTurnLimit: 10,
+        deferWork: true,
+        inlineWorkItemLimit: 40,
+      });
+      assert.isTrue(
+        compactWindow.projection.visibleTurnItems.some(
+          (row) => row.item.deferredWork?.itemCount === 150,
+        ),
+      );
       yield* sql`UPDATE orchestration_v2_projection_turn_items SET run_id = ${sharedRunId},
         payload_json = json_set(payload_json, '$.runId', ${sharedRunId})
         WHERE thread_id = ${threadId} AND ordinal = 850`;

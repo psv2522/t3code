@@ -254,7 +254,9 @@ const CLIENT_BOUNDED_OPT_INS = {
   deferWork: "1",
   deferTurns: "1",
   pruneOffWindowMessages: "1",
-} satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
+} satisfies Required<
+  Omit<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type, "inlineWorkItemLimit">
+>;
 const CLIENT_HISTORY_OPT_INS = {
   dedupeBodies: "1",
   compactIds: "1",
@@ -285,7 +287,10 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptTextDeltas: true,
   acceptPrunedOffWindowMessages: true,
 } satisfies Required<
-  Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence" | "httpSnapshotFallback">
+  Omit<
+    OrchestrationV2SubscribeThreadInput,
+    "threadId" | "afterSequence" | "httpSnapshotFallback" | "inlineWorkItemLimit"
+  >
 >;
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,

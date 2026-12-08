@@ -1407,6 +1407,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly threadId: ThreadId;
     readonly afterSequence?: number;
     readonly httpSnapshotFallback?: true;
+    readonly inlineWorkItemLimit?: number;
     readonly requestCompletionMarker?: boolean;
     readonly acceptBoundedSnapshot?: boolean;
     readonly acceptDeferredWork?: boolean;
@@ -1523,6 +1524,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
                   : false,
               pruneOffWindowMessages,
               userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+              inlineWorkItemLimit: input.inlineWorkItemLimit,
             })
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(

@@ -3,6 +3,7 @@ import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
 import {
   BoundedThreadSnapshotLoader,
+  InlineWorkItemLimit,
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
 import { Platform } from "react-native";
@@ -20,12 +21,14 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
+const MOBILE_INLINE_WORK_ITEM_LIMIT = 40;
+
 const layerSnapshotLoader = Layer.mergeAll(
   PullRequestDiffLoader.layer,
   BoundedThreadSnapshotLoader.layer,
   ShellSnapshotLoader.layer,
   ThreadHistoryController.layer,
-);
+).pipe(Layer.provideMerge(Layer.succeed(InlineWorkItemLimit, MOBILE_INLINE_WORK_ITEM_LIMIT)));
 
 type ConnectionLayerSource =
   | typeof Connection.layer

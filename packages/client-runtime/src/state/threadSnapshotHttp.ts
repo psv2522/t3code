@@ -23,6 +23,12 @@ export type ThreadSnapshotLoadOptions = {
   readonly deferTurns?: boolean;
 };
 
+/** Folds completed work groups longer than this in thread snapshots; unset keeps the server's. */
+export const InlineWorkItemLimit = Context.Reference<number | undefined>(
+  "@t3tools/client-runtime/state/threadSnapshotHttp/InlineWorkItemLimit",
+  { defaultValue: () => undefined },
+);
+
 export class ThreadSnapshotLoader extends Context.Service<
   ThreadSnapshotLoader,
   {
