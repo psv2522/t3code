@@ -242,7 +242,8 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   fun tokensChangeWidth(
     previous: Map<String, List<DiffToken>>,
     next: Map<String, List<DiffToken>>,
-    style: DiffStyle
+    style: DiffStyle,
+    changedIds: Set<String>? = null
   ): Boolean {
     if (widthStyle != style) return true
 
@@ -265,7 +266,8 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
           before.sumOf { it.content.length } != after.sumOf { it.content.length }
       }
     }
-    val changed = next.keys.any(::changed) || previous.keys.any { it !in next && changed(it) }
+    val changed = changedIds?.any(::changed)
+      ?: (next.keys.any(::changed) || previous.keys.any { it !in next && changed(it) })
     // Paint-only patches must not make the next comment/viewport update remeasure rows.
     if (!changed) widthTokens = next
     return changed

@@ -242,7 +242,7 @@ class T3ReviewDiffView(context: Context, appContext: AppContext) : ExpoView(cont
             return@post
           }
           if (decodedTokens.isNotEmpty()) {
-            canvasView.tokensByRowId = canvasView.tokensByRowId + decodedTokens
+            canvasView.mergeTokens(decodedTokens)
           }
           completion(true)
         }
@@ -827,21 +827,29 @@ private class DiffCanvasView(context: Context) : View(context) {
       )
       rebuildOffsets(preserveAnchor = false)
     }
-  var tokensByRowId: Map<String, List<DiffToken>> = emptyMap()
-    set(value) {
-      val previous = field
-      field = value
-      if (style.wordWrap) {
-        // ASCII uses fixed-pitch geometry. Native layouts also carry their painted spans.
-        if (codeWrap.needsTokenLayout(previous, value)) {
-          rebuildOffsets()
-        }
-      } else if (drawing.tokensChangeWidth(previous, value, style)) {
-        contentWidthPx = drawing.contentWidth(rows, value, style)
-        setHorizontalOffset(horizontalOffset)
+  // Published maps stay immutable: prepareRows hands them to the decode worker.
+  private var tokenMap: Map<String, List<DiffToken>> = emptyMap()
+  var tokensByRowId: Map<String, List<DiffToken>>
+    get() = tokenMap
+    set(value) = applyTokens(value, null)
+
+  fun mergeTokens(patch: Map<String, List<DiffToken>>) =
+    applyTokens(HashMap(tokenMap).apply { putAll(patch) }, patch.keys)
+
+  private fun applyTokens(value: Map<String, List<DiffToken>>, changedIds: Set<String>?) {
+    val previous = tokenMap
+    tokenMap = value
+    if (style.wordWrap) {
+      // ASCII uses fixed-pitch geometry. Native layouts also carry their painted spans.
+      if (codeWrap.needsTokenLayout(previous, value, changedIds)) {
+        rebuildOffsets()
       }
-      invalidate()
+    } else if (drawing.tokensChangeWidth(previous, value, style, changedIds)) {
+      contentWidthPx = drawing.contentWidth(rows, value, style)
+      setHorizontalOffset(horizontalOffset)
     }
+    invalidate()
+  }
   var viewedFileIds: Set<String> = emptySet()
     set(value) {
       field = value
