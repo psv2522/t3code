@@ -97,6 +97,8 @@ import {
 } from "./threadState.ts";
 import { MAX_TEXT_DELTA_RESYNCS, THREAD_SUBSCRIPTION_RETRY_DELAY } from "./threadStream.ts";
 
+const MID_RUN_PERSIST_MAX_ROWS = 400;
+
 function statusWithoutLiveData(
   data: Option.Option<OrchestrationV2ThreadProjection>,
 ): EnvironmentThreadStatus {
@@ -241,6 +243,7 @@ interface ThreadResumeSnapshot {
 export interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  readonly persisted?: () => void;
 }
 
 function matchesThreadSnapshot(
@@ -318,6 +321,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const inlineWorkItemLimit = yield* ThreadSnapshotLoader.InlineWorkItemLimit;
+  const mountedRowLimit = yield* ThreadSnapshotLoader.MountedThreadRowLimit;
+  let rowsAtSnapshot = 0;
   const historyController = yield* Effect.serviceOption(
     ThreadHistoryController.ThreadHistoryController,
   );
@@ -470,6 +475,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             committed = { ...committed, persisted: true };
             if (resumeCache?.owner === owner) {
               resumeCache.snapshot = registered ? committed : undefined;
+              resumeCache.persisted?.();
             }
           }),
         ),
@@ -497,14 +503,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         onNone: () => Effect.void,
         onSome: (projection) =>
           !current.history.expanded
-            ? persist(
-                snapshotToPersist(
-                  snapshotSequence,
-                  projection,
-                  current.history,
-                  committed.acceptsBoundedSnapshots === true,
-                ),
-              )
+            ? // A big running thread is stale by the time it reopens; its settled save follows.
+              !shouldPersistThread(projection, current.history) &&
+              projection.visibleTurnItems.length > MID_RUN_PERSIST_MAX_ROWS
+              ? Effect.void
+              : persist(
+                  snapshotToPersist(
+                    snapshotSequence,
+                    projection,
+                    current.history,
+                    committed.acceptsBoundedSnapshots === true,
+                  ),
+                )
             : // The consumer may still be waiting out its delay; an expanded thread queues
               // only cache repairs, which must survive leaving the thread.
               queuedSnapshot !== undefined && queuedSnapshot !== savedSnapshot
@@ -571,6 +581,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     },
   ) {
     const replacesHistory = options?.history !== undefined || options?.resetHistory === true;
+    if (replacesHistory) rowsAtSnapshot = thread.visibleTurnItems.length;
     const waiting = yield* Ref.get(awaitingCompletion);
     const sequence = yield* SubscriptionRef.get(lastSequence);
     // Atomic with concurrent history meta updates: never get-then-set the whole
@@ -975,6 +986,22 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           yield* Ref.get(acceptsBoundedSocketSnapshots),
         ),
       );
+    }
+    // A followed thread keeps every row it streams. Past the limit it takes a fresh bounded
+    // window, whose cursor pages the dropped rows back in; the growth margin stops a window
+    // that is itself over the limit from reloading on every event.
+    if (
+      result._tag === "applied" &&
+      mountedRowLimit !== undefined &&
+      !result.history.expanded &&
+      !result.history.loading &&
+      result.projection.visibleTurnItems.length >
+        Math.max(mountedRowLimit, rowsAtSnapshot + mountedRowLimit / 2) &&
+      (yield* Ref.get(acceptsBoundedSocketSnapshots)) &&
+      !(yield* Ref.get(forceSnapshot))
+    ) {
+      yield* Ref.set(forceSnapshot, true);
+      yield* Queue.offer(resubscribes, undefined);
     }
     return false;
   });
@@ -1927,7 +1954,11 @@ const make = Effect.gen(function* () {
       Effect.acquireRelease(
         Effect.sync(() => {
           const { environmentId } = parseThreadKey(key);
-          const cache: ThreadResumeCache = { snapshot: undefined, owner: undefined };
+          const cache: ThreadResumeCache = {
+            snapshot: undefined,
+            owner: undefined,
+            persisted: retention.evict,
+          };
           let entries = activeResumes.get(environmentId);
           if (entries === undefined) {
             entries = new Map();
