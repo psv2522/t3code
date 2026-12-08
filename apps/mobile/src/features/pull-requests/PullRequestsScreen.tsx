@@ -11,7 +11,6 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
-import { useAtomValue } from "@effect/atom-react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
@@ -21,7 +20,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useWorkspaceState } from "../../state/workspace";
 import { useProjects } from "../../state/entities";
@@ -110,7 +113,11 @@ export function PullRequestsScreen(
   const tab = useWorkspaceTabsSelector((state) => state.tabs.pullRequests)!;
   const { environments } = useWorkspaceState();
   // Without providers, so a provider status check does not re-render the list.
-  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  // A retained, hidden tab holds the configs it last showed.
+  const configs = useAtomValueWhileVisible(
+    environmentPresentations.serverConfigsAtom,
+    use(NativeWorkspaceTabActivityContext)?.active ?? true,
+  );
   const insets = useSafeAreaInsets();
   const contentTopInset = useContentTopInset();
   // UIKit insets the list by its column's safe area, which this context can report as 0.

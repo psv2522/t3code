@@ -1,5 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
+import { Platform } from "react-native";
 import Animated, {
   cubicBezier,
   runOnJS,
@@ -15,6 +16,9 @@ import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspacePaneDivider } from "./workspace-pane-divider";
 import { InspectorPanes } from "./inspector-host";
 import type { InspectorContent } from "./inspector-panes";
+
+// Android draws the inspector in place, so a closed one would keep rendering its panes.
+const UNMOUNTS_HIDDEN_CONTENT = Platform.OS === "android";
 
 // CSS form of WORKSPACE_PANE_TIMING's Easing.inOut(Easing.cubic).
 const PANE_EASING = cubicBezier(0.65, 0, 0.35, 1);
@@ -42,13 +46,19 @@ export function WorkspaceInspectorPane(props: {
   const { renderedInspectorWidth } = props;
   const reduceMotion = useReducedMotion();
 
+  const [contentHidden, setContentHidden] = useState(!inspectorVisible);
+  if (inspectorVisible && contentHidden) setContentHidden(false);
   const onClosed = props.onClosed;
+  const settleClosed = () => {
+    if (UNMOUNTS_HIDDEN_CONTENT) setContentHidden(true);
+    onClosed?.();
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated inspector progress and width shared values when visibility or width changes
   useEffect(() => {
     inspectorProgress.set(
       withTiming(inspectorVisible ? 1 : 0, WORKSPACE_PANE_TIMING, (finished) => {
-        if (finished === true && !inspectorVisible && onClosed !== undefined) {
-          runOnJS(onClosed)();
+        if (finished === true && !inspectorVisible) {
+          runOnJS(settleClosed)();
         }
       }),
     );
@@ -60,7 +70,7 @@ export function WorkspaceInspectorPane(props: {
     inspectorProgress,
     inspectorVisible,
     inspectorWidth,
-    onClosed,
+    settleClosed,
     renderedInspectorWidth,
     resizing,
   ]);
@@ -114,7 +124,9 @@ export function WorkspaceInspectorPane(props: {
           style={inspectorStyle}
         >
           <Animated.View className="flex-1" style={inspectorContentStyle}>
-            <InspectorPanes content={props.content} onClose={props.onClose} />
+            {contentHidden && UNMOUNTS_HIDDEN_CONTENT ? null : (
+              <InspectorPanes content={props.content} onClose={props.onClose} />
+            )}
           </Animated.View>
         </Animated.View>
       ) : null}
