@@ -132,6 +132,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
   var themeConfig: String = ""
     set(value) {
+      if (field == value) return
       field = value
       parseThemeConfig(value)
       applyTheme()
