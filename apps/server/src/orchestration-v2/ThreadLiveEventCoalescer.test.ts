@@ -188,16 +188,65 @@ describe("ThreadLiveEventCoalescer", () => {
     expect(coalesceLiveUpdatedEvents(events).map((event) => event.sequence)).toEqual([1, 2, 3]);
   });
 
-  it("flushes a stable update run before a completion boundary", () => {
+  it("compacts running to completed updates per tool call", () => {
     const events = [
-      makeToolActivity(1),
-      makeToolActivity(2),
-      makeToolActivity(3, { kind: "tool.completed" }),
-      makeToolActivity(4),
+      makeToolActivity(1, { toolCallId: "call-a" }),
+      makeToolActivity(2, { toolCallId: "call-a" }),
+      makeToolActivity(3, { toolCallId: "call-a", kind: "tool.completed" }),
+      makeToolActivity(4, { toolCallId: "call-b" }),
+      makeToolActivity(5, { toolCallId: "call-b", kind: "tool.completed" }),
     ];
 
-    expect(coalesceLiveUpdatedEvents(events).map((event) => event.sequence)).toEqual([2, 3, 4]);
+    expect(coalesceLiveUpdatedEvents(events).map((event) => event.sequence)).toEqual([3, 5]);
   });
+
+  it.effect("batches a tool burst into one window and flushes interactive requests", () =>
+    Effect.gen(function* () {
+      const coalescer = yield* makeThreadLiveEventCoalescer();
+      const pull = yield* Stream.toPull(coalescer.stream);
+      yield* coalescer.offerAll([
+        makeToolActivity(1, { toolCallId: "call-a" }),
+        makeToolActivity(2, { toolCallId: "call-a", kind: "tool.completed" }),
+        makeToolActivity(3, { toolCallId: "call-b" }),
+        makeToolActivity(4, { toolCallId: "call-b", kind: "tool.completed" }),
+      ]);
+      expect((yield* coalescer.usage).retainedItems).toBe(2);
+      yield* TestClock.adjust("50 millis");
+      expect((yield* pull).map((item) => (item.kind === "event" ? item.sequence : null))).toEqual([
+        2, 4,
+      ]);
+
+      const approval = makeToolActivity(6, { toolCallId: "call-approval" });
+      if (approval.event.type !== "turn-item.updated") throw new Error("Expected turn item");
+      const {
+        input: _input,
+        output: _output,
+        ...base
+      } = approval.event.payload as Extract<
+        OrchestrationV2TurnItem,
+        { readonly type: "command_execution" }
+      >;
+      const request = {
+        ...approval,
+        event: {
+          ...approval.event,
+          payload: {
+            ...base,
+            type: "approval_request",
+            requestId: "request-1",
+            requestKind: "command",
+            detail: null,
+            decision: null,
+          },
+        },
+      } as unknown as ThreadEvent;
+      yield* coalescer.offerAll([makeToolActivity(5, { toolCallId: "call-c" }), request]);
+      expect((yield* pull).map((item) => (item.kind === "event" ? item.sequence : null))).toEqual([
+        5, 6,
+      ]);
+      yield* coalescer.end;
+    }),
+  );
 
   it("preserves assistant-message identity changes as insertion-order boundaries", () => {
     const events = [
@@ -337,7 +386,7 @@ describe("ThreadLiveEventCoalescer", () => {
       }),
   );
 
-  it.effect("flushes text at synchronization and completion boundaries", () =>
+  it.effect("flushes text at synchronization and keeps completion boundaries", () =>
     Effect.gen(function* () {
       const coalescer = yield* makeThreadLiveEventCoalescer();
       const events = [
@@ -406,6 +455,7 @@ describe("ThreadLiveEventCoalescer", () => {
       const coalescer = yield* makeThreadLiveEventCoalescer({ maxItems: 3 });
       const first = makeMessage(1, "é".repeat(1_024));
       yield* coalescer.offer(first);
+      yield* TestClock.adjust("50 millis");
 
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -417,7 +467,7 @@ describe("ThreadLiveEventCoalescer", () => {
           expect((yield* coalescer.usage).retainedItems).toBe(3);
 
           const overflow = yield* coalescer
-            .offer(makeToolActivity(4, { kind: "tool.completed" }))
+            .offer(makeToolActivity(4, { toolCallId: "call-other", kind: "tool.completed" }))
             .pipe(Effect.result);
           expect(overflow._tag).toBe("Failure");
           yield* coalescer.closed;
