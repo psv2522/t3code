@@ -67,6 +67,11 @@ const streamHapticsFamily = Atom.family((key: string) => {
     get.subscribe(
       environmentThreadDetails.threadAtom(ref),
       (thread) => {
+        // Off, a chunk skips the message scan; the next one after enabling seeds silently.
+        if (!enabled) {
+          seeded = false;
+          return;
+        }
         const latest = latestStreamingAssistantMessage(thread);
         const now = Date.now();
         const tick =

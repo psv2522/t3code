@@ -6,10 +6,13 @@ import {
   v2ItemSupportEqual,
   type V2ItemSupport,
 } from "@t3tools/client-runtime/state/item-support";
+import type { ThreadStructureTurnItem } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { environmentThreadDetails } from "./threads";
+
+type MobileItemSupport = V2ItemSupport<ThreadStructureTurnItem>;
 
 interface ItemSupportTarget {
   readonly environmentId: EnvironmentId;
@@ -28,22 +31,23 @@ function parseSupportKey(key: string): ItemSupportTarget {
 const itemSupportAtomFamily = Atom.family((key: string) => {
   const target = parseSupportKey(key);
   const ref = scopeThreadRef(target.environmentId, target.threadId);
-  let previous = EMPTY_V2_ITEM_SUPPORT;
-  return Atom.make((get): V2ItemSupport => {
-    const scoped = get(environmentThreadDetails.threadAtom(ref));
+  let previous: MobileItemSupport = EMPTY_V2_ITEM_SUPPORT;
+  // The structure holds through streamed text, so a chunk does not rescan the thread per row.
+  return Atom.make((get): MobileItemSupport => {
+    const scoped = get(environmentThreadDetails.quietThreadAtom(ref));
     if (scoped === null) return EMPTY_V2_ITEM_SUPPORT;
     const next = resolveV2ItemSupport(scoped.projection, target.itemId);
     if (v2ItemSupportEqual(previous, next)) return previous;
     previous = next;
     return next;
-  }).pipe(Atom.withLabel(`mobile-v2-item-support:${key}`));
+  }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`mobile-v2-item-support:${key}`));
 });
 
 export function useV2ItemSupport(target: {
   readonly environmentId: EnvironmentId;
   readonly sourceThreadId: ThreadId;
   readonly sourceItemId: TurnItemId;
-}): V2ItemSupport {
+}): MobileItemSupport {
   return useAtomValue(
     itemSupportAtomFamily(
       supportKey({

@@ -34,7 +34,7 @@ function parseSupportKey(key: string): {
 const itemSupportAtomFamily = Atom.family((key: string) => {
   const target = parseSupportKey(key);
   const ref = scopeThreadRef(target.environmentId, target.threadId);
-  let previous = EMPTY_V2_ITEM_SUPPORT;
+  let previous: V2ItemSupport = EMPTY_V2_ITEM_SUPPORT;
   return Atom.make((get): V2ItemSupport => {
     const scoped = get(environmentThreadDetails.threadAtom(ref));
     if (scoped === null) return EMPTY_V2_ITEM_SUPPORT;

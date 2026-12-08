@@ -27,7 +27,7 @@ import {
   deriveLatestThreadRun,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
-  deriveThreadRuntime,
+  deriveThreadStructureRuntime,
   threadRuntimeHasInterruptibleRun,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { useEffect, useRef, useState } from "react";
@@ -142,10 +142,7 @@ import { msg, useLocale, useMessages, plural, part } from "gt-react-native";
 import { m } from "../i18n/messages";
 import { setPendingConnectionError } from "./use-remote-environment-registry";
 import { clearThreadComposerError, setThreadComposerError } from "./thread-composer-error";
-import {
-  useSelectedThreadProjection,
-  useSelectedThreadVisibleTurnItems,
-} from "./use-thread-detail";
+import { useQuietThreadStructure, useSelectedThreadTimelineTurnItems } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
@@ -168,6 +165,20 @@ function setKeepFullHistory(threadKey: string, keep: boolean) {
 }
 
 const EMPTY_THREAD_SEQUENCE_ATOM = Atom.make(0);
+
+// Reads the live thread without subscribing, so the composer does not re-render per streamed chunk.
+function compactBeforeSendTokensForLiveThread(
+  ref: ScopedThreadRef,
+  input: Omit<Parameters<typeof compactBeforeSendTokens>[0], "projection" | "visibleTurnItems">,
+) {
+  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  if (thread === null) return null;
+  return compactBeforeSendTokens({
+    ...input,
+    projection: thread.projection,
+    visibleTurnItems: appAtomRegistry.get(environmentThreadDetails.visibleTurnItemsAtom(ref)),
+  });
+}
 
 export function appendReviewCommentToDraft(input: {
   readonly environmentId: EnvironmentId;
@@ -252,8 +263,9 @@ export function useThreadComposerState(input: {
   } = useThreadSelection();
   const resolve = useMessages();
   const locale = useLocale();
-  const selectedThreadProjection = useSelectedThreadProjection();
-  const selectedThreadVisibleTurnItems = useSelectedThreadVisibleTurnItems();
+  // Structure and the timeline hold through streamed text, so the screen does not re-render per chunk.
+  const selectedThreadProjection = useQuietThreadStructure(selectedThreadDetailRef);
+  const selectedThreadVisibleTurnItems = useSelectedThreadTimelineTurnItems();
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const dispatchingQueuedMessageIds = useAtomValue(dispatchingQueuedMessageIdsAtom);
@@ -296,8 +308,14 @@ export function useThreadComposerState(input: {
   const selectedThreadMessages = selectedThreadProjection?.projection.messages;
   const selectedThreadAttempts = selectedThreadProjection?.projection.attempts;
   const selectedThreadNodes = selectedThreadProjection?.projection.nodes;
+  // The sequence moves with every event; only pending acknowledgments need it.
+  const awaitsAcknowledgment =
+    selectedThreadKey !== null &&
+    acknowledgedMessages.some(
+      (message) => scopedThreadKey(message.environmentId, message.threadId) === selectedThreadKey,
+    );
   const selectedThreadSequence = useAtomValue(
-    selectedThreadDetailRef === null
+    selectedThreadDetailRef === null || !awaitsAcknowledgment
       ? EMPTY_THREAD_SEQUENCE_ATOM
       : environmentThreadDetails.sequenceAtom(selectedThreadDetailRef),
   );
@@ -383,7 +401,7 @@ export function useThreadComposerState(input: {
     projection: selectedThreadProjection?.projection,
   });
   const selectedThreadRuntime = selectedThreadProjection
-    ? deriveThreadRuntime(selectedThreadProjection.projection)
+    ? deriveThreadStructureRuntime(selectedThreadProjection.projection)
     : (selectedThreadShell?.runtime ?? null);
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)
@@ -479,12 +497,10 @@ export function useThreadComposerState(input: {
   const activeThreadBusy = threadRuntimeIsActive(selectedThreadRuntime);
   const resumeCompactionTokens = (selection: ModelSelection | null, text: string, now: string) =>
     selectedEnvironmentRuntime?.connectionState === "connected" &&
-    selectedThreadProjection !== null &&
+    selectedThreadDetailRef !== null &&
     serverConfig != null &&
     selection !== null
-      ? compactBeforeSendTokens({
-          projection: selectedThreadProjection.projection,
-          visibleTurnItems: selectedThreadVisibleTurnItems,
+      ? compactBeforeSendTokensForLiveThread(selectedThreadDetailRef, {
           selection,
           providers: serverConfig.providers,
           settings: serverConfig.settings,

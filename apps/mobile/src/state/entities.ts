@@ -4,9 +4,9 @@ import { deriveReportedModelSelection } from "@t3tools/client-runtime/state/thre
 import { appAtomRegistry } from "./atom-registry";
 import type {
   EnvironmentProject,
-  EnvironmentThread,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   allowsPreviewTunnel,
   EnvironmentId,
@@ -52,7 +52,7 @@ const EMPTY_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null).p
 const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
   Atom.withLabel("mobile-server-config:empty"),
 );
-const EMPTY_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
+const EMPTY_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(null).pipe(
   Atom.withLabel("mobile-thread:empty"),
 );
 /** Stands for the localized fallback title, resolved where the link renders. */
@@ -331,12 +331,12 @@ export function useServerConfigs(): ReadonlyMap<EnvironmentId, ServerConfig> {
   return useAtomValue(environmentServerConfigsAtom);
 }
 
-const selectReportedModelSelection = (thread: EnvironmentThread | null) =>
+const selectReportedModelSelection = (thread: EnvironmentThreadStructure | null) =>
   thread === null ? null : deriveReportedModelSelection(thread.projection);
 
 export function useThreadReportedModelSelection(ref: ScopedThreadRef | null) {
   return useAtomValue(
-    ref === null ? EMPTY_THREAD_ATOM : environmentThreadDetails.threadAtom(ref),
+    ref === null ? EMPTY_THREAD_ATOM : environmentThreadDetails.quietThreadAtom(ref),
     selectReportedModelSelection,
   );
 }

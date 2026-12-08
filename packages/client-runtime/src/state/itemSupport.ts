@@ -1,9 +1,33 @@
 import type { OrchestrationV2ThreadProjection, TurnItemId } from "@t3tools/contracts";
+import type { ThreadStructureTurnItem } from "./models.ts";
 
 type Projection = OrchestrationV2ThreadProjection;
+type TurnItem = Projection["turnItems"][number];
 
-export interface V2ItemSupport {
-  readonly item: Projection["turnItems"][number] | null;
+/** A projection or a thread's structure: the support entities never change with streamed text. */
+type SupportSource<Item extends ThreadStructureTurnItem> = Pick<
+  Projection,
+  | "runs"
+  | "attempts"
+  | "nodes"
+  | "providerThreads"
+  | "providerSessions"
+  | "providerTurns"
+  | "runtimeRequests"
+  | "checkpoints"
+  | "subagents"
+  | "contextHandoffs"
+  | "contextTransfers"
+> & {
+  readonly turnItems: ReadonlyArray<Item>;
+  readonly visibleTurnItems: ReadonlyArray<{
+    readonly sourceItemId: TurnItemId;
+    readonly item: Item;
+  }>;
+};
+
+export interface V2ItemSupport<Item extends ThreadStructureTurnItem = TurnItem> {
+  readonly item: Item | null;
   readonly run: Projection["runs"][number] | null;
   readonly attempts: ReadonlyArray<Projection["attempts"][number]>;
   readonly node: Projection["nodes"][number] | null;
@@ -17,7 +41,7 @@ export interface V2ItemSupport {
   readonly contextTransfer: Projection["contextTransfers"][number] | null;
 }
 
-export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport = Object.freeze({
+export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport<never> = Object.freeze({
   item: null,
   run: null,
   attempts: Object.freeze([]),
@@ -32,7 +56,10 @@ export const EMPTY_V2_ITEM_SUPPORT: V2ItemSupport = Object.freeze({
   contextTransfer: null,
 });
 
-export function resolveV2ItemSupport(projection: Projection, itemId: TurnItemId): V2ItemSupport {
+export function resolveV2ItemSupport<Item extends ThreadStructureTurnItem>(
+  projection: SupportSource<Item>,
+  itemId: TurnItemId,
+): V2ItemSupport<Item> {
   const item =
     projection.turnItems.find((candidate) => candidate.id === itemId) ??
     projection.visibleTurnItems.find((candidate) => candidate.sourceItemId === itemId)?.item ??
@@ -115,7 +142,10 @@ function sameEntities<A>(left: ReadonlyArray<A>, right: ReadonlyArray<A>): boole
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-export function v2ItemSupportEqual(left: V2ItemSupport, right: V2ItemSupport): boolean {
+export function v2ItemSupportEqual<Item extends ThreadStructureTurnItem>(
+  left: V2ItemSupport<Item>,
+  right: V2ItemSupport<Item>,
+): boolean {
   return (
     left.item === right.item &&
     left.run === right.run &&

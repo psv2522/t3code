@@ -156,6 +156,7 @@ import {
   useState,
   useSyncExternalStore,
   useId,
+  type ComponentProps,
   type ComponentPropsWithRef,
   type Dispatch,
   type ReactNode,
@@ -328,6 +329,7 @@ import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
+import { useAssistantMessageText } from "../../state/use-thread-detail";
 import {
   environmentSession,
   readEnvironmentScope,
@@ -1461,8 +1463,33 @@ function ArtifactTemplateCard(props: {
   );
 }
 
+/**
+ * The feed holds a streaming reply's row while only its text grows; the row reads the
+ * live text itself, so a chunk re-renders this reply and not the whole feed.
+ */
+function StreamedAssistantMarkdownContent(
+  props: ComponentProps<typeof AssistantMarkdownContent> & {
+    readonly threadRef: ScopedThreadRef | null;
+    readonly message: Parameters<typeof messageTextPresentation>[0] & {
+      readonly projectedItem?: { readonly item: { readonly id: string } } | undefined;
+    };
+  },
+) {
+  const { threadRef, message, ...content } = props;
+  const liveText = useAssistantMessageText(threadRef, message.projectedItem?.item.id);
+  const markdown =
+    liveText === null || liveText === message.text
+      ? content.markdown
+      : messageTextPresentation({ ...message, text: liveText }).renderedText;
+  return (
+    <AssistantMarkdownContent {...content} markdown={markdown} streaming={threadRef !== null} />
+  );
+}
+
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
+  /** The reply is still arriving. */
+  readonly streaming?: boolean;
   readonly environmentId: EnvironmentId;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -1550,6 +1577,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
         renderImage={props.renderImage}
         skills={props.skills}
         models={models}
+        streaming={props.streaming ?? false}
         readAloud={
           props.readAloudId
             ? {
@@ -1598,6 +1626,7 @@ function AssistantMarkdownBlocks(props: {
   readonly renderImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
   readonly models: ReturnType<typeof useModelMentions>;
+  readonly streaming?: boolean;
   readonly readAloud?:
     | { readonly id: string; readonly markdown: string; readonly readable: boolean }
     | undefined;
@@ -1659,6 +1688,7 @@ function AssistantMarkdownBlocks(props: {
           : undefined,
         ...props.linkHandlers,
         renderImage: props.renderImage,
+        streaming: props.streaming,
       };
       return props.readAloud ? (
         <ReadAloudMarkdownText
@@ -2131,6 +2161,7 @@ function renderFeedEntry(
   props: Pick<
     ThreadFeedProps,
     | "environmentId"
+    | "detailRef"
     | "onUseArtifactTemplate"
     | "onCiteAssistantText"
     | "skills"
@@ -2869,7 +2900,9 @@ function renderFeedEntry(
       >
         {renderedText.trim().length > 0 ? (
           <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-            <AssistantMarkdownContent
+            <StreamedAssistantMarkdownContent
+              threadRef={message.streaming ? props.detailRef : null}
+              message={message}
               markdown={renderedText}
               environmentId={props.environmentId}
               citationSource={{ threadId: props.threadId, messageId: message.id }}
@@ -4919,6 +4952,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,
             environmentId: props.environmentId,
+            detailRef: props.detailRef,
             dispatchingMessageId: props.dispatchingMessageId,
             pendingFoldMessageId,
             setupFoldRowId,
