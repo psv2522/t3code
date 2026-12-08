@@ -207,6 +207,9 @@ function codeBlockElement(
   return undefined;
 }
 
+// New text appears at once, as before streaming was set; a per-word fade repaints every frame.
+const STREAMING_CONFIG = { animation: "none" } as const;
+
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
@@ -440,6 +443,8 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           linkRecognition={linkRecognition}
           containerStyle={{ flexShrink: 1, minWidth: 0 }}
           flavor="github"
+          streaming={props.streaming ?? false}
+          streamingConfig={STREAMING_CONFIG}
           selectable
           contextMenuItems={
             props.onCiteText || props.onReadFromSelection

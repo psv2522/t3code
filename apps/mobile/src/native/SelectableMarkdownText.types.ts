@@ -116,4 +116,6 @@ export interface SelectableMarkdownTextProps {
   readonly marginBottom?: number;
   readonly writingDirection?: "ltr" | "rtl";
   readonly textAlign?: "left" | "right";
+  /** The markdown is still arriving: unclosed syntax is held back and code highlights on close. */
+  readonly streaming?: boolean;
 }

@@ -128,7 +128,11 @@ export function ReadAloudMarkdownText(
               }
             : undefined
         }
-        onRenderedTextChange={setShown}
+        // The shown text crosses the bridge on every render, so it is only asked for while it
+        // can be used; the view reports it again when this turns on.
+        onRenderedTextChange={
+          reading || (readAloud.readable && settings.provider !== "off") ? setShown : undefined
+        }
         onHighlightLayout={onHighlightLayout}
       />
     </View>
