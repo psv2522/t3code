@@ -48,10 +48,10 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       providerCatalogDigests: true,
       providerStatusDeltas: true,
       modelCapabilityProfiles: true,
-      // Halves idle pings. The timeout is checked on ping ticks, after an unanswered ping
-      // and 15 s with no frame: within 25 s of the last frame (20 s at the 5 s default),
-      // and a host stalled for 10 s can lose the socket (15 s at the default).
-      pingInterval: "10 seconds",
+      // Pings go out only after this long without a frame. Above the server's 20 s heartbeat,
+      // a live idle socket never pings, so the modem is not woken for uplink every few seconds.
+      // A dead socket is noticed after an unanswered ping and 15 s with no frame: within 40 s.
+      pingInterval: "25 seconds",
     }),
   ),
   Layer.provideMerge(

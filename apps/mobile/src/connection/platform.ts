@@ -34,7 +34,11 @@ import {
   type MobileApplicationActiveWakeup,
 } from "./app-state-wakeups";
 import { createMobileNetworkState } from "./network-state";
-import { isBackgroundWatchActive, subscribeConnectionNudges } from "./background-watch";
+import {
+  isBackgroundWatchActive,
+  subscribeBackgroundWatchActive,
+  subscribeConnectionNudges,
+} from "./background-watch";
 import * as ConnectionStorage from "./storage";
 
 const mobileNetworkState = createMobileNetworkState({
@@ -65,6 +69,11 @@ const layerWakeups = Wakeups.layer({
           Effect.gen(function* () {
             const nowMs = yield* Clock.currentTimeMillis;
             let backgroundedAtMs = AppState.currentState === "background" ? nowMs : null;
+            // Cleared when the watch stops at any point in the background, so a gap reconnects.
+            let watchedThroughBackground = false;
+            const unsubscribeWatch = subscribeBackgroundWatchActive(() => {
+              if (!isBackgroundWatchActive()) watchedThroughBackground = false;
+            });
             let pauseTimer: ReturnType<typeof setTimeout> | undefined;
             const cancelPause = () => {
               clearTimeout(pauseTimer);
@@ -74,6 +83,7 @@ const layerWakeups = Wakeups.layer({
               if (state === "background") {
                 if (isForegroundHandoffActive()) return;
                 backgroundedAtMs = Date.now();
+                watchedThroughBackground = isBackgroundWatchActive();
                 if (Platform.OS !== "android") return;
                 cancelPause();
                 pauseTimer = setTimeout(() => {
@@ -94,6 +104,7 @@ const layerWakeups = Wakeups.layer({
                   backgroundedAtMs,
                   Date.now(),
                   Platform.OS,
+                  watchedThroughBackground && isBackgroundWatchActive(),
                 );
                 if (wakeup !== null) Queue.offerUnsafe(queue, wakeup);
                 backgroundedAtMs = null;
@@ -102,6 +113,7 @@ const layerWakeups = Wakeups.layer({
             return {
               remove: () => {
                 cancelPause();
+                unsubscribeWatch();
                 subscription.remove();
               },
             };
