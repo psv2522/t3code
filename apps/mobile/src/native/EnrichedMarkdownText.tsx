@@ -1,6 +1,7 @@
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   markdownForNativeRendering,
+  markdownForStreamingRendering,
   markdownWithFileEmbeds,
   markdownForNativeParsing,
   markdownWithInlineFileLinks,
@@ -249,7 +250,18 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     [gt],
   );
   const { windowsDrivePaths } = props;
+  const streaming = props.streaming ?? false;
   const { markdown, fileHrefs } = useMemo(() => {
+    // Each pass can parse the whole reply, so a streaming tail skips the link and HTML rewrites.
+    if (streaming) {
+      const files = fileEmbedLabel
+        ? markdownWithFileEmbeds(props.markdown, fileEmbedLabel)
+        : { markdown: props.markdown, fileHrefs: new Set<string>() };
+      return {
+        ...files,
+        markdown: markdownWithTextDirection(markdownForStreamingRendering(files.markdown), mathEnabled),
+      };
+    }
     const fileLink = inlineCodeFileLinkRegexFor(windowsDrivePaths);
     if (!fileEmbedLabel) {
       return {
@@ -266,7 +278,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       ...files,
       markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), mathEnabled),
     };
-  }, [props.markdown, fileEmbedLabel, mathEnabled, windowsDrivePaths]);
+  }, [props.markdown, fileEmbedLabel, mathEnabled, windowsDrivePaths, streaming]);
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
   const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
     const urls = [...new Set(links.map((link) => link.url))];
@@ -432,7 +444,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           markdown={markdown}
           markdownStyle={markdownStyle}
           writingDirection={props.writingDirection}
-          onLinksChange={onLinksChange}
+          onLinksChange={streaming ? undefined : onLinksChange}
           renderers={renderers}
           resolveImageSource={resolveNativeImageSource}
           onImagePress={
@@ -443,7 +455,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           linkRecognition={linkRecognition}
           containerStyle={{ flexShrink: 1, minWidth: 0 }}
           flavor="github"
-          streaming={props.streaming ?? false}
+          streaming={streaming}
           streamingConfig={STREAMING_CONFIG}
           selectable
           contextMenuItems={

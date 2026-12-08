@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { markdownForNativeRendering } from "./markdownDocument";
+import { markdownForNativeRendering, streamingMarkdownChunks } from "./markdownDocument";
 const render = (markdown: string) =>
   markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
 
@@ -67,5 +67,34 @@ describe("ruby annotations inside emphasis", () => {
     ["~~<ruby>茶<rt>ちゃ</rt></ruby>~~", "~~茶 (ちゃ)​~~"],
   ])("keep the closing delimiter able to close: %s", (markdown, expected) => {
     expect(render(markdown)).toBe(expected);
+  });
+});
+
+describe("streamingMarkdownChunks", () => {
+  it("keeps finished chunks as the reply grows, never splitting fences or lists", () => {
+    const paragraph = (index: number) => `Paragraph ${index} ${"word ".repeat(12)}`;
+    const reply = [
+      paragraph(1),
+      "```ts\nconst alpha = 'a line long enough';\n\nconst b = 2;\n```",
+      paragraph(2),
+      "- one\n\n- two",
+      paragraph(3),
+      "1. first\n\n2. second",
+      `${paragraph(4)}\n`,
+    ].join("\n\n");
+    let finished: ReadonlyArray<{ readonly markdown: string; readonly offset: number }> = [];
+    for (let length = 1; length <= reply.length; length += 1) {
+      const text = reply.slice(0, length);
+      const chunks = streamingMarkdownChunks(text, 40);
+      expect(chunks.map((chunk) => chunk.markdown).join("")).toBe(text);
+      expect(chunks.slice(0, finished.length)).toEqual(finished);
+      finished = chunks.slice(0, -1);
+    }
+    expect(finished.map((chunk) => chunk.markdown.split("\n")[0])).toEqual([
+      paragraph(1),
+      "```ts",
+      paragraph(2),
+      paragraph(3),
+    ]);
   });
 });
