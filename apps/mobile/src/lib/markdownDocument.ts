@@ -780,3 +780,78 @@ export function markdownWithTextDirection(markdown: string): string {
   }
   return applyMarkdownEdits(markdown, edits);
 }
+
+const STREAMING_CHUNK_MIN_LENGTH = 1_200;
+const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})\s*$/;
+// Lines that may continue the block before the blank line: indented content, list items,
+// table rows, quotes, and HTML.
+const CONTINUES_BLOCK = /^(?:\s|[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|[|><])/;
+
+interface StreamingChunkScan {
+  readonly scanned: string;
+  readonly chunks: ReadonlyArray<{ readonly markdown: string; readonly offset: number }>;
+  readonly chunkStart: number;
+  readonly fence: { readonly marker: string; readonly length: number } | null;
+  readonly previousBlank: boolean;
+}
+
+let lastStreamingScan: StreamingChunkScan | null = null;
+
+/**
+ * Splits a streaming reply into finished chunks and the growing tail, at blank lines before a
+ * new top-level block once a chunk is long enough. A split is decided only from complete lines,
+ * so finished chunks keep their text, and their rendering, as the reply grows.
+ */
+export function streamingMarkdownChunks(
+  markdown: string,
+  minLength = STREAMING_CHUNK_MIN_LENGTH,
+): ReadonlyArray<{ readonly markdown: string; readonly offset: number }> {
+  if (markdown.length <= minLength) return [{ markdown, offset: 0 }];
+  const resumed =
+    lastStreamingScan !== null && markdown.startsWith(lastStreamingScan.scanned)
+      ? lastStreamingScan
+      : null;
+  const chunks = [...(resumed?.chunks ?? [])];
+  let chunkStart = resumed?.chunkStart ?? 0;
+  let fence = resumed?.fence ?? null;
+  let previousBlank = resumed?.previousBlank ?? false;
+  let lineStart = resumed?.scanned.length ?? 0;
+  for (;;) {
+    const lineEnd = markdown.indexOf("\n", lineStart);
+    if (lineEnd === -1) break;
+    const line = markdown.slice(lineStart, lineEnd);
+    const blank = line.trim().length === 0;
+    if (fence === null) {
+      if (
+        previousBlank &&
+        !blank &&
+        lineStart - chunkStart >= minLength &&
+        !CONTINUES_BLOCK.test(line)
+      ) {
+        chunks.push({ markdown: markdown.slice(chunkStart, lineStart), offset: chunkStart });
+        chunkStart = lineStart;
+      }
+      const opening = FENCE_OPENING.exec(line)?.[1];
+      if (opening) fence = { marker: opening[0]!, length: opening.length };
+    } else {
+      const closing = FENCE_CLOSING.exec(line)?.[1];
+      if (closing && closing[0] === fence.marker && closing.length >= fence.length) fence = null;
+    }
+    previousBlank = blank;
+    lineStart = lineEnd + 1;
+  }
+  lastStreamingScan = {
+    scanned: markdown.slice(0, lineStart),
+    chunks,
+    chunkStart,
+    fence,
+    previousBlank,
+  };
+  return [...chunks, { markdown: markdown.slice(chunkStart), offset: chunkStart }];
+}
+
+/** Only the passes a half-written block needs; the rest wait for the finished reply. */
+export function markdownForStreamingRendering(markdown: string): string {
+  return markdownWithTableBreaks(markdown);
+}

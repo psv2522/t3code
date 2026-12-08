@@ -217,7 +217,11 @@ import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
-import { markdownReferenceDefinitions, withReferenceDefinitions } from "../../lib/markdownDocument";
+import {
+  markdownReferenceDefinitions,
+  streamingMarkdownChunks,
+  withReferenceDefinitions,
+} from "../../lib/markdownDocument";
 import { hasWideMarkdownBlock } from "../../lib/wideMarkdownBlocks";
 import {
   SelectableMarkdownText,
@@ -1640,12 +1644,16 @@ function AssistantMarkdownBlocks(props: {
     );
     const [first] = blocks;
     // A reply rendered as one document resolves its own references; skip the extra parse.
-    const whole = blocks.length === 1 && first?.kind === "markdown" && first.segments.length === 1;
+    const whole =
+      !props.streaming &&
+      blocks.length === 1 &&
+      first?.kind === "markdown" &&
+      first.segments.length === 1;
     return {
       blocks,
       definitions: props.definitions ?? (whole ? [] : markdownReferenceDefinitions(props.markdown)),
     };
-  }, [m, props.markdown, props.definitions]);
+  }, [m, props.markdown, props.definitions, props.streaming]);
   return blocks.map((block, blockIndex) => {
     if (block.kind === "details") {
       return (
@@ -1675,30 +1683,33 @@ function AssistantMarkdownBlocks(props: {
         );
       }
       if (segment.markdown.trim().length === 0) return null;
-      const markdownProps = {
-        markdown: renderCodexInlineDirectivesAsMarkdown(
-          withReferenceDefinitions(segment.markdown, definitions),
-        ),
-        skills: props.skills,
-        models: props.models,
-        textStyle: props.markdownStyles.nativeTextStyle,
-        onCiteText: props.onCiteText
-          ? (text: string) =>
-              props.onCiteText?.(text, `${props.citationPath ?? ""}${blockIndex}:${segmentIndex}`)
-          : undefined,
-        ...props.linkHandlers,
-        renderImage: props.renderImage,
-        streaming: props.streaming,
-      };
-      return props.readAloud ? (
-        <ReadAloudMarkdownText
-          key={`markdown:${offset}`}
-          {...markdownProps}
-          readAloud={props.readAloud}
-        />
-      ) : (
-        <SelectableMarkdownText key={`markdown:${offset}`} {...markdownProps} />
-      );
+      // Finished chunks of a streaming reply keep their text, so only the tail renders again.
+      const chunks = props.streaming
+        ? streamingMarkdownChunks(segment.markdown)
+        : [{ markdown: segment.markdown, offset: 0 }];
+      return chunks.map((chunk, chunkIndex) => {
+        const markdownProps = {
+          markdown: renderCodexInlineDirectivesAsMarkdown(
+            withReferenceDefinitions(chunk.markdown, definitions),
+          ),
+          skills: props.skills,
+          models: props.models,
+          textStyle: props.markdownStyles.nativeTextStyle,
+          onCiteText: props.onCiteText
+            ? (text: string) =>
+                props.onCiteText?.(text, `${props.citationPath ?? ""}${blockIndex}:${segmentIndex}`)
+            : undefined,
+          ...props.linkHandlers,
+          renderImage: props.renderImage,
+          streaming: props.streaming === true && chunkIndex === chunks.length - 1,
+        };
+        const key = `markdown:${offset + chunk.offset}`;
+        return props.readAloud ? (
+          <ReadAloudMarkdownText key={key} {...markdownProps} readAloud={props.readAloud} />
+        ) : (
+          <SelectableMarkdownText key={key} {...markdownProps} />
+        );
+      });
     });
   });
 }
