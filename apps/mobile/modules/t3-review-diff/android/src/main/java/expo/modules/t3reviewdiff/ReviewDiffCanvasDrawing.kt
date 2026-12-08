@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -34,6 +35,14 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   }
 
   private val assets = context.assets
+  private val scratchPath = Path()
+  private val scratchRect = RectF()
+  private val scratchClip = Rect()
+  private val scratchMetrics = Paint.FontMetrics()
+  private var leadingFade: FadeShader? = null
+  private var trailingFade: FadeShader? = null
+
+  private class FadeShader(val left: Float, val right: Float, val color: Int, val shader: Shader)
   private var typefaces = ReviewDiffTypefaces(assets, "monospace", "sans-serif", "sans-serif")
 
   init {
@@ -95,7 +104,8 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     borderPaint.strokeWidth = 2f * density
     borderPaint.strokeCap = Paint.Cap.ROUND
     borderPaint.strokeJoin = Paint.Join.ROUND
-    val path = Path()
+    val path = scratchPath
+    path.reset()
     if (collapsed) {
       path.moveTo(rect.left + rect.width() * 0.4f, rect.top + rect.height() * 0.28f)
       path.lineTo(rect.left + rect.width() * 0.6f, rect.centerY())
@@ -143,7 +153,8 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
       borderPaint.strokeWidth = 2f * density
       borderPaint.strokeCap = Paint.Cap.ROUND
       borderPaint.strokeJoin = Paint.Join.ROUND
-      val path = Path().apply {
+      val path = scratchPath.apply {
+        reset()
         moveTo(rect.left + rect.width() * 0.28f, rect.centerY())
         lineTo(rect.left + rect.width() * 0.44f, rect.bottom - rect.height() * 0.3f)
         lineTo(rect.right - rect.width() * 0.25f, rect.top + rect.height() * 0.3f)
@@ -323,6 +334,9 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     return measuredContentWidth
   }
 
+  private fun fixedPitchRow(row: DiffRow, tokens: List<DiffToken>?, style: DiffStyle): Boolean =
+    !style.wordWrap && widthStyle == style && asciiRowWidth(row, tokens) >= 0f
+
   private fun widthEntry(row: DiffRow, tokens: List<DiffToken>?, style: DiffStyle): WidthEntry {
     val cached = widthEntries[row.id]
     return if (cached?.row == row && cached.tokens == tokens) {
@@ -452,9 +466,14 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     }
     val lefts = wordDiffLefts
     val lastEnd = row.wordDiffRanges.maxOf { it.end }
+    val fixedPitch = fixedPitchRow(row, tokens, style)
     forEachCodePiece(row, tokens, style, lines) { text, start, end, tokenStart, x, line, _ ->
       val pieceX = codeX + x
-      val advance = textPaint.measureText(text, start, end)
+      val advance = if (fixedPitch) {
+        (end - start) * asciiCharacterWidth
+      } else {
+        textPaint.measureText(text, start, end)
+      }
 
       // Inside a piece an edge keeps its kerning and clusters, as drawText shapes the whole piece;
       // the piece's end is where drawCode starts the next one.
@@ -471,8 +490,9 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
         if (right in start + 1..end) {
           val lineTop = highlightTop + line * lines.height
           val rightX = max(lefts[index] + 2f * density, edge(right))
+          scratchRect.set(lefts[index], lineTop, rightX, lineTop + highlightHeight)
           canvas.drawRoundRect(
-            RectF(lefts[index], lineTop, rightX, lineTop + highlightHeight),
+            scratchRect,
             3f * density,
             3f * density,
             backgroundPaint,
@@ -502,13 +522,22 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
       canvas.restore()
       return
     }
+    val clip = scratchClip
+    canvas.getClipBounds(clip)
+    val metrics = scratchMetrics
+    val fixedPitch = fixedPitchRow(row, tokens, style)
     forEachCodePiece(row, tokens, style, lines) { text, start, end, _, x, line, note ->
       val lineBaseline = baseline + line * lines.height
-      if (lineBaseline + textPaint.fontMetrics.descent >= canvas.clipBounds.top &&
-        lineBaseline + textPaint.fontMetrics.ascent <= canvas.clipBounds.bottom
+      textPaint.getFontMetrics(metrics)
+      if (lineBaseline + metrics.descent >= clip.top &&
+        lineBaseline + metrics.ascent <= clip.bottom
       ) {
         val left = codeX + x
-        val segmentWidth = textPaint.measureText(text, start, end)
+        val segmentWidth = if (fixedPitch) {
+          (end - start) * asciiCharacterWidth
+        } else {
+          textPaint.measureText(text, start, end)
+        }
         fillNote(canvas, note, left, left + segmentWidth, lineBaseline)
         canvas.drawText(text, start, end, left, lineBaseline, textPaint)
         segmentWidth
@@ -528,7 +557,8 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   private fun fillNote(canvas: Canvas, note: Boolean, left: Float, right: Float, baseline: Float) {
     if (!note) return
     backgroundPaint.color = theme.warningBackground
-    val metrics = textPaint.fontMetrics
+    val metrics = scratchMetrics
+    textPaint.getFontMetrics(metrics)
     val top = baseline + metrics.ascent
     canvas.drawRect(left, top, right, baseline + metrics.descent, backgroundPaint)
   }
@@ -542,18 +572,12 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     if (maxOffset <= 0 || pathRect.width() <= 0f) return
     val fadeWidth = min(28f * density, pathRect.width() / 3f)
     if (horizontalOffset > 0) {
-      drawHorizontalFade(
-        canvas,
-        RectF(pathRect.left, pathRect.top, pathRect.left + fadeWidth, pathRect.bottom),
-        fadesToRight = false,
-      )
+      scratchRect.set(pathRect.left, pathRect.top, pathRect.left + fadeWidth, pathRect.bottom)
+      drawHorizontalFade(canvas, scratchRect, fadesToRight = false)
     }
     if (horizontalOffset < maxOffset) {
-      drawHorizontalFade(
-        canvas,
-        RectF(pathRect.right - fadeWidth, pathRect.top, pathRect.right, pathRect.bottom),
-        fadesToRight = true,
-      )
+      scratchRect.set(pathRect.right - fadeWidth, pathRect.top, pathRect.right, pathRect.bottom)
+      drawHorizontalFade(canvas, scratchRect, fadesToRight = true)
     }
   }
 
@@ -567,8 +591,10 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     val chevronHeight = 8f * density
     val gap = 2.4f * density
     val startX = rect.centerX() - (chevronWidth * 2f + gap) / 2f
-    val path = Path()
-    for (x in listOf(startX, startX + chevronWidth + gap)) {
+    val path = scratchPath
+    path.reset()
+    for (index in 0..1) {
+      val x = startX + index * (chevronWidth + gap)
       path.moveTo(x, rect.centerY() - chevronHeight / 2f)
       path.lineTo(x + chevronWidth, rect.centerY())
       path.lineTo(x, rect.centerY() + chevronHeight / 2f)
@@ -588,16 +614,29 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
 
   private fun drawHorizontalFade(canvas: Canvas, rect: RectF, fadesToRight: Boolean) {
     val opaque = theme.headerBackground
-    val transparent = Color.argb(0, Color.red(opaque), Color.green(opaque), Color.blue(opaque))
-    backgroundPaint.shader = LinearGradient(
-      rect.left,
-      rect.centerY(),
-      rect.right,
-      rect.centerY(),
-      if (fadesToRight) transparent else opaque,
-      if (fadesToRight) opaque else transparent,
-      Shader.TileMode.CLAMP,
-    )
+    val cached = if (fadesToRight) trailingFade else leadingFade
+    val fade = if (cached != null &&
+      cached.left == rect.left && cached.right == rect.right && cached.color == opaque
+    ) {
+      cached
+    } else {
+      val transparent = Color.argb(0, Color.red(opaque), Color.green(opaque), Color.blue(opaque))
+      FadeShader(
+        rect.left,
+        rect.right,
+        opaque,
+        LinearGradient(
+          rect.left,
+          0f,
+          rect.right,
+          0f,
+          if (fadesToRight) transparent else opaque,
+          if (fadesToRight) opaque else transparent,
+          Shader.TileMode.CLAMP,
+        ),
+      ).also { if (fadesToRight) trailingFade = it else leadingFade = it }
+    }
+    backgroundPaint.shader = fade.shader
     canvas.drawRect(rect, backgroundPaint)
     backgroundPaint.shader = null
   }

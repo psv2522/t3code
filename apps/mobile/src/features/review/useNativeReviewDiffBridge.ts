@@ -51,7 +51,7 @@ export function useNativeReviewDiffBridge(input: {
     [collapsedCommentIds],
   );
   const themeJson = useMemo(() => JSON.stringify(theme), [theme]);
-  const styleJson = JSON.stringify(nativeReviewDiffStyle);
+  const styleJson = useMemo(() => JSON.stringify(nativeReviewDiffStyle), [nativeReviewDiffStyle]);
   const tokensResetKey = useMemo(
     () =>
       `${buildNativeReviewTokensResetKey({
