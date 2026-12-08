@@ -251,3 +251,44 @@ export function isCompactionCommandFeedEntry(entry: PendingThreadFeedEntry): boo
     isCompactionCommandMessage(entry.message)
   );
 }
+
+function rowInteractionIds(row: GroupedThreadFeedRow): ReadonlyArray<string> {
+  if (row.type === "message") {
+    const id = row.message.id;
+    return [`automation:${id}`, `agent:${id}`, `message:${id}`];
+  }
+  return row.type === "activity-group"
+    ? [row.id, ...row.activities.map((activity) => activity.id)]
+    : [];
+}
+
+/**
+ * Gives a row a new identity when one of its own disclosures or copy marks changes, so the list
+ * redraws and re-sizes only that row instead of invalidating every row through `extraData`.
+ */
+export function createRowInteractionMarker() {
+  const marked = new WeakMap<
+    GroupedThreadFeedRow,
+    { readonly key: string; readonly row: GroupedThreadFeedRow }
+  >();
+  return (
+    feed: ReadonlyArray<GroupedThreadFeedRow>,
+    expandedRows: Readonly<Record<string, boolean>>,
+    copiedRowId: string | null,
+  ): ReadonlyArray<GroupedThreadFeedRow> => {
+    if (copiedRowId === null && !Object.values(expandedRows).includes(true)) return feed;
+    return feed.map((row) => {
+      let key = "";
+      for (const id of rowInteractionIds(row)) {
+        if (expandedRows[id]) key += `e:${id}\n`;
+        if (id === copiedRowId) key += `c:${id}\n`;
+      }
+      if (key === "") return row;
+      const previous = marked.get(row);
+      if (previous?.key === key) return previous.row;
+      const next = { ...row };
+      marked.set(row, { key, row: next });
+      return next;
+    });
+  };
+}

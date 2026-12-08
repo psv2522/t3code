@@ -794,17 +794,20 @@ function ThreadDetailBody(
                 ...target,
                 input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
               });
-    props.setStatusRequests((current) =>
-      current[request.threadKey] !== request
-        ? current
-        : {
-            ...current,
-            [request.threadKey]:
-              action === "stop" && result._tag !== "Failure"
-                ? { ...request, retryAt: Date.now() + BACKGROUND_WORK_STOP_RETRY_AFTER_MS }
-                : undefined,
-          },
-    );
+    props.setStatusRequests((current) => {
+      if (current[request.threadKey] !== request) return current;
+      const rest = { ...current };
+      delete rest[request.threadKey];
+      return action === "stop" && result._tag !== "Failure"
+        ? {
+            ...rest,
+            [request.threadKey]: {
+              ...request,
+              retryAt: Date.now() + BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
+            },
+          }
+        : rest;
+    });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(gt`Could not update thread`, errorDisplayMessage(error, m) ?? gt`Try again.`);

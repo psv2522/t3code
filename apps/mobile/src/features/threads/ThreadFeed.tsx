@@ -321,6 +321,7 @@ import {
   appendGuestPendingMessages,
   appendPendingThreadMessages,
   createPendingTurnAppender,
+  createRowInteractionMarker,
   createThreadFeedGrouping,
   isCompactionCommandFeedEntry,
   type GroupedThreadFeedRow,
@@ -330,7 +331,7 @@ import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
-import { ThreadMcpApp } from "./McpAppWebView";
+import { mcpAppRowPlaceholderHeight, ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { useAssistantMessageText } from "../../state/use-thread-detail";
@@ -1359,7 +1360,38 @@ function ThreadFeedScrollView(props: ComponentPropsWithRef<typeof Animated.Scrol
   );
 }
 
+const MEDIA_ROW_TYPES: ReadonlySet<GroupedThreadFeedRow["type"]> = new Set([
+  "message",
+  "activity-group",
+  "viewed-images",
+  "sent-message",
+  "html-render",
+  "mcp-app",
+]);
+
+/** Rows within the draw distance mount early; their WebViews wait until the row is first seen. */
+function MountWhenSeen(props: { readonly height: number; readonly children: ReactNode }) {
+  const visible = useContext(ThreadMediaVisibleContext);
+  const [seen, setSeen] = useState(visible);
+  if (visible && !seen) setSeen(true);
+  return seen ? props.children : <View style={{ height: props.height }} />;
+}
+
 function ThreadMediaVisibility(props: {
+  readonly row: GroupedThreadFeedRow;
+  readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
+  readonly children: ReactNode;
+}) {
+  return MEDIA_ROW_TYPES.has(props.row.type) ? (
+    <ThreadMediaVisibilityScope rowId={props.row.id} setRetainedRowId={props.setRetainedRowId}>
+      {props.children}
+    </ThreadMediaVisibilityScope>
+  ) : (
+    props.children
+  );
+}
+
+function ThreadMediaVisibilityScope(props: {
   readonly rowId: string;
   readonly setRetainedRowId: Dispatch<SetStateAction<string | null>>;
   readonly children: ReactNode;
@@ -2315,13 +2347,17 @@ function renderFeedEntry(
 
   if (entry.type === "html-render") {
     return (
-      <ThreadHtmlRender
-        environmentId={props.environmentId}
-        threadId={props.threadId}
-        render={entry.render}
-        frameWidth={props.contentWidth}
-        iconColor={iconSubtleColor}
-      />
+      <MountWhenSeen
+        height={htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, props.contentWidth))}
+      >
+        <ThreadHtmlRender
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          render={entry.render}
+          frameWidth={props.contentWidth}
+          iconColor={iconSubtleColor}
+        />
+      </MountWhenSeen>
     );
   }
 
@@ -2369,16 +2405,18 @@ function renderFeedEntry(
 
   if (entry.type === "mcp-app") {
     return (
-      <ThreadMcpApp
-        key={entry.app.attachmentId}
-        environmentId={props.environmentId}
-        threadId={entry.sourceThreadId}
-        conversationThreadId={props.threadId}
-        itemId={entry.itemId}
-        revision={entry.revision}
-        app={entry.app}
-        width={props.contentWidth}
-      />
+      <MountWhenSeen height={mcpAppRowPlaceholderHeight(entry.app)}>
+        <ThreadMcpApp
+          key={entry.app.attachmentId}
+          environmentId={props.environmentId}
+          threadId={entry.sourceThreadId}
+          conversationThreadId={props.threadId}
+          itemId={entry.itemId}
+          revision={entry.revision}
+          app={entry.app}
+          width={props.contentWidth}
+        />
+      </MountWhenSeen>
     );
   }
 
@@ -3240,6 +3278,16 @@ function ThreadFeedPlaceholder(props: {
   );
 }
 
+function withDisclosure(
+  disclosures: Record<string, boolean>,
+  id: string,
+  expanded: boolean,
+): Record<string, boolean> {
+  if (expanded) return { ...disclosures, [id]: true };
+  const { [id]: _collapsed, ...rest } = disclosures;
+  return rest;
+}
+
 // A hook's return value is frozen to the compiler, so ThreadFeed's later
 // hooks can't drag this derivation into an uncached scope.
 function useThreadFeedPresentation(
@@ -3290,6 +3338,25 @@ const DISCLOSURE_DETAIL_DELAY_MS = 135;
 const DISCLOSURE_DETAIL_FADE_MS = 70;
 const unsubscribeNothing = () => {};
 
+function createDisclosureLayoutStore() {
+  let layout: DisclosureLayout | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => layout,
+    set: (next: DisclosureLayout | null) => {
+      layout = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+type DisclosureLayoutStore = ReturnType<typeof createDisclosureLayoutStore>;
+
 function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | undefined {
   const last = state.data.length - 1;
   if (last < 0) return undefined;
@@ -3302,11 +3369,16 @@ const SYNC_DIMMED_STYLE = { opacity: 0.76 } as const;
 function DisclosureRow(props: {
   itemKey: string;
   index: number;
-  layout: DisclosureLayout | null;
+  layouts: DisclosureLayoutStore;
   dimmed: boolean;
   children: ReactNode;
 }) {
-  const { itemKey, layout } = props;
+  const { itemKey } = props;
+  const layout = useSyncExternalStore(
+    props.layouts.subscribe,
+    props.layouts.get,
+    props.layouts.get,
+  );
   const previous = layout?.positions.get(itemKey);
   const subscribe = useCallback(
     (notify: () => void) => {
@@ -3344,7 +3416,7 @@ function DisclosureRow(props: {
   const entering = !!layout && previous === undefined;
   return (
     <Animated.View
-      collapsable={false}
+      collapsable={!layout}
       style={
         layout
           ? {
@@ -3443,7 +3515,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const viewportWidth =
     settledPaneWidth !== null ? Math.round(settledPaneWidth) : measuredViewportWidth;
   const [viewportHeight, setViewportHeight] = useState(() => initialSplitViewport?.height ?? 0);
-  const [disclosureLayout, setDisclosureLayout] = useState<DisclosureLayout | null>(null);
+  const [disclosureLayouts] = useState(createDisclosureLayoutStore);
+  const setDisclosureLayout = disclosureLayouts.set;
   const disclosureMotionRef = useRef<DisclosureLayout | null>(null);
   const disclosureMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const disclosureSettleFrameRef = useRef<number | null>(null);
@@ -4119,7 +4192,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     locale,
     syncing: props.syncing,
     setupDetailsOpen,
-    disclosureLayout,
     reduceMotion,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
@@ -4127,9 +4199,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     preparingWorktree: props.preparingWorktree,
     dispatchingMessageId: props.dispatchingMessageId,
     unsettledTurnId,
-    copiedRowId,
-    expandedWorkGroups,
-    expandedWorkRows,
     workRowSizing,
     iconSubtleColor,
     markdownStyles,
@@ -4254,6 +4323,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
+  const [markRowInteraction] = useState(createRowInteractionMarker);
+  const listRows = markRowInteraction(groupedFeed, expandedWorkRows, copiedRowId);
   // The list reads its initial scroll once, so later rows cannot move a feed that opened at its end.
   const [resumeScroll] = useState(() =>
     resolveThreadWorkGroupInitialScroll(groupedFeed, props.resumePosition),
@@ -4737,10 +4808,11 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     preserveDisclosurePosition(anchorKey, true);
     setInteractionState((current) => ({
       ...current,
-      expandedWorkGroups: {
-        ...current.expandedWorkGroups,
-        [groupId]: !(current.expandedWorkGroups[groupId] ?? false),
-      },
+      expandedWorkGroups: withDisclosure(
+        current.expandedWorkGroups,
+        groupId,
+        !(current.expandedWorkGroups[groupId] ?? false),
+      ),
     }));
   };
 
@@ -4750,10 +4822,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       const expanded = !(current.expandedWorkRows[rowId] ?? false);
       return {
         ...current,
-        expandedWorkRows: { ...current.expandedWorkRows, [rowId]: expanded },
+        expandedWorkRows: withDisclosure(current.expandedWorkRows, rowId, expanded),
         ...(groupId === undefined
           ? {}
-          : { expandedWorkGroups: { ...current.expandedWorkGroups, [groupId]: expanded } }),
+          : { expandedWorkGroups: withDisclosure(current.expandedWorkGroups, groupId, expanded) }),
       };
     });
   };
@@ -4922,7 +4994,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       key={info.item.id}
       itemKey={info.item.id}
       index={info.index}
-      layout={disclosureLayout}
+      layouts={disclosureLayouts}
       // Messages waiting to send are this device's own, so they stay clear.
       dimmed={
         props.syncing === true &&
@@ -4937,7 +5009,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         threadId={props.threadId}
         workspaceRoot={props.workspaceRoot}
       >
-        <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
+        <ThreadMediaVisibility row={info.item} setRetainedRowId={setRetainedMediaRowId}>
           {gapControls(info.item.id)}
           {info.item.type === "message" &&
           info.item.message.projectedItem?.item.type === "user_message" &&
@@ -5075,7 +5147,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               maintainScrollAtEnd={jumpReady ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END}
               maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
               maintainVisibleContentPosition
-              data={groupedFeed}
+              data={listRows}
               extraData={listExtraData}
               renderItem={renderItem}
               viewabilityConfig={THREAD_MEDIA_VIEWABILITY_CONFIG}
@@ -5091,12 +5163,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 ) {
                   return "message:assistant-progress";
                 }
-                const { attribution } = resolveUserMessagePresentation(entry.message);
+                const { attribution } = messageTextPresentation(entry.message);
                 return attribution === "automation" || attribution === "agent"
                   ? `message:${attribution}`
                   : `message:${entry.message.role}`;
               }}
               getFixedItemSize={getFixedItemSize}
+              recycleItems
               drawDistance={500}
               {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
               keyboardShouldPersistTaps="always"

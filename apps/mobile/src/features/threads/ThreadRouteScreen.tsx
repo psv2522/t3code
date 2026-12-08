@@ -187,6 +187,7 @@ function useRouteConnectionState(
 const EMPTY_THREAD_KEYBOARD_COMMANDS: ReadonlyArray<never> = [];
 const AGENTS_THREAD_KEYBOARD_COMMANDS = ["agents"] as const;
 const UNREACHABLE_WAIT_SETTLE_MS = 1_000;
+const CONFIRMED_STOP_TARGET_LIMIT = 16;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
@@ -1089,6 +1090,15 @@ function ThreadRouteContent(
     void navigation.navigate("Connections");
   };
   const confirmedStopTargetsRef = useRef(new Set<string>());
+  const rememberConfirmedStopTarget = (target: string) => {
+    const targets = confirmedStopTargetsRef.current;
+    targets.delete(target);
+    targets.add(target);
+    for (const oldest of targets) {
+      if (targets.size <= CONFIRMED_STOP_TARGET_LIMIT) break;
+      targets.delete(oldest);
+    }
+  };
   const handleStopThread = useStableCallback((threadKey: string, confirmedRunId: RunId | null) => {
     if (
       !selectedThread ||
@@ -1099,7 +1109,7 @@ function ThreadRouteContent(
     ) {
       return;
     }
-    confirmedStopTargetsRef.current.add(
+    rememberConfirmedStopTarget(
       JSON.stringify([
         selectedThread.environmentId,
         selectedThread.id,
@@ -1320,6 +1330,7 @@ function ThreadRouteContent(
       input: { threadId: selectedThread.id },
     });
   };
+  const cancelWorktreeSetupFromCard = useStableCallback(() => void handleCancelWorktreeSetup());
   const stopTarget =
     selectedThread && (awaitingBootstrapTurn || composer.interruptibleRunId !== null)
       ? JSON.stringify([
@@ -1330,7 +1341,7 @@ function ThreadRouteContent(
       : null;
   const stopConfirmedRun = useStableCallback(async (target: string) => {
     if (!selectedThread || target !== stopTarget) return;
-    confirmedStopTargetsRef.current.add(target);
+    rememberConfirmedStopTarget(target);
     if (awaitingBootstrapTurn) {
       const result = await handleCancelWorktreeSetup();
       if (result?._tag !== "Success" || result.value.cancelled) return;
@@ -1357,7 +1368,7 @@ function ThreadRouteContent(
   const startLocalThread = useAtomCommand(threadEnvironment.startTurn, "work locally");
   const localResendBusy = useRef(false);
   const setupMessage = selectedThreadDetail?.messages.find((message) => message.role === "user");
-  const handleWorkLocally = async () => {
+  const handleWorkLocally = useStableCallback(async () => {
     if (!selectedThread || !selectedThreadProject || !setupMessage || localResendBusy.current)
       return;
     localResendBusy.current = true;
@@ -1399,7 +1410,7 @@ function ThreadRouteContent(
         threadId: metadata.threadId,
       }),
     );
-  };
+  });
   const creationState = ((): ThreadDetailScreenProps["creationState"] => {
     if (selectedThreadCreation === null) {
       return awaitingBootstrapTurn
@@ -1574,7 +1585,7 @@ function ThreadRouteContent(
             ? {
                 snapshot: worktreeSetup,
                 turnStarted: setupTurnStartedAt !== null,
-                onCancel: () => void handleCancelWorktreeSetup(),
+                onCancel: cancelWorktreeSetupFromCard,
                 onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
               }
             : null

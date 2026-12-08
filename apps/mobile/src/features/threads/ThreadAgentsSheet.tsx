@@ -1,4 +1,5 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { LegendList } from "@legendapp/list/react-native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   deriveThreadSubagentsOverview,
@@ -25,7 +26,7 @@ import { Atom } from "effect/reactivity";
 import * as Haptics from "../../lib/haptics";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react-native";
 import { use } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -257,54 +258,62 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
     node.children.forEach((child) => addAgent(child));
   }
 
+  const listExtraData = { overview, reach, hasLiveAgent, openChildThread };
   const content = (
-    <ScrollView
+    // oxlint-disable-next-line t3code/require-registered-list-scroll -- the sheet draws its own header instead of a native one.
+    <LegendList
+      data={sections}
+      keyExtractor={agentSectionKey}
+      extraData={listExtraData}
+      estimatedItemSize={72}
+      recycleItems
       nestedScrollEnabled
       className="flex-1"
       // UIKit must inset content beneath the floating translucent iOS header.
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerClassName="gap-4 px-5 pt-2 pb-6"
-      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
-    >
-      {sections.length === 0 ? (
+      contentContainerStyle={{
+        paddingHorizontal: 20,
+        paddingTop: 8,
+        paddingBottom: Math.max(insets.bottom, 16) + 8,
+      }}
+      ItemSeparatorComponent={AgentSectionSeparator}
+      ListEmptyComponent={
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           <T>No agents yet</T>
         </Text>
-      ) : (
-        sections.map((section) => {
-          if (section.kind === "workflow") {
-            return (
-              <ThreadWorkflowGroup
-                key={section.node.row.key}
-                environmentId={target.environmentId}
-                subagent={section.subagent}
-                group={section.group}
-                memberDescendants={overview.workflowMemberDescendants}
-                renderDescendants={(rows) => (
-                  <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
-                )}
-                onOpen={(threadId) =>
-                  openChildThread({ environmentId: target.environmentId, threadId })
-                }
-              />
-            );
-          }
+      }
+      renderItem={({ item: section }) => {
+        if (section.kind === "workflow") {
           return (
-            <ListSection key={section.nodes[0]!.row.key}>
-              {section.nodes.map((node, index) => (
-                <View
-                  key={node.row.key}
-                  className="border-border"
-                  style={index === 0 ? undefined : { borderTopWidth: StyleSheet.hairlineWidth }}
-                >
-                  <AgentSubtree node={node} level={0} branch={null} tree={tree} />
-                </View>
-              ))}
-            </ListSection>
+            <ThreadWorkflowGroup
+              environmentId={target.environmentId}
+              subagent={section.subagent}
+              group={section.group}
+              memberDescendants={overview.workflowMemberDescendants}
+              renderDescendants={(rows) => (
+                <AgentBranches nodes={nestAgentRows(rows)} level={1} tree={tree} />
+              )}
+              onOpen={(threadId) =>
+                openChildThread({ environmentId: target.environmentId, threadId })
+              }
+            />
           );
-        })
-      )}
-    </ScrollView>
+        }
+        return (
+          <ListSection>
+            {section.nodes.map((node, index) => (
+              <View
+                key={node.row.key}
+                className="border-border"
+                style={index === 0 ? undefined : { borderTopWidth: StyleSheet.hairlineWidth }}
+              >
+                <AgentSubtree node={node} level={0} branch={null} tree={tree} />
+              </View>
+            ))}
+          </ListSection>
+        );
+      }}
+    />
   );
 
   const count = overview.liveCount;
@@ -528,4 +537,12 @@ function useSubagentElapsed(
     nowMs,
   );
   return elapsedMs === null || elapsedMs === 0 ? null : formatDuration(elapsedMs, messages);
+}
+
+function agentSectionKey(section: AgentSection): string {
+  return section.kind === "workflow" ? section.node.row.key : section.nodes[0]!.row.key;
+}
+
+function AgentSectionSeparator() {
+  return <View className="h-4" />;
 }

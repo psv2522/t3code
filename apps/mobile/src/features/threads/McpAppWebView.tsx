@@ -94,6 +94,10 @@ function storedToolCall(
 }
 
 /** WebViews reload when moved; tear down inline before opening fullscreen and recreate it on return. */
+export function mcpAppRowPlaceholderHeight(app: McpAppReference): number {
+  return MCP_APP_INLINE_MAX_HEIGHT + (app.prefersBorder === true ? 2 : 0) + ROW_BOTTOM_MARGIN;
+}
+
 export function ThreadMcpApp(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;

@@ -116,7 +116,6 @@ import Animated, {
   FadeOut,
   LinearTransition,
   ReduceMotion,
-  useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -631,50 +630,69 @@ function ThreadReasoningGroupEntry(props: {
   );
 }
 
+const REASONING_GROUP_MAX_HEIGHT = 384;
+const REASONING_GROUP_PADDING = 4;
+
 function ThreadReasoningGroup(props: {
   readonly activities: ReadonlyArray<ThreadFeedActivity>;
   readonly environmentId: EnvironmentId;
   readonly edgeFadeColor: string;
   readonly renderReasoning: (text: string) => ReactNode;
 }) {
+  const listRef = useRef<LegendListRef>(null);
+  const [contentHeight, setContentHeight] = useState(REASONING_GROUP_MAX_HEIGHT);
+  const height = Math.min(contentHeight, REASONING_GROUP_MAX_HEIGHT);
   const scrollOffset = useSharedValue(0);
-  const contentHeight = useSharedValue(0);
-  const viewportHeight = useSharedValue(0);
-  const onScroll = useAnimatedScrollHandler((event) => {
-    scrollOffset.set(event.contentOffset.y);
-  });
+  const sharedValues = { scrollOffset };
   const bottomFadeStyle = useAnimatedStyle(() => ({
     opacity: Math.min(
       1,
-      Math.max(0, contentHeight.value - viewportHeight.value - scrollOffset.value) /
-        WORK_GROUP_EDGE_FADE_HEIGHT,
+      Math.max(0, contentHeight - height - scrollOffset.value) / WORK_GROUP_EDGE_FADE_HEIGHT,
     ),
   }));
+  const handleMetricsChange = () => {
+    const metrics = listRef.current?.getState();
+    if (!metrics) return;
+    setContentHeight(Math.max(1, metrics.contentLength + REASONING_GROUP_PADDING * 2));
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to LegendList's totalSize state to report content height in the same commit
+  useLayoutEffect(() => {
+    const state = listRef.current?.getState();
+    if (!state) return;
+    handleMetricsChange();
+    const stop = state.listen("totalSize", handleMetricsChange);
+    return stop;
+  }, [handleMetricsChange]);
+  const renderItem = ({ item }: { item: ThreadFeedActivity }) => (
+    <ThreadReasoningGroupEntry
+      key={item.id}
+      row={item}
+      environmentId={props.environmentId}
+      renderReasoning={props.renderReasoning}
+    />
+  );
 
   return (
-    <View className="ml-7">
-      <Animated.ScrollView
+    <View className="ml-7" style={{ height, overflow: "hidden" }}>
+      {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- Nested in a fixed-height card inside the thread feed, which owns the header's scroll view. */}
+      <AnimatedLegendList
+        ref={listRef}
+        data={props.activities}
+        keyExtractor={workLogRowKey}
+        estimatedItemSize={96}
+        recycleItems
+        extraData={props.renderReasoning}
+        renderItem={renderItem}
+        sharedValues={sharedValues}
+        onReady={handleMetricsChange}
+        onLayout={handleMetricsChange}
+        contentContainerStyle={{ paddingVertical: REASONING_GROUP_PADDING }}
         nestedScrollEnabled
-        className="max-h-96"
-        contentContainerClassName="py-1"
-        scrollEventThrottle={16}
-        onScroll={onScroll}
-        onLayout={(event) => {
-          viewportHeight.set(event.nativeEvent.layout.height);
-        }}
-        onContentSizeChange={(_width, height) => {
-          contentHeight.set(height);
-        }}
-      >
-        {props.activities.map((row) => (
-          <ThreadReasoningGroupEntry
-            key={row.id}
-            row={row}
-            environmentId={props.environmentId}
-            renderReasoning={props.renderReasoning}
-          />
-        ))}
-      </Animated.ScrollView>
+        directionalLockEnabled
+        scrollsToTop={false}
+        bounces={false}
+        style={{ height }}
+      />
       <Animated.View
         pointerEvents="none"
         className="absolute inset-x-0 bottom-0"
@@ -685,6 +703,8 @@ function ThreadReasoningGroup(props: {
     </View>
   );
 }
+
+const WORK_GROUP_SCROLL_POSITION_LIMIT = 64;
 
 const WORK_GROUP_MAINTAIN_SCROLL_AT_END = {
   animated: false,
@@ -738,11 +758,16 @@ function ThreadWorkGroupList(props: {
     if (!loadedRef.current) return;
     const position = listRef.current?.anchorVisibleContent({ hold: false });
     if (!position) return;
+    props.scrollPositions.delete(props.groupId);
     props.scrollPositions.set(props.groupId, {
       rowId: position.key,
       offsetWithinRow: position.offset,
       scrollOffset: scroll,
     });
+    for (const groupId of props.scrollPositions.keys()) {
+      if (props.scrollPositions.size <= WORK_GROUP_SCROLL_POSITION_LIMIT) break;
+      props.scrollPositions.delete(groupId);
+    }
   };
   const handleMetricsChange = () => {
     const metrics = listRef.current?.getState();
@@ -789,7 +814,7 @@ function ThreadWorkGroupList(props: {
         estimatedItemSize={props.rowSizing.estimatedRowHeight + WORK_ROW_GAP}
         getFixedItemSize={getFixedItemSize}
         initialScrollIndex={initialScrollIndex}
-        recycleItems={false}
+        recycleItems
         extraData={props.renderRow}
         renderItem={renderItem}
         sharedValues={sharedValues}
