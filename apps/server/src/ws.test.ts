@@ -447,11 +447,11 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 
-it.effect("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
+// Thread and shell live updates batch in windows that need real time to close.
+it.live("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("thread"),
 );
 
-// Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
 it.live("shell resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("shell"),
 );

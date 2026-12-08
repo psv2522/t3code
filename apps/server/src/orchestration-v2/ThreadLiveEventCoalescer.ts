@@ -1,4 +1,8 @@
-import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadStreamItem,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -21,30 +25,77 @@ const MAX_PENDING_UPDATES = 512;
 type ThreadLiveEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>;
 export type ThreadLiveInput = ThreadLiveEvent | { readonly kind: "synchronized" };
 
-function coalescibleUpdateKey(input: ThreadLiveEvent): string | null {
+const INTERACTIVE_TURN_ITEM_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "user_message",
+  "user_input_request",
+  "approval_request",
+  "secret_request",
+  "link_request",
+  "handoff_request",
+  "feedback_request",
+  "run_interrupt_request",
+]);
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
+
+type LiveEventDisposition =
+  | { readonly kind: "replace"; readonly key: string }
+  | { readonly kind: "batch" }
+  | { readonly kind: "flush" };
+
+const BATCH: LiveEventDisposition = { kind: "batch" };
+const FLUSH: LiveEventDisposition = { kind: "flush" };
+
+/**
+ * `replace` events carry a whole entity, so a later update of the same entity supersedes a
+ * pending one (a tool call's running → completed included). `flush` events are what a user
+ * waits on; everything else waits for the window.
+ */
+function liveEventDisposition(input: ThreadLiveEvent): LiveEventDisposition {
   const { event } = input;
   const prefix = `${event.threadId}\u0000${event.runId ?? ""}\u0000${event.type}`;
-  if (event.type === "message.updated") {
-    return event.payload.role === "assistant" && event.payload.streaming
-      ? `${prefix}\u0000${event.payload.id}`
-      : null;
-  }
-  if (event.type !== "turn-item.updated" || event.payload.status !== "running") return null;
-  switch (event.payload.type) {
-    case "assistant_message":
-    case "reasoning":
-      if (!event.payload.streaming) return null;
-      break;
-    case "command_execution":
-    case "file_change":
-    case "file_search":
-    case "web_search":
-    case "dynamic_tool":
-      break;
+  switch (event.type) {
+    case "message.updated":
+      if (event.payload.role !== "assistant") return FLUSH;
+      // A settling message stays a boundary so its final chunk can ship as a text delta.
+      return event.payload.streaming
+        ? { kind: "replace", key: `${prefix}\u0000${event.payload.id}` }
+        : BATCH;
+    case "turn-item.updated": {
+      const item = event.payload;
+      if (INTERACTIVE_TURN_ITEM_TYPES.has(item.type)) return FLUSH;
+      if (
+        (item.type === "assistant_message" || item.type === "reasoning") &&
+        (item.status !== "running" || !item.streaming)
+      ) {
+        return BATCH;
+      }
+      return { kind: "replace", key: `${prefix}\u0000${item.type}\u0000${item.id}` };
+    }
+    case "node.updated":
+    case "subagent.updated":
+    case "plan.updated":
+      return { kind: "replace", key: `${prefix}\u0000${event.payload.id}` };
+    case "runtime-request.updated":
+    case "thread.created":
+    case "thread.deleted":
+      return FLUSH;
+    case "run.updated":
+      return TERMINAL_RUN_STATUSES.has(event.payload.status) ? FLUSH : BATCH;
     default:
-      return null;
+      return BATCH;
   }
-  return `${prefix}\u0000${event.payload.type}\u0000${event.payload.id}`;
+}
+
+function coalescibleUpdateKey(input: ThreadLiveEvent): string | null {
+  const disposition = liveEventDisposition(input);
+  return disposition.kind === "replace" ? disposition.key : null;
 }
 
 // These events replace whole entities. Keep each survivor at its original
@@ -73,7 +124,7 @@ export function coalesceLiveUpdatedEvents(
     if (previous !== undefined) superseded.add(previous);
     latestUpdates.set(key, index);
   }
-  return events.filter((_, index) => !superseded.has(index));
+  return superseded.size === 0 ? events : events.filter((_, index) => !superseded.has(index));
 }
 
 export const makeThreadLiveEventCoalescer = Effect.fn(
@@ -144,7 +195,8 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
           Effect.gen(function* () {
             yield* budget.check;
             const startsWindow = pendingUpdates.size === 0;
-            const key = input.kind === "event" ? coalescibleUpdateKey(input) : null;
+            const disposition = input.kind === "event" ? liveEventDisposition(input) : FLUSH;
+            const key = disposition.kind === "replace" ? disposition.key : null;
             if (input.kind === "event" && key !== null) {
               const pendingKey = pendingKeys.get(input.event.type);
               if (pendingKey !== undefined && pendingKey !== key) latestUpdates.clear();
@@ -160,6 +212,26 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
                 ),
                 Effect.uninterruptible,
               );
+              if (startsWindow) {
+                const generation = ++windowGeneration;
+                windowFiber = yield* Effect.forkIn(flushWindow(generation), coalescerScope);
+              }
+              if (pendingUpdates.size >= MAX_PENDING_UPDATES) {
+                yield* cancelWindow();
+                windowGeneration += 1;
+                yield* flushPending();
+              }
+              return;
+            }
+
+            if (input.kind === "event" && disposition.kind === "batch") {
+              yield* budget.retain(input).pipe(
+                Effect.tap((item) => Effect.sync(() => pendingUpdates.add(item))),
+                Effect.uninterruptible,
+              );
+              // A batched event is an insertion-order boundary for later replacements.
+              latestUpdates.clear();
+              pendingKeys.clear();
               if (startsWindow) {
                 const generation = ++windowGeneration;
                 windowFiber = yield* Effect.forkIn(flushWindow(generation), coalescerScope);

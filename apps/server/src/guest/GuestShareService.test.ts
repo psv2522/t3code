@@ -1047,7 +1047,8 @@ it.effect("gives a fork's guest the files on messages the fork shows from its so
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("serves an image on the host only when an agent reply the guest sees shows it", () =>
+// Live thread updates batch in a window that needs real time to close.
+it.live("serves an image on the host only when an agent reply the guest sees shows it", () =>
   Effect.gen(function* () {
     const { orchestrator, guestShares } = yield* shareThread;
     const runId = yield* ownerRun;

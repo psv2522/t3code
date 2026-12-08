@@ -26,12 +26,18 @@ export interface RetainedLiveItem<A> {
 // Immutable events are shared across subscribers; cache sizes without retaining events or serialized copies.
 const serializedSizes = new WeakMap<object, number>();
 
-function serializedSize(value: object): number {
+// Stored events and their stream wrappers share one `event` object, so size it once and
+// stringify only the small envelope around it.
+export function serializedSize(value: object): number {
   const cached = serializedSizes.get(value);
   if (cached !== undefined) {
     return cached;
   }
-  const bytes = Buffer.byteLength(JSON.stringify(value));
+  const event = (value as { readonly event?: unknown }).event;
+  const bytes =
+    typeof event === "object" && event !== null && !Array.isArray(event)
+      ? Buffer.byteLength(JSON.stringify({ ...value, event: 0 })) - 1 + serializedSize(event)
+      : Buffer.byteLength(JSON.stringify(value));
   serializedSizes.set(value, bytes);
   return bytes;
 }
