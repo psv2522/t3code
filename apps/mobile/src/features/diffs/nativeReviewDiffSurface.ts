@@ -331,6 +331,15 @@ function NativeReviewDiffView(props: NativeReviewDiffViewProps) {
   return createElement(NativeReviewDiffContent, { ...props, onRowsFailure });
 }
 
+// Patches can carry thousands of rows; only the leading resetKey/chunkIndex pair is needed.
+const TOKEN_PATCH_HEADER = /^\{"resetKey":("(?:[^"\\]|\\.)*"),"chunkIndex":(\d+)[,}]/;
+
+function readTokenPatchHeader(json: string) {
+  const match = TOKEN_PATCH_HEADER.exec(json);
+  if (!match) return null;
+  return { resetKey: JSON.parse(match[1]!) as string, chunkIndex: Number(match[2]) };
+}
+
 function NativeReviewDiffContent(
   props: NativeReviewDiffViewProps & { readonly onRowsFailure: () => void },
 ) {
@@ -373,8 +382,8 @@ function NativeReviewDiffContent(
     } as unknown as NativeSyntheticEvent<Record<string, unknown>>);
   }, []);
   const reportTokenDelivery = useCallback((json: string, message: string) => {
-    const patch = JSON.parse(json) as { resetKey?: string; chunkIndex?: number };
-    if (patch.chunkIndex === undefined) return;
+    const patch = readTokenPatchHeader(json);
+    if (!patch) return;
     onDebugRef.current?.({
       nativeEvent: {
         message,

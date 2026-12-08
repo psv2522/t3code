@@ -63,20 +63,25 @@ function getTokenCacheKey(context: object): object {
 
 function getCachedTokens(
   cacheKey: object,
-  contents: string | (() => string),
+  read: (lineCount: number) => string,
   language: string,
+  minLineCount: number,
 ): TokenizedCode {
   const cached = tokenCache.get(cacheKey);
+  let cachedLineCount = 0;
   if (cached) {
     tokenCache.delete(cacheKey);
     tokenCacheBytes -= cached.tokens.byteLength;
     if (cached.language === language) {
-      tokenCache.set(cacheKey, cached);
-      tokenCacheBytes += cached.tokens.byteLength;
-      return cached.tokens;
+      if (cached.tokens.lineCount >= minLineCount) {
+        tokenCache.set(cacheKey, cached);
+        tokenCacheBytes += cached.tokens.byteLength;
+        return cached.tokens;
+      }
+      cachedLineCount = cached.tokens.lineCount;
     }
   }
-  const tokens = tokenizeCode(typeof contents === "string" ? contents : contents(), language);
+  const tokens = tokenizeCode(read(Math.max(minLineCount, cachedLineCount * 2)), language);
   if (tokens.byteLength <= MAX_TOKEN_CACHE_BYTES) {
     tokenCache.set(cacheKey, { language, tokens });
     tokenCacheBytes += tokens.byteLength;
@@ -138,6 +143,17 @@ function matchesSourceSide(
   });
   context.validation.set(rows, matches);
   return matches;
+}
+
+// Lexing reads left to right, so a prefix that runs past the deepest visible line colors
+// those lines like the whole file would. The slack keeps a cut construct off-screen.
+const FULL_SOURCE_LEX_SLACK_LINES = 64;
+
+function readSourcePrefix(context: FullSourceContext, lineCount: number) {
+  if (lineCount >= context.comparisonLines.length) return context.contents;
+  let end = -1;
+  for (let line = 0; line < lineCount; line += 1) end = context.contents.indexOf("\n", end + 1);
+  return context.contents.slice(0, end);
 }
 
 function createFullSourceContext(contents: string): FullSourceContext {
@@ -312,13 +328,18 @@ export async function highlightNativeReviewDiffVisibleRows(
   const tokensByRowId: Record<string, ReadonlyArray<NativeReviewDiffToken>> = {};
   const retryableRowIds: string[] = [];
   const selectedRowIds = new Set(selectedRows.map((row) => row.id));
-  const tokenize = (context: object, contents: string | (() => string), language: string) => {
+  const tokenize = (
+    context: object,
+    read: (lineCount: number) => string,
+    language: string,
+    minLineCount = 0,
+  ) => {
     const cacheKey = getTokenCacheKey(context);
-    const cacheHit = tokenCache.get(cacheKey)?.language === language;
-    const cached = getCachedTokens(cacheKey, contents, language);
+    const previous = tokenCache.get(cacheKey);
+    const cacheHit = previous?.language === language && previous.tokens.lineCount >= minLineCount;
+    const cached = getCachedTokens(cacheKey, read, language, minLineCount);
     traceDiffHighlight("tokenized", {
       request,
-      characters: typeof contents === "string" ? contents.length : undefined,
       cacheHit,
       retainedBytes: cached.byteLength,
       lines: cached.lineCount,
@@ -454,7 +475,19 @@ export async function highlightNativeReviewDiffVisibleRows(
         }
       }
       if (matchingRows.length === 0) continue;
-      const tokens = tokenize(context, context.contents, file.language);
+      let deepestLineIndex = 0;
+      for (const { lineIndex } of matchingRows) {
+        deepestLineIndex = Math.max(deepestLineIndex, lineIndex);
+      }
+      const tokens = tokenize(
+        context,
+        (lineCount) => readSourcePrefix(context, lineCount),
+        file.language,
+        Math.min(
+          context.comparisonLines.length,
+          deepestLineIndex + 1 + FULL_SOURCE_LEX_SLACK_LINES,
+        ),
+      );
       for (const { row, lineIndex } of matchingRows) {
         selectedRowIds.delete(row.id);
         fileTokens[row.id] = tokensByRowId[row.id] =
