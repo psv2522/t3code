@@ -2277,6 +2277,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("command_execution"),
       input: Schema.String,
       description: Schema.optional(Schema.String),
+      /** Set on the wire when a long input was cut; fetch it in full with getTurnItem. */
+      inputTruncated: Schema.optional(Schema.Boolean),
       output: Schema.optional(Schema.String),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
