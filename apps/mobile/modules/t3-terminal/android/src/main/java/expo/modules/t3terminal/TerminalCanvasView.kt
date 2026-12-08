@@ -55,6 +55,10 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     const val FLAG_UNDERLINE = 1 shl 7
     const val FLAG_SELECTED = 1 shl 8
     private const val TEXT_STYLE_FLAGS = FLAG_BOLD or FLAG_ITALIC or FLAG_UNDERLINE or FLAG_STRIKETHROUGH
+    private const val TYPEFACE_FLAGS = FLAG_BOLD or FLAG_ITALIC
+    private const val DECORATION_FLAGS = FLAG_UNDERLINE or FLAG_STRIKETHROUGH
+    private const val CALIBRATION_TEXT_SIZE = 100f
+    private val PRINTABLE_ASCII = CharArray(0x7F - 0x20) { (0x20 + it).toChar() }
 
     private const val MENU_COPY = 1
     private const val MENU_SELECT_ALL = 2
@@ -150,6 +154,17 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   var cellHeightPx: Float = 1f
     private set
   private var baselineOffsetPx: Float = 1f
+
+  // Printable ASCII cells of one style draw as a single run, letter-spaced onto the cell grid.
+  // NaN marks a typeface whose ASCII advances are not uniform; those cells draw one by one.
+  private val runLetterSpacing = FloatArray(TYPEFACE_FLAGS + 1) { Float.NaN }
+  private val runLeadPx = FloatArray(TYPEFACE_FLAGS + 1)
+  private var runChars = CharArray(0)
+  private var runStart = 0
+  private var runLength = 0
+  private var runInkLength = 0
+  private var runFlags = 0
+  private var runColor = 0
 
   init {
     isClickable = true
@@ -258,14 +273,16 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     )
   }
 
-  @Suppress("NestedBlockDepth", "ComplexCondition", "LongMethod")
+  @Suppress("NestedBlockDepth", "ComplexCondition", "LongMethod", "CyclomaticComplexMethod")
   private fun drawCellText(canvas: Canvas, currentFrame: TerminalFrame) {
-    var configuredStyle = -1
-    var configuredColor = 0
+    if (runChars.size < currentFrame.cols) runChars = CharArray(currentFrame.cols)
+    configuredStyle = -1
     for (row in 0 until currentFrame.rows) {
       val top = contentPadding + row * cellHeightPx
+      val baseline = top + baselineOffsetPx
       var overlineStart = -1
       var overlineColor = 0
+      runLength = 0
       for (column in 0 until currentFrame.cols) {
         val index = row * currentFrame.cols + column
         val text = currentFrame.cellText[index]
@@ -274,30 +291,78 @@ internal class TerminalCanvasView(context: Context) : View(context) {
         val color = if (drawable) currentFrame.cellForegrounds[index] else 0
         val overline = drawable && flags and FLAG_OVERLINE != 0
         if (overlineStart >= 0 && !(overline && color == overlineColor)) {
+          flushTextRun(canvas, baseline)
           drawOverlineRun(canvas, overlineStart, column, top, overlineColor)
           configuredStyle = -1
           overlineStart = -1
         }
-        if (!drawable) continue
+        val blank = !drawable || (text.length == 1 && text[0] == ' ')
+        if (blank && (!drawable || flags and DECORATION_FLAGS == 0)) {
+          if (runLength > 0 && runFlags and DECORATION_FLAGS == 0) {
+            runChars[runLength++] = ' '
+          } else {
+            flushTextRun(canvas, baseline)
+          }
+          continue
+        }
         if (overline && overlineStart < 0) {
           overlineStart = column
           overlineColor = color
         }
-        val blank = text.length == 1 && text[0] == ' '
-        if (blank && flags and (FLAG_UNDERLINE or FLAG_STRIKETHROUGH) == 0) continue
         val style = flags and TEXT_STYLE_FLAGS
-        if (style != configuredStyle || color != configuredColor) {
-          configureTextPaint(flags, color)
-          configuredStyle = style
-          configuredColor = color
+        val character = if (text.length == 1) text[0] else '\u0000'
+        if (character in ' '..'~' && !runLetterSpacing[flags and TYPEFACE_FLAGS].isNaN()) {
+          if (runLength > 0 && (style != runFlags || color != runColor)) {
+            flushTextRun(canvas, baseline)
+          }
+          if (runLength == 0) {
+            runStart = column
+            runFlags = style
+            runColor = color
+          }
+          runChars[runLength++] = character
+          runInkLength = runLength
+          continue
         }
-        canvas.drawText(text, contentPadding + column * cellWidthPx, top + baselineOffsetPx, paint)
+        flushTextRun(canvas, baseline)
+        applyTextStyle(style, color)
+        canvas.drawText(text, contentPadding + column * cellWidthPx, baseline, paint)
       }
+      flushTextRun(canvas, baseline)
       if (overlineStart >= 0) {
         drawOverlineRun(canvas, overlineStart, currentFrame.cols, top, overlineColor)
         configuredStyle = -1
       }
     }
+  }
+
+  private var configuredStyle = -1
+  private var configuredColor = 0
+
+  private fun applyTextStyle(style: Int, color: Int) {
+    if (style == configuredStyle && color == configuredColor) return
+    configureTextPaint(style, color)
+    configuredStyle = style
+    configuredColor = color
+  }
+
+  private fun flushTextRun(canvas: Canvas, baseline: Float) {
+    val length = runInkLength
+    runLength = 0
+    runInkLength = 0
+    if (length == 0) return
+    applyTextStyle(runFlags, runColor)
+    val typeface = runFlags and TYPEFACE_FLAGS
+    paint.letterSpacing = runLetterSpacing[typeface]
+    canvas.drawText(
+      runChars,
+      0,
+      length,
+      contentPadding + runStart * cellWidthPx - runLeadPx[typeface],
+      baseline,
+      paint,
+    )
+    paint.letterSpacing = 0f
   }
 
   private fun drawOverlineRun(canvas: Canvas, start: Int, end: Int, top: Float, color: Int) {
@@ -355,8 +420,38 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     val glyphHeight = metrics.descent - metrics.ascent
     cellHeightPx = ceil((glyphHeight * 1.12f).toDouble()).toFloat().coerceAtLeast(1f)
     baselineOffsetPx = (cellHeightPx - glyphHeight) / 2f - metrics.ascent
+    calibrateTextRuns()
     onCellMetricsChanged?.invoke()
     invalidate()
+  }
+
+  private fun calibrateTextRuns() {
+    val widths = FloatArray(PRINTABLE_ASCII.size)
+    val plain = Rect()
+    val spaced = Rect()
+    for (style in 0..TYPEFACE_FLAGS) {
+      configureTextPaint(style, 0)
+      val textSize = paint.textSize
+      paint.getTextWidths(PRINTABLE_ASCII, 0, PRINTABLE_ASCII.size, widths)
+      val advance = widths[0]
+      runLetterSpacing[style] = Float.NaN
+      if (widths.any { it != advance }) continue
+      // Android splits letter spacing around each glyph; measure the share before the first.
+      paint.textSize = CALIBRATION_TEXT_SIZE
+      paint.getTextBounds("M", 0, 1, plain)
+      paint.letterSpacing = 1f
+      paint.getTextBounds("M", 0, 1, spaced)
+      val leadRatio = (spaced.left - plain.left) / CALIBRATION_TEXT_SIZE
+      paint.textSize = textSize
+      val gap = cellWidthPx - advance
+      paint.letterSpacing = gap / textSize
+      val runWidth = paint.measureText(PRINTABLE_ASCII, 0, PRINTABLE_ASCII.size)
+      paint.letterSpacing = 0f
+      if (kotlin.math.abs(runWidth - PRINTABLE_ASCII.size * cellWidthPx) > cellWidthPx / 8f) continue
+      runLetterSpacing[style] = gap / textSize
+      runLeadPx[style] = gap * leadRatio
+    }
+    paint.typeface = typefaces.regular
   }
 
   private fun configureTextPaint(flags: Int, color: Int) {

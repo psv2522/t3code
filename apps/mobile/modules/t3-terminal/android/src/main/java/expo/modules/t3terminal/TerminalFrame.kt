@@ -24,9 +24,11 @@ internal data class TerminalFrame(
     private const val VERSION = 1
     private const val HEADER_BYTES = 32
     private const val CELL_HEADER_BYTES = 12
+    private val ASCII_CELLS = Array(128) { it.toChar().toString() }
 
-    @Suppress("ReturnCount")
-    fun decode(bytes: ByteArray): TerminalFrame? {
+    /** [reuse] must no longer be drawn; its cell arrays are overwritten when the grid matches. */
+    @Suppress("ReturnCount", "LongMethod")
+    fun decode(bytes: ByteArray, reuse: TerminalFrame? = null): TerminalFrame? {
       if (bytes.size < HEADER_BYTES) return null
       val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
       if (buffer.int != MAGIC || buffer.short.toInt() != VERSION) return null
@@ -43,10 +45,11 @@ internal data class TerminalFrame(
       val background = buffer.int
       val cursorColor = buffer.int
       val cellCount = cols * rows
-      val foregrounds = IntArray(cellCount)
-      val backgrounds = IntArray(cellCount)
-      val flags = IntArray(cellCount)
-      val text = Array(cellCount) { "" }
+      val recycled = reuse?.takeIf { it.cellText.size == cellCount }
+      val foregrounds = recycled?.cellForegrounds ?: IntArray(cellCount)
+      val backgrounds = recycled?.cellBackgrounds ?: IntArray(cellCount)
+      val flags = recycled?.cellFlags ?: IntArray(cellCount)
+      val text = recycled?.cellText ?: Array(cellCount) { "" }
 
       for (index in 0 until cellCount) {
         if (buffer.remaining() < CELL_HEADER_BYTES) return null
@@ -55,10 +58,13 @@ internal data class TerminalFrame(
         flags[index] = buffer.short.toInt() and 0xFFFF
         val textLength = buffer.short.toInt() and 0xFFFF
         if (buffer.remaining() < textLength) return null
-        if (textLength > 0) {
-          text[index] = String(bytes, buffer.position(), textLength, Charsets.UTF_8)
-          buffer.position(buffer.position() + textLength)
+        val start = buffer.position()
+        text[index] = when {
+          textLength == 0 -> ""
+          textLength == 1 && bytes[start] >= 0 -> ASCII_CELLS[bytes[start].toInt()]
+          else -> String(bytes, start, textLength, Charsets.UTF_8)
         }
+        buffer.position(start + textLength)
       }
 
       return TerminalFrame(

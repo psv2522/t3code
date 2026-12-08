@@ -17,7 +17,15 @@ import android.widget.FrameLayout
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
+
+private val terminalWorker = Executors.newSingleThreadExecutor { runnable ->
+  Thread(runnable, "t3-terminal").apply { isDaemon = true }
+}
+
+private class DecodedFrame(val sequence: Long, val frame: TerminalFrame)
 
 class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val container = FrameLayout(context)
@@ -43,13 +51,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     set(value) {
       if (field == value || value <= 0) return
       field = value
-      val frame = if (terminalHandle !=
-        0L
-      ) {
-        TerminalFrame.decode(GhosttyBridge.nativeSnapshot(terminalHandle))
-      } else {
-        null
-      }
+      val frame = withHandle(GhosttyBridge::nativeSnapshot)?.let { TerminalFrame.decode(it) }
       val text = frame?.let { snapshot ->
         (0 until snapshot.rows).joinToString("\n") { row ->
           (0 until snapshot.cols).joinToString("") { col ->
@@ -62,7 +64,25 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
       } ?: ""
       onCapture(mapOf("text" to text))
     }
+  // Ghostty handles are single-threaded: every native call holds handleLock. The UI thread
+  // owns create/destroy; the worker only feeds streamed output and snapshots it.
+  private val handleLock = Any()
   private var terminalHandle = 0L
+  private val feedLock = Any()
+  private val pendingFeed = ArrayList<ByteArray>()
+  private var feedScheduled = false
+  private var clearSelectionAfterFeed = false
+  private var feedGeneration = 0
+  private var snapshotSequence = 0L
+  private var appliedSequence = 0L
+  private var displayedFrame: TerminalFrame? = null
+  private val recycledFrame = AtomicReference<TerminalFrame?>(null)
+  private val decodedFrame = AtomicReference<DecodedFrame?>(null)
+  private val applyDecodedFrame = Runnable {
+    val next = decodedFrame.getAndSet(null) ?: return@Runnable
+    if (!isCleanedUp) applyFrame(next.sequence, next.frame)
+  }
+  private val drainFeed = Runnable { drainPendingFeed() }
   private var fedBuffer = ""
   private var streamedOutput: TerminalOutputBuffer? = null
   private var cols = 0
@@ -72,11 +92,6 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   private var measuredRows = 0
   private var clearingInput = false
   private var isCleanedUp = false
-  private var snapshotScheduled = false
-  private val snapshotRunnable = Runnable {
-    snapshotScheduled = false
-    if (!isCleanedUp) renderSnapshot()
-  }
   private var backgroundColorValue = Color.parseColor("#24292E")
   private var foregroundColorValue = Color.parseColor("#D1D5DA")
   private var mutedForegroundColorValue = Color.parseColor("#959DA5")
@@ -192,45 +207,35 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     terminalCanvas.fontSizeSp = fontSize
     terminalCanvas.onRequestKeyboard = { requestKeyboardFocus() }
     terminalCanvas.onScrollRows = { delta ->
-      if (terminalHandle != 0L) {
-        GhosttyBridge.nativeScroll(terminalHandle, delta)
-        renderSnapshot()
-      }
+      if (withHandle { GhosttyBridge.nativeScroll(it, delta) } != null) renderSnapshot()
     }
     terminalCanvas.onCellMetricsChanged = { emitResize() }
     terminalCanvas.selectionDelegate = object : TerminalSelectionDelegate {
       override fun selectWordAt(col: Int, row: Int): Boolean {
-        if (terminalHandle == 0L) return false
-        val selected = GhosttyBridge.nativeSelectWordAt(terminalHandle, col, row)
+        val selected = withHandle { GhosttyBridge.nativeSelectWordAt(it, col, row) } == true
         if (selected) renderSnapshot()
         return selected
       }
 
       override fun extendSelection(anchorCol: Int, anchorRow: Int, col: Int, row: Int) {
-        if (terminalHandle == 0L) return
-        GhosttyBridge.nativeExtendSelection(terminalHandle, anchorCol, anchorRow, col, row)
-        renderSnapshot()
+        val extended = withHandle {
+          GhosttyBridge.nativeExtendSelection(it, anchorCol, anchorRow, col, row)
+        }
+        if (extended != null) renderSnapshot()
       }
 
       override fun selectAll(): Boolean {
-        if (terminalHandle == 0L) return false
-        val selected = GhosttyBridge.nativeSelectAll(terminalHandle)
+        val selected = withHandle(GhosttyBridge::nativeSelectAll) == true
         if (selected) renderSnapshot()
         return selected
       }
 
       override fun clearSelection() {
-        if (terminalHandle == 0L) return
-        GhosttyBridge.nativeClearSelection(terminalHandle)
-        renderSnapshot()
+        if (withHandle(GhosttyBridge::nativeClearSelection) != null) renderSnapshot()
       }
 
       override fun selectionText(): String? =
-        if (terminalHandle == 0L) {
-          null
-        } else {
-          GhosttyBridge.nativeGetSelectionText(terminalHandle)?.let { String(it, Charsets.UTF_8) }
-        }
+        withHandle(GhosttyBridge::nativeGetSelectionText)?.let { String(it, Charsets.UTF_8) }
     }
 
     configureInputView()
@@ -274,8 +279,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     terminalCanvas.onRequestKeyboard = null
     terminalCanvas.onCellMetricsChanged = null
     terminalCanvas.selectionDelegate = null
-    removeCallbacks(snapshotRunnable)
-    snapshotScheduled = false
+    removeCallbacks(applyDecodedFrame)
     destroyTerminal()
   }
 
@@ -389,7 +393,8 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
       createTerminal()
       ByteArray(0)
     } else {
-      GhosttyBridge.nativeResize(terminalHandle, cols, rows, cellSize.first, cellSize.second)
+      withHandle { GhosttyBridge.nativeResize(it, cols, rows, cellSize.first, cellSize.second) }
+        ?: ByteArray(0)
     }
     emitResponse(response)
     if (!hasPendingBuffer) feedPendingBuffer()
@@ -399,16 +404,18 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
   @Suppress("ComplexCondition")
   private fun createTerminal() {
     if (terminalHandle != 0L || cols <= 0 || rows <= 0 || isCleanedUp) return
-    terminalHandle = GhosttyBridge.nativeCreate(
-      cols,
-      rows,
-      cellSize.first,
-      cellSize.second,
-      foregroundColorValue,
-      backgroundColorValue,
-      cursorColorValue,
-      paletteColors,
-    )
+    synchronized(handleLock) {
+      terminalHandle = GhosttyBridge.nativeCreate(
+        cols,
+        rows,
+        cellSize.first,
+        cellSize.second,
+        foregroundColorValue,
+        backgroundColorValue,
+        cursorColorValue,
+        paletteColors,
+      )
+    }
     fedBuffer = ""
     streamedOutput?.let { output -> feedOutput(output.data) }
   }
@@ -423,8 +430,15 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
 
   private fun destroyTerminal() {
     if (terminalHandle == 0L) return
-    GhosttyBridge.nativeDestroy(terminalHandle)
-    terminalHandle = 0L
+    synchronized(handleLock) {
+      synchronized(feedLock) {
+        pendingFeed.clear()
+        clearSelectionAfterFeed = false
+        feedGeneration += 1
+      }
+      GhosttyBridge.nativeDestroy(terminalHandle)
+      terminalHandle = 0L
+    }
     fedBuffer = ""
     terminalCanvas.resetSelectionState()
   }
@@ -443,13 +457,7 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     }
     val suffix = initialBuffer.substring(fedBuffer.length)
     if (suffix.isNotEmpty()) {
-      emitResponse(GhosttyBridge.nativeFeed(terminalHandle, suffix.toByteArray(Charsets.UTF_8)))
-      // New output invalidates an active selection (matches the web drawer);
-      // otherwise the copy toolbar drifts out of sync with the grid.
-      if (terminalCanvas.hasActiveSelection()) {
-        GhosttyBridge.nativeClearSelection(terminalHandle)
-        terminalCanvas.resetSelectionState()
-      }
+      feedOutput(suffix.toByteArray(Charsets.UTF_8))
     }
     fedBuffer = initialBuffer
     renderSnapshot()
@@ -463,33 +471,104 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     streamedOutput = output
     if (reset) {
       recreateTerminal()
-    } else if (terminalHandle != 0L) {
-      feedOutput(bytes)
-      scheduleSnapshot()
+    } else if (terminalHandle != 0L && bytes.isNotEmpty()) {
+      val clearSelection = consumeActiveSelection()
+      synchronized(feedLock) {
+        pendingFeed.add(bytes)
+        clearSelectionAfterFeed = clearSelectionAfterFeed || clearSelection
+        if (!feedScheduled) {
+          feedScheduled = true
+          terminalWorker.execute(drainFeed)
+        }
+      }
     }
   }
 
-  private fun scheduleSnapshot() {
-    if (snapshotScheduled) return
-    snapshotScheduled = true
-    postOnAnimation(snapshotRunnable)
+  private fun drainPendingFeed() {
+    val data: ByteArray
+    val clearSelection: Boolean
+    val generation: Int
+    synchronized(feedLock) {
+      feedScheduled = false
+      if (pendingFeed.isEmpty()) return
+      data = if (pendingFeed.size == 1) pendingFeed[0] else concat(pendingFeed)
+      pendingFeed.clear()
+      clearSelection = clearSelectionAfterFeed
+      clearSelectionAfterFeed = false
+      generation = feedGeneration
+    }
+    var response = ByteArray(0)
+    val snapshot: ByteArray
+    val sequence: Long
+    synchronized(handleLock) {
+      if (generation != feedGeneration || terminalHandle == 0L) return
+      response = GhosttyBridge.nativeFeed(terminalHandle, data)
+      if (clearSelection) GhosttyBridge.nativeClearSelection(terminalHandle)
+      snapshot = GhosttyBridge.nativeSnapshot(terminalHandle)
+      sequence = ++snapshotSequence
+    }
+    if (response.isNotEmpty()) post { if (!isCleanedUp) emitResponse(response) }
+    val frame = TerminalFrame.decode(snapshot, recycledFrame.getAndSet(null)) ?: return
+    decodedFrame.getAndSet(DecodedFrame(sequence, frame))?.let { recycle(it.frame) }
+      ?: post(applyDecodedFrame)
+  }
+
+  private fun concat(chunks: List<ByteArray>): ByteArray {
+    val result = ByteArray(chunks.sumOf { it.size })
+    var offset = 0
+    for (chunk in chunks) {
+      chunk.copyInto(result, offset)
+      offset += chunk.size
+    }
+    return result
+  }
+
+  // New output invalidates an active selection (matches the web drawer);
+  // otherwise the copy toolbar drifts out of sync with the grid.
+  private fun consumeActiveSelection(): Boolean {
+    if (!terminalCanvas.hasActiveSelection()) return false
+    terminalCanvas.resetSelectionState()
+    return true
   }
 
   private fun feedOutput(data: ByteArray) {
     if (terminalHandle == 0L || data.isEmpty()) return
-    emitResponse(GhosttyBridge.nativeFeed(terminalHandle, data))
-    if (terminalCanvas.hasActiveSelection()) {
-      GhosttyBridge.nativeClearSelection(terminalHandle)
-      terminalCanvas.resetSelectionState()
+    val clearSelection = consumeActiveSelection()
+    val response = withHandle {
+      GhosttyBridge.nativeFeed(it, data).also { response ->
+        if (clearSelection) GhosttyBridge.nativeClearSelection(it)
+      }
     }
+    if (response != null) emitResponse(response)
   }
 
   private fun renderSnapshot() {
-    if (terminalHandle == 0L) return
-    TerminalFrame.decode(
-      GhosttyBridge.nativeSnapshot(terminalHandle)
-    )?.let(terminalCanvas::setFrame)
+    var sequence = 0L
+    val snapshot = withHandle {
+      GhosttyBridge.nativeSnapshot(it).also { sequence = ++snapshotSequence }
+    } ?: return
+    TerminalFrame.decode(snapshot, recycledFrame.getAndSet(null))?.let { applyFrame(sequence, it) }
   }
+
+  private fun applyFrame(sequence: Long, frame: TerminalFrame) {
+    if (sequence <= appliedSequence) {
+      recycle(frame)
+      return
+    }
+    appliedSequence = sequence
+    displayedFrame?.let(::recycle)
+    displayedFrame = frame
+    terminalCanvas.setFrame(frame)
+  }
+
+  private fun recycle(frame: TerminalFrame) {
+    recycledFrame.set(frame)
+  }
+
+  private inline fun <T> withHandle(block: (Long) -> T): T? =
+    synchronized(handleLock) {
+      if (terminalHandle == 0L) null else block(terminalHandle)
+    }
 
   private fun emitResponse(response: ByteArray) {
     if (!readOnly && response.isNotEmpty()) {
@@ -517,16 +596,16 @@ class T3TerminalView(context: Context, appContext: AppContext) : ExpoView(contex
     setBackgroundColor(backgroundColorValue)
     container.setBackgroundColor(backgroundColorValue)
     terminalCanvas.setBackgroundColor(backgroundColorValue)
-    if (terminalHandle != 0L) {
+    val themed = withHandle {
       GhosttyBridge.nativeSetTheme(
-        terminalHandle,
+        it,
         foregroundColorValue,
         backgroundColorValue,
         cursorColorValue,
         paletteColors,
       )
-      renderSnapshot()
     }
+    if (themed != null) renderSnapshot()
   }
 
   @Suppress("LoopWithTooManyJumpStatements")
