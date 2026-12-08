@@ -29,6 +29,12 @@ export const InlineWorkItemLimit = Context.Reference<number | undefined>(
   { defaultValue: () => undefined },
 );
 
+/** Past this many rows a mounted thread reloads its bounded window; older rows page back in. */
+export const MountedThreadRowLimit = Context.Reference<number | undefined>(
+  "@t3tools/client-runtime/state/threadSnapshotHttp/MountedThreadRowLimit",
+  { defaultValue: () => undefined },
+);
+
 export class ThreadSnapshotLoader extends Context.Service<
   ThreadSnapshotLoader,
   {

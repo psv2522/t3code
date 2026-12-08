@@ -54,13 +54,17 @@ describe("makeThreadResumeRetention", () => {
     expect(mounted.snapshot).toBeDefined();
   });
 
-  it("keeps snapshots that are not saved yet", () => {
-    const retention = makeThreadResumeRetention({ maxIdle: 1, maxIdleRows: 1_000 });
-    const threads = { a: thread(1, false), b: thread(1), c: thread(1) };
+  it("spares unsaved snapshots the count cap but not the row cap", () => {
+    const retention = makeThreadResumeRetention({ maxIdle: 1, maxIdleRows: 100 });
+    const threads = { big: thread(200, false), a: thread(1, false), b: thread(1), c: thread(1) };
     leave(retention, threads);
+    expect(threads.big.snapshot).toBeUndefined();
     expect(threads.a.snapshot).toBeDefined();
     expect(threads.b.snapshot).toBeUndefined();
     expect(threads.c.snapshot).toBeDefined();
+    threads.a.snapshot = { ...threads.a.snapshot, persisted: true };
+    retention.evict();
+    expect(threads.a.snapshot).toBeUndefined();
   });
 
   it("forgets a thread whose atom was disposed", () => {

@@ -19,7 +19,8 @@ interface RetainedThread {
 /**
  * Bounds the snapshots that threads keep warm for their idle TTL. Mounted threads are never
  * touched. Of the unmounted ones, the most recently left survive up to the count and row caps;
- * the newest always stays, however large. Snapshots not yet saved to disk are kept for the TTL.
+ * the newest always stays, however large. A snapshot not yet saved to disk is spared the count
+ * cap but not the row cap: a thread too big to save would otherwise outlive every cap.
  */
 export function makeThreadResumeRetention(
   limits: { readonly maxIdle: number; readonly maxIdleRows: number } = {
@@ -34,16 +35,19 @@ export function makeThreadResumeRetention(
     let rows = 0;
     for (const entry of [...entries.values()].reverse()) {
       const snapshot = entry.thread.snapshot;
-      if (entry.active > 0 || snapshot === undefined || !snapshot.persisted) continue;
+      if (entry.active > 0 || snapshot === undefined) continue;
       idle += 1;
       rows += Option.isSome(snapshot.state.data) ? snapshot.state.data.value.turnItems.length : 0;
-      if (idle > limits.maxIdle || (idle > 1 && rows > limits.maxIdleRows)) {
+      if (idle === 1) continue;
+      if (rows > limits.maxIdleRows || (snapshot.persisted && idle > limits.maxIdle)) {
         entry.thread.snapshot = undefined;
       }
     }
   };
 
   return {
+    /** Reapplies the caps once a kept snapshot is saved. */
+    evict,
     register: (key: string, thread: RetainedThread) => {
       entries.set(key, { thread, active: 0 });
     },
