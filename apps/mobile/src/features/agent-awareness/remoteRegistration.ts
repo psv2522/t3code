@@ -9,7 +9,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { AppState, Platform } from "react-native";
+import { Platform } from "react-native";
 import { getMessages, msg } from "gt-react-native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
@@ -25,6 +25,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
+import { subscribeAppActiveDeferred } from "../../lib/appState";
 import { runtime } from "../../lib/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -816,16 +817,14 @@ function ensureAppStateListener(): void {
     return;
   }
 
-  appStateSubscription = AppState.addEventListener("change", (state) => {
-    if (state !== "active") {
-      return;
-    }
+  const remove = subscribeAppActiveDeferred(() => {
     enqueueDeviceRegistration({}, "device registration after app foreground failed");
     runRegistrationInBackground(
       refreshActiveLiveActivityRemoteRegistration(),
       "active live activity reconciliation after app foreground failed",
     );
   });
+  appStateSubscription = { remove };
 }
 
 function publishWidget(source: AgentActivityWidgetSource): void {

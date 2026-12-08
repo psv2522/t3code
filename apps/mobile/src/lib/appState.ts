@@ -20,6 +20,22 @@ export function subscribeAppActive(onActive: Listener): () => void {
   return () => subscription.remove();
 }
 
+// Lets the first frames after a return draw before work the screen does not wait on.
+const DEFERRED_ACTIVE_DELAY_MS = 400;
+
+/** Like subscribeAppActive, but runs after the return settles, and not if the app leaves first. */
+export function subscribeAppActiveDeferred(onActive: Listener): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const subscription = AppState.addEventListener("change", (state) => {
+    clearTimeout(timer);
+    timer = state === "active" ? setTimeout(onActive, DEFERRED_ACTIVE_DELAY_MS) : undefined;
+  });
+  return () => {
+    clearTimeout(timer);
+    subscription.remove();
+  };
+}
+
 export function useAppActive(): boolean {
   return useSyncExternalStore(subscribeAppState, isAppActive);
 }

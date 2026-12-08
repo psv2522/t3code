@@ -9,6 +9,7 @@ import { useCallback, useContext, useState } from "react";
 import { AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { subscribeAppActiveDeferred } from "../../lib/appState";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
@@ -37,10 +38,7 @@ export function LinkedEnvironmentsSection(props: {
         if (!registry.get(listAtom).waiting) registry.refresh(listAtom);
       };
       askAgain();
-      const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") askAgain();
-      });
-      return () => subscription.remove();
+      return subscribeAppActiveDeferred(askAgain);
     }, [listAtom, registry]),
   );
   const [nowMs, setNowMs] = useState(Date.now);
