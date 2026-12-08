@@ -284,7 +284,9 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptDedupedBodies: true,
   acceptTextDeltas: true,
   acceptPrunedOffWindowMessages: true,
-} satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
+} satisfies Required<
+  Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence" | "httpSnapshotFallback">
+>;
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,

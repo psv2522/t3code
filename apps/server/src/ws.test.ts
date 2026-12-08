@@ -524,6 +524,25 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+it.effect("thread resume with HTTP fallback answers snapshot-required instead of a snapshot", () =>
+  Effect.gen(function* () {
+    const items = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread:http-fallback"),
+      afterSequence: 1_000_000,
+      httpSnapshotFallback: true,
+      requestCompletionMarker: true,
+    }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: () => Effect.die("must not load a socket snapshot"),
+        getThreadSnapshotWindow: () => Effect.die("must not load a socket snapshot"),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    assert.deepEqual(Array.from(items), [{ kind: "snapshot-required" }]);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 it.effect("shell groups read distinct threads once and keep each event's own sequence", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

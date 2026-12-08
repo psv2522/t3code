@@ -891,6 +891,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
+    if (item.kind === "snapshot-required") return;
     yield* applyEventsLocked([item], false);
   });
 
@@ -913,7 +914,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.gen(function* () {
         let completes = false;
         for (const [input, item] of received) {
-          if (input !== attempt) continue;
+          if (input !== attempt || item.kind === "snapshot-required") continue;
           catchUp.push(item);
           if (item.kind === "synchronized") completes = true;
         }
@@ -1466,6 +1467,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // A stream defect parks the subscription until something resubscribes it.
   const resubscribes = yield* Queue.unbounded<void>();
+  // The server refused a socket snapshot for a resume; the next attempt reloads over HTTP.
+  const httpSnapshotRequired = yield* Ref.make(false);
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
@@ -1528,7 +1531,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           !(yield* Ref.getAndSet(socketOpenTried, true));
         yield* Ref.set(socketOnlyOpen, socketOnly);
 
-        if (Option.isNone(current.data) && !socketOnly) {
+        const reloadOverHttp =
+          !recheckDeletion && (yield* Ref.getAndSet(httpSnapshotRequired, false));
+        if ((Option.isNone(current.data) && !socketOnly) || reloadOverHttp) {
           const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
             Effect.flatMap(
               Option.match({
@@ -1585,6 +1590,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             }
             case "unavailable": {
               if (recheckDeletion) return yield* Effect.never;
+              // Without HTTP, a refused resume must take the socket snapshot instead.
+              if (reloadOverHttp) yield* Ref.set(forceSnapshot, true);
               break;
             }
           }
@@ -1603,6 +1610,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             const input = {
               threadId,
               ...(canResume ? { afterSequence: sequence } : {}),
+              // A cursor from the HTTP snapshot just loaded takes the socket snapshot, so a refusal cannot loop.
+              ...(canResume && !reloadOverHttp ? { httpSnapshotFallback: true as const } : {}),
               requestCompletionMarker: true as const,
               ...(acceptBoundedSnapshot
                 ? {
@@ -1650,20 +1659,31 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           Stream.unwrap(
             Effect.gen(function* () {
               const synchronized = yield* Deferred.make<void>();
+              let snapshotRequired = false;
               return stream.pipe(
                 Stream.concat(
-                  Stream.fail(
-                    new OrchestrationV2GetThreadProjectionError({
-                      threadId,
-                      message: "The message stream ended unexpectedly.",
-                    }),
+                  Stream.suspend(() =>
+                    // The resubscribe below replaces this parked attempt.
+                    snapshotRequired
+                      ? Stream.never
+                      : Stream.fail(
+                          new OrchestrationV2GetThreadProjectionError({
+                            threadId,
+                            message: "The message stream ended unexpectedly.",
+                          }),
+                        ),
                   ),
                 ),
-                Stream.tap((item) =>
-                  item.kind === "synchronized"
-                    ? Deferred.succeed(synchronized, undefined)
-                    : Effect.void,
-                ),
+                Stream.tap((item) => {
+                  if (item.kind === "synchronized")
+                    return Deferred.succeed(synchronized, undefined);
+                  if (item.kind !== "snapshot-required") return Effect.void;
+                  snapshotRequired = true;
+                  return Ref.set(httpSnapshotRequired, true).pipe(
+                    Effect.andThen(Deferred.succeed(synchronized, undefined)),
+                    Effect.andThen(Queue.offer(resubscribes, undefined)),
+                  );
+                }),
                 Stream.interruptWhen(
                   Deferred.await(synchronized).pipe(
                     Effect.timeout("30 seconds"),

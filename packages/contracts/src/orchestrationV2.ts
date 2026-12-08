@@ -4872,6 +4872,12 @@ export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThr
 export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   threadId: ThreadId,
   afterSequence: Schema.optionalKey(NonNegativeInt),
+  /**
+   * With `afterSequence`, a gap the server would answer with a socket snapshot answers
+   * `snapshot-required` instead; the client loads the compressed HTTP bounded snapshot and
+   * subscribes again from its cursor.
+   */
+  httpSnapshotFallback: Schema.optionalKey(Schema.Literal(true)),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptDeferredWork: Schema.optionalKey(Schema.Boolean),
@@ -5034,6 +5040,10 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
+    }),
+    /** The only item of a resume sent with `httpSnapshotFallback` that needs a snapshot. */
+    Schema.Struct({
+      kind: Schema.Literal("snapshot-required"),
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),
