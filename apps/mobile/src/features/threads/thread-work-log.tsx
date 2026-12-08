@@ -794,7 +794,7 @@ function ThreadWorkGroupList(props: {
         renderItem={renderItem}
         sharedValues={sharedValues}
         onReady={handleReady}
-        onScroll={handleMetricsChange}
+        onScroll={(event) => rememberPosition(event.nativeEvent.contentOffset.y)}
         onLayout={handleMetricsChange}
         maintainScrollAtEnd={WORK_GROUP_MAINTAIN_SCROLL_AT_END}
         maintainScrollAtEndThreshold={1 / Math.max(1, height)}
