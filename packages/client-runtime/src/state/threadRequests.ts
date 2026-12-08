@@ -14,7 +14,7 @@ import type {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { parseThreadKey, threadKey } from "./entities.ts";
-import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
+import { getProjectionArrayReplacementIndices } from "./orchestrationV2Projection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import * as DateTime from "effect/DateTime";
 import type { AtomCommandResult } from "./runtime.ts";
@@ -467,11 +467,14 @@ export function makeThreadRequestsResolvedAnnouncer(
   threadId: ThreadId,
 ) {
   let announced: ReadonlySet<RuntimeRequestId> | null = null;
+  let seen: ReadonlyArray<unknown> | null = null;
   return (
     runtimeRequests: ReadonlyArray<
       Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status">
     >,
   ) => {
+    if (runtimeRequests === seen) return;
+    seen = runtimeRequests;
     const pendingRequestIds = runtimeRequests.flatMap((request) =>
       request.status === "pending" ? [request.id] : [],
     );
@@ -604,13 +607,20 @@ export function createQuestionHistoryProjector<
     const sameRequests = requests === previousRequests;
     if (rows === previousRows && sameRequests && previousResult) return previousResult;
     if (!sameRequests) byId = new Map(requests.map((request) => [request.id, request]));
-    // Nothing was overlaid and requests are unchanged, so only an exactly replaced row can differ.
-    const replacedIndex =
+    // Nothing was overlaid and requests are unchanged, so only exactly replaced rows can differ.
+    const replaced =
       sameRequests && previousRows !== undefined && previousResult === previousRows
-        ? getProjectionArrayReplacementIndex(previousRows, rows)
+        ? getProjectionArrayReplacementIndices(previousRows, rows)
         : undefined;
-    const unchanged =
-      replacedIndex !== undefined && projectRow(rows[replacedIndex]!) === rows[replacedIndex];
+    let unchanged = replaced !== undefined;
+    if (replaced !== undefined) {
+      for (const index of replaced) {
+        if (projectRow(rows[index]!) !== rows[index]) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
     previousRows = rows;
     previousRequests = requests;
     previousResult = unchanged ? rows : projectRows(rows);

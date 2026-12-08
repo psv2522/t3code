@@ -52,6 +52,7 @@ import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
+  applyProjectionBatch,
   restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
 import { makeThreadResumeRetention, THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
@@ -713,79 +714,80 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     const result = yield* SubscriptionRef.modify(
       state,
-      (initial): readonly [BatchApplyResult, EnvironmentThreadState] => {
-        let current = initial;
-        let committedSequence = appliedSequence;
-        let applied = false;
-        let deleted = false;
-        let mismatch: OrchestrationV2ThreadTextDelta | null = null;
-        for (const item of fresh) {
-          if (item.kind === "unknown-event") {
-            committedSequence = item.sequence;
-            continue;
-          }
-          if (item.kind === "text-delta") {
-            if (current.status === "deleted") {
+      (initial): readonly [BatchApplyResult, EnvironmentThreadState] =>
+        applyProjectionBatch(() => {
+          let current = initial;
+          let committedSequence = appliedSequence;
+          let applied = false;
+          let deleted = false;
+          let mismatch: OrchestrationV2ThreadTextDelta | null = null;
+          for (const item of fresh) {
+            if (item.kind === "unknown-event") {
               committedSequence = item.sequence;
               continue;
             }
-            const [ok, next] = applyTextDelta(current, item);
-            if (!ok) {
-              mismatch = item;
-              break;
+            if (item.kind === "text-delta") {
+              if (current.status === "deleted") {
+                committedSequence = item.sequence;
+                continue;
+              }
+              const [ok, next] = applyTextDelta(current, item);
+              if (!ok) {
+                mismatch = item;
+                break;
+              }
+              current = next;
+              committedSequence = item.sequence;
+              applied = true;
+              continue;
             }
+            const [step, next] = applyEvent(current, item);
             current = next;
             committedSequence = item.sequence;
-            applied = true;
-            continue;
+            if (step._tag === "delete") {
+              deleted = true;
+              break;
+            }
+            if (step._tag === "applied") {
+              applied = true;
+            }
           }
-          const [step, next] = applyEvent(current, item);
-          current = next;
-          committedSequence = item.sequence;
-          if (step._tag === "delete") {
-            deleted = true;
-            break;
-          }
-          if (step._tag === "applied") {
-            applied = true;
-          }
-        }
-        if (mismatch !== null) {
-          // Keep failed catch-up or live delta batches out of "live" until snapshot repair completes.
-          const nextStatus =
-            initial.status === "live" || applied ? ("synchronizing" as const) : initial.status;
-          if (applied) {
+          if (mismatch !== null) {
+            // Keep failed catch-up or live delta batches out of "live" until snapshot repair completes.
+            const nextStatus =
+              initial.status === "live" || applied ? ("synchronizing" as const) : initial.status;
+            if (applied) {
+              return [
+                { _tag: "resync", sequence: committedSequence, mismatch },
+                { ...current, status: nextStatus, sequence: committedSequence },
+              ];
+            }
             return [
               { _tag: "resync", sequence: committedSequence, mismatch },
-              { ...current, status: nextStatus, sequence: committedSequence },
+              nextStatus === initial.status ? initial : { ...initial, status: nextStatus },
             ];
           }
-          return [
-            { _tag: "resync", sequence: committedSequence, mismatch },
-            nextStatus === initial.status ? initial : { ...initial, status: nextStatus },
-          ];
-        }
-        if (deleted) {
-          return [{ _tag: "delete", sequence: committedSequence }, initial];
-        }
-        // A batch that changed nothing keeps its state object, so readers do not re-render.
-        if (applied && Option.isSome(current.data)) {
-          return [
-            {
-              _tag: "applied",
-              sequence: committedSequence,
-              projection: current.data.value,
-              history: current.history,
-            },
-            {
-              ...current,
-              status: liveAfterBatch ? ("live" as const) : ("synchronizing" as const),
-              sequence: committedSequence,
-            },
-          ];
-        }
-        return [{ _tag: "noop", sequence: committedSequence }, initial];
-      },
+          if (deleted) {
+            return [{ _tag: "delete", sequence: committedSequence }, initial];
+          }
+          // A batch that changed nothing keeps its state object, so readers do not re-render.
+          if (applied && Option.isSome(current.data)) {
+            return [
+              {
+                _tag: "applied",
+                sequence: committedSequence,
+                projection: current.data.value,
+                history: current.history,
+              },
+              {
+                ...current,
+                status: liveAfterBatch ? ("live" as const) : ("synchronizing" as const),
+                sequence: committedSequence,
+              },
+            ];
+          }
+          return [{ _tag: "noop", sequence: committedSequence }, initial];
+        }),
     );
 
     if (result.sequence > appliedSequence) {
