@@ -2,7 +2,7 @@ import { T, useGT } from "gt-react-native";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
 import type React from "react";
-import { useMemo, useRef } from "react";
+import { memo, useRef } from "react";
 import { ScrollView, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, { clamp, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
@@ -14,6 +14,49 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 
 const FOLLOW_SLACK = 8;
+const OUTPUT_CHUNK_LINES = 40;
+
+function outputChunks(text: string): ReadonlyArray<string> {
+  const chunks: Array<string> = [];
+  let start = 0;
+  let lines = 0;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    lines += 1;
+    if (lines < OUTPUT_CHUNK_LINES) continue;
+    chunks.push(text.slice(start, index));
+    start = index + 1;
+    lines = 0;
+  }
+  if (start < text.length || chunks.length === 0) chunks.push(text.slice(start));
+  return chunks;
+}
+
+// Output lines reset SGR state, so each chunk parses alone and only the growing tail re-lays out.
+const CommandOutputChunk = memo(function CommandOutputChunk(props: {
+  readonly text: string;
+  readonly themeAppearance: "light" | "dark";
+  readonly normalLeading: boolean;
+}) {
+  const spans = terminalOutputSpans(props.text, TERMINAL_PALETTES[props.themeAppearance]);
+  return (
+    <Text
+      selectable
+      className={cn("font-mono text-2xs text-foreground-muted", props.normalLeading && "leading-normal")}
+    >
+      {spans.map((span, index) =>
+        span.style === null ? (
+          span.text
+        ) : (
+          // Spans are rebuilt from scratch on every update and never reorder.
+          // oxlint-disable-next-line react/no-array-index-key
+          <Text key={index} style={span.style}>
+            {span.text}
+          </Text>
+        ),
+      )}
+    </Text>
+  );
+});
 
 export function useCommandOutputStreaming(environmentId: EnvironmentId): boolean {
   return (
@@ -39,10 +82,6 @@ export function ThreadCommandOutput(props: {
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const followRef = useRef(true);
   const text = data?.output.text ?? "";
-  const spans = useMemo(
-    () => terminalOutputSpans(text, TERMINAL_PALETTES[props.themeAppearance]),
-    [text, props.themeAppearance],
-  );
   if (text.length === 0) {
     const message = error
       ? gt`Couldn't load output: ${{ error }}`
@@ -83,25 +122,16 @@ export function ThreadCommandOutput(props: {
           <T>Earlier output not shown</T>
         </Text>
       ) : null}
-      <Text
-        selectable
-        className={cn(
-          "font-mono text-2xs text-foreground-muted",
-          !props.resizeLabel && "leading-normal",
-        )}
-      >
-        {spans.map((span, index) =>
-          span.style === null ? (
-            span.text
-          ) : (
-            // Spans are rebuilt from scratch on every update and never reorder.
-            // oxlint-disable-next-line react/no-array-index-key
-            <Text key={index} style={span.style}>
-              {span.text}
-            </Text>
-          ),
-        )}
-      </Text>
+      {outputChunks(text).map((chunk, index) => (
+        // Chunks only grow at the end; a head cut shifts them all, which redraws once.
+        // oxlint-disable-next-line react/no-array-index-key
+        <CommandOutputChunk
+          key={index}
+          text={chunk}
+          themeAppearance={props.themeAppearance}
+          normalLeading={!props.resizeLabel}
+        />
+      ))}
     </ScrollView>
   );
   return props.resizeLabel ? (

@@ -4,6 +4,7 @@ import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
   appendAcceptedThreadMessages,
   appendPendingThreadMessages,
+  createRowInteractionMarker,
   createThreadFeedGrouping,
   selectPendingAcknowledgedMessages,
 } from "./pending-thread-feed";
@@ -19,6 +20,22 @@ const pending = (id: string): QueuedThreadMessage => ({
 });
 
 describe("pending timeline messages", () => {
+  it("renews only the row whose own disclosure changed", () => {
+    const rows = createThreadFeedGrouping()(
+      appendPendingThreadMessages([], [], [pending("first"), pending("second")]),
+      {},
+    );
+    const mark = createRowInteractionMarker();
+    expect(mark(rows, {}, null)).toBe(rows);
+    const opened = mark(rows, { "message:second": true }, null);
+    expect(opened[0]).toBe(rows[0]);
+    expect(opened[1]).not.toBe(rows[1]);
+    expect(opened[1]).toEqual(rows[1]);
+    const unrelated = mark(rows, { "message:second": true, "tool:other": true }, null);
+    expect(unrelated[1]).toBe(opened[1]);
+    expect(mark(rows, { "message:second": false }, null)[1]).toBe(rows[1]);
+  });
+
   it("keeps unchanged row identities while text streams and updates adjacent grouping", () => {
     const group = createThreadFeedGrouping();
     const [first, second, third] = appendPendingThreadMessages(
