@@ -1,11 +1,14 @@
 import { useIsFocused } from "@react-navigation/native";
 import { secondTick } from "@t3tools/client-runtime/clock";
-import { useSyncExternalStore } from "react";
+import { createContext, use, useSyncExternalStore } from "react";
 
 import { useAppActive } from "../../lib/appState";
 import { usePaneRole } from "../../components/ui/Pane";
 
 const subscribeNever = () => () => undefined;
+
+/** False under a pane that stays mounted while hidden, such as a collapsed sidebar. */
+export const SecondClockVisibleContext = createContext(true);
 
 /**
  * Retained routes stay mounted when hidden, so an ungated tick would keep
@@ -19,7 +22,8 @@ export function useVisibleSecondClock(
   // The sidebar's route stays unfocused under the page beside it.
   const inSidebar = usePaneRole() === "sidebar";
   const appActive = useAppActive();
-  const ticking = enabled && (focused || inSidebar) && appActive;
+  const paneVisible = use(SecondClockVisibleContext);
+  const ticking = enabled && paneVisible && (focused || inSidebar) && appActive;
   const readSnapshot = () => {
     const nowMs = secondTick.getSnapshot();
     return select ? select(nowMs) : nowMs;

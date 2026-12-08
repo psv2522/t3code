@@ -42,6 +42,7 @@ import {
 } from "../../state/threads";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
+import { SecondClockVisibleContext } from "./use-visible-second-clock";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
@@ -147,11 +148,14 @@ interface ThreadNavigationSidebarProps {
 }
 
 export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   return (
     <ThreadPrDemandProvider visible={props.visible}>
-      <WorkspaceSidebarColumn width={props.width}>
-        <ThreadNavigationSidebarPane {...props} />
-      </WorkspaceSidebarColumn>
+      <SecondClockVisibleContext value={tabActive && props.visible}>
+        <WorkspaceSidebarColumn width={props.width}>
+          <ThreadNavigationSidebarPane {...props} />
+        </WorkspaceSidebarColumn>
+      </SecondClockVisibleContext>
     </ThreadPrDemandProvider>
   );
 }
@@ -174,11 +178,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const searching = props.searchQuery.trim().length > 0;
   // The workspace keeps a hidden sidebar mounted. Search results read live rows, so the held
-  // list is off screen and catches up meanwhile.
+  // list is off screen and catches up meanwhile. Hidden, the list holds its rows and reads the
+  // current ones when it shows again.
   useThreadListOnScreen(tabActive && props.visible && !searching);
   const threads = useAtomValueWhileVisible(
     searching ? searchThreadShellsAtom : steadyNavigationThreadShellsAtom,
-    tabActive,
+    tabActive && props.visible,
   );
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
