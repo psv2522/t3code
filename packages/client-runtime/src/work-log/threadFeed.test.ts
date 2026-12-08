@@ -2632,6 +2632,13 @@ describe("streamed feed updates", () => {
     shell("s4", 23, runs[2]),
     { ...user("queued", 30, runs[2]), runId: null },
   ];
+  const steered = (text: string): OrchestrationV2TurnItem[] => [
+    ...history,
+    reply("a3", 22, runs[2], "Working on it"),
+    shell("s4", 23, runs[2]),
+    { ...user("steer", 24, runs[2]), inputIntent: "steer" },
+    reply("a5", 25, runs[2], text, true),
+  ];
   // Each step is what one streamed event leaves behind, including the edits
   // that reach back into earlier runs.
   const steps: ReadonlyArray<{
@@ -2720,6 +2727,10 @@ describe("streamed feed updates", () => {
     },
     { items: queuedBehindRun, latestRun: running },
     { items: queuedBehindRun, latestRun: running },
+    // A steer is a user message inside the running turn, and its reply streams after it.
+    { items: steered("Ste"), latestRun: running },
+    { items: steered("Steered"), latestRun: running },
+    { items: steered("Steered reply"), latestRun: running },
   ];
   // Like the projection reducer, an unchanged item at an unchanged position keeps its row.
   const rowsByItem = new Map<

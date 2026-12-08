@@ -16,6 +16,7 @@ import {
   waitingOnSubagentsLabel,
 } from "../state/subagentRuntime.ts";
 import { extractToolActivityPresentation } from "./toolPresentation.ts";
+import { getProjectionArrayReplacementIndices } from "../state/orchestrationV2Projection.ts";
 import {
   turnItemDetailRevision,
   turnItemHasDetail,
@@ -1340,10 +1341,12 @@ interface ThreadFeedRunFold {
 export function failedFeedRunIds(
   feed: ReadonlyArray<ThreadFeedEntry>,
   latestRun: ThreadFeedLatestRun | null,
+  start = 0,
 ) {
   const failed = new Set<RunId>();
   if (latestRun?.status === "failed") failed.add(latestRun.runId);
-  for (const entry of feed) {
+  for (let index = start; index < feed.length; index += 1) {
+    const entry = feed[index]!;
     if (entry.type !== "activity-group") continue;
     for (const activity of entry.activities) {
       const item = activity.projectedItem.item;
@@ -1431,9 +1434,10 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     : null;
 }
 
-function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<MessageId> {
+function finalAnswerIds(feed: ReadonlyArray<ThreadFeedEntry>, start = 0): ReadonlySet<MessageId> {
   const ids = new Set<MessageId>();
-  for (const entry of feed) {
+  for (let index = start; index < feed.length; index += 1) {
+    const entry = feed[index]!;
     if (
       entry.type === "message" &&
       entry.message.role === "assistant" &&
@@ -1911,20 +1915,27 @@ function presentationRestart(
     return null;
   }
   const firstChanged = firstChangedIndex(previous.feed, feed);
-  let index = previous.restarts.length - 1;
-  while (index >= 0 && previous.restarts[index]!.entry > firstChanged) index -= 1;
-  const restart = previous.restarts[index];
-  if (restart === undefined || !isUserMessageEntry(feed[restart.entry])) return null;
-  for (let entryIndex = restart.entry; entryIndex < feed.length; entryIndex += 1) {
-    const runId = feedEntryRunId(feed[entryIndex]!);
-    const firstEntry = runId === null ? undefined : previous.firstEntryByRun.get(runId);
-    if (firstEntry !== undefined && firstEntry < restart.entry) return null;
-  }
   // The reused rows hold the live run's fold, which a rebuilt tail would add again.
   const liveRunId = unsettledRunId(latestRun);
   const liveRunStart = liveRunId === null ? undefined : previous.firstEntryByRun.get(liveRunId);
-  if (liveRunStart !== undefined && liveRunStart < restart.entry) return null;
-  return { ...restart, index };
+  let earliest = Math.min(firstChanged, liveRunStart ?? firstChanged);
+  let index = previous.restarts.length - 1;
+  let checkedFrom = feed.length;
+  // A steer is a user message inside its run, so a restart there would split the run. Step
+  // back to an earlier restart until no run in the rebuilt tail began before it.
+  for (;;) {
+    while (index >= 0 && previous.restarts[index]!.entry > earliest) index -= 1;
+    const restart = previous.restarts[index];
+    if (restart === undefined || !isUserMessageEntry(feed[restart.entry])) return null;
+    earliest = restart.entry;
+    for (let entryIndex = restart.entry; entryIndex < checkedFrom; entryIndex += 1) {
+      const runId = feedEntryRunId(feed[entryIndex]!);
+      const firstEntry = runId === null ? undefined : previous.firstEntryByRun.get(runId);
+      if (firstEntry !== undefined && firstEntry < earliest) earliest = firstEntry;
+    }
+    if (earliest === restart.entry) return { ...restart, index };
+    checkedFrom = restart.entry;
+  }
 }
 
 const visibleActivityGroups = new WeakMap<
@@ -2025,7 +2036,7 @@ function zenAnswerMessageIds(
 ): ReadonlySet<MessageId> {
   const replies: Array<{ readonly message: ThreadFeedMessage; readonly index: number }> = [];
   const lastReplyByResponse = new Map<string, MessageId>();
-  const keptAnswers = new Set(finalAnswerIds(feed));
+  const keptAnswers = new Set(finalAnswerIds(feed, start));
   let userMessages = 0;
   let awaitingReply = false;
   let candidate: MessageId | null = null;
@@ -2156,7 +2167,8 @@ export function deriveThreadFeedPresentation(
   const windowsHost = display.windowsHost ?? false;
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
-  const failedRunIds = failedFeedRunIds(feed, latestRun);
+  // A restart never splits a run, so the reused rows' failures stay with them.
+  const failedRunIds = failedFeedRunIds(feed, latestRun, start);
   const zen = toolCallVisibility === "zen";
   const answering = isWorking && latestRun?.turnEnded !== true;
   const { groupsByRunId, runlessKey } = groupFeedEntriesByRun(
@@ -2921,8 +2933,7 @@ interface ThreadFeedBuild {
   readonly locale: string | undefined;
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
-  readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
-  readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
+  readonly facts: ThreadFeedFacts;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
   readonly restarts: ReadonlyArray<{ readonly row: number; readonly feedLength: number }>;
@@ -2969,10 +2980,88 @@ function setMapsEqual<K, V>(
 
 /** Index of the first entry that differs, or the shorter length when one extends the other. */
 function firstChangedIndex<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>): number {
+  if (previous.length === next.length) {
+    const replaced = getProjectionArrayReplacementIndices(previous, next);
+    if (replaced !== undefined) {
+      let first = next.length;
+      for (const index of replaced) if (index < first) first = index;
+      return first;
+    }
+  }
   const limit = Math.min(previous.length, next.length);
   let index = 0;
   while (index < limit && previous[index] === next[index]) index += 1;
   return index;
+}
+
+/** Thread-wide facts that change rows anywhere in the feed. */
+interface ThreadFeedFacts {
+  /** An answer that started a later run stays a normal message at that run's position. */
+  readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
+  readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
+  /** A stopped compaction's own row already says it stopped. A `/compact` run stopped
+   * before its provider started has no such row, so it keeps the interrupted one. */
+  readonly compactPromptRunIds: ReadonlySet<RunId>;
+  readonly compactedRunIds: ReadonlySet<RunId>;
+  readonly rows: ReadonlyArray<number>;
+}
+
+/** Rows before `from` are the ones `previous` was collected from, so only their contributors are revisited. */
+function collectThreadFeedFacts(
+  visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  previous: ThreadFeedFacts | null,
+  from: number,
+): ThreadFeedFacts {
+  const foldedAnswerRunIdByMessageId = new Map<string, RunId | null>();
+  const delegatedChildrenByRun = new Map<RunId, Set<string>>();
+  const compactPromptRunIds = new Set<RunId>();
+  const compactedRunIds = new Set<RunId>();
+  const rows: number[] = [];
+  const collect = (index: number) => {
+    const { item } = visibleTurnItems[index]!;
+    if (item.type === "user_input_request" && item.questionAnswer) {
+      foldedAnswerRunIdByMessageId.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+    } else if (item.type === "subagent" && item.origin === "app_owned" && item.runId !== null) {
+      const children = delegatedChildrenByRun.get(item.runId) ?? new Set<string>();
+      children.add(item.subagentId);
+      delegatedChildrenByRun.set(item.runId, children);
+    } else if (
+      item.type === "user_message" &&
+      item.runId !== null &&
+      isCompactionCommandMessage({ role: "user", ...item })
+    ) {
+      compactPromptRunIds.add(item.runId);
+    } else if (item.type === "compaction" && item.runId !== null) {
+      compactedRunIds.add(item.runId);
+    } else {
+      return;
+    }
+    rows.push(index);
+  };
+  const start = previous === null ? 0 : from;
+  if (previous !== null) {
+    for (const index of previous.rows) {
+      if (index >= from) break;
+      collect(index);
+    }
+  }
+  for (let index = start; index < visibleTurnItems.length; index += 1) collect(index);
+  return {
+    foldedAnswerRunIdByMessageId,
+    delegatedChildrenByRun,
+    compactPromptRunIds,
+    compactedRunIds,
+    rows,
+  };
+}
+
+function threadFeedFactsEqual(left: ThreadFeedFacts, right: ThreadFeedFacts): boolean {
+  return (
+    mapsEqual(left.foldedAnswerRunIdByMessageId, right.foldedAnswerRunIdByMessageId) &&
+    setMapsEqual(left.delegatedChildrenByRun, right.delegatedChildrenByRun) &&
+    setsEqual(left.compactPromptRunIds, right.compactPromptRunIds) &&
+    setsEqual(left.compactedRunIds, right.compactedRunIds)
+  );
 }
 
 const EMPTY_ATTEMPTS: ReadonlyArray<OrchestrationV2RunAttempt> = [];
@@ -3037,59 +3126,40 @@ export function buildThreadFeed(
     }
     return null;
   };
-  // Thread-wide facts that change rows anywhere in the feed. A cached prefix
-  // is reused only while these match the build that produced it.
-  // An answer that started a later run stays a normal message at that run's position.
-  const foldedAnswerRunIdByMessageId = new Map<string, RunId | null>();
-  const delegatedChildrenByRun = new Map<RunId, Set<string>>();
-  for (const { item } of visibleTurnItems) {
-    if (item.type === "user_input_request" && item.questionAnswer) {
-      foldedAnswerRunIdByMessageId.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
-    } else if (item.type === "subagent" && item.origin === "app_owned" && item.runId !== null) {
-      const children = delegatedChildrenByRun.get(item.runId) ?? new Set<string>();
-      children.add(item.subagentId);
-      delegatedChildrenByRun.set(item.runId, children);
-    }
-  }
-
   const cache = options?.cache;
-  const previous = cache?.feedBuild ?? null;
-  let restartIndex = -1;
-  if (
-    previous !== null &&
+  const cached =
+    cache?.feedBuild != null &&
     anchoredMessages.length === 0 &&
-    previous.locale === locale &&
-    previous.attempts === options?.attempts &&
-    previous.nodes === options?.nodes &&
-    mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
-    setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun)
-  ) {
-    const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
+    cache.feedBuild.locale === locale &&
+    cache.feedBuild.attempts === options?.attempts &&
+    cache.feedBuild.nodes === options?.nodes
+      ? cache.feedBuild
+      : null;
+  // Unchanged rows rebuild the same feed; returning it keeps the screen's props equal.
+  if (cached?.rows === visibleTurnItems) return cached.feed;
+  const firstChanged = cached === null ? 0 : firstChangedIndex(cached.rows, visibleTurnItems);
+  const facts = collectThreadFeedFacts(visibleTurnItems, cached?.facts ?? null, firstChanged);
+  const {
+    foldedAnswerRunIdByMessageId,
+    delegatedChildrenByRun,
+    compactPromptRunIds,
+    compactedRunIds,
+  } = facts;
+  // A cached prefix is reused only while the facts match the build that produced it.
+  const previous = cached !== null && threadFeedFactsEqual(cached.facts, facts) ? cached : null;
+  let restartIndex = -1;
+  if (previous !== null) {
     restartIndex = previous.restarts.length - 1;
     while (restartIndex >= 0 && previous.restarts[restartIndex]!.row > firstChanged) {
       restartIndex -= 1;
     }
   }
-  // Unchanged rows rebuild the same feed; returning it keeps the screen's props equal.
-  if (restartIndex !== -1 && previous!.rows === visibleTurnItems) return previous!.feed;
   const restart = restartIndex === -1 ? null : previous!.restarts[restartIndex]!;
   const prefix = restart === null ? [] : previous!.feed.slice(0, restart.feedLength);
   const restarts = restart === null ? [] : previous!.restarts.slice(0, restartIndex + 1);
 
   const entries: RawThreadFeedEntry[] = [];
   const entryRows: number[] = [];
-  // A stopped compaction's own row already says it stopped. A `/compact` run stopped
-  // before its provider started has no such row, so it keeps the interrupted one.
-  const compactPromptRunIds = new Set<RunId>();
-  const compactedRunIds = new Set<RunId>();
-  for (const { item } of visibleTurnItems) {
-    if (item.runId === null) continue;
-    if (item.type === "user_message" && isCompactionCommandMessage({ role: "user", ...item })) {
-      compactPromptRunIds.add(item.runId);
-    } else if (item.type === "compaction") {
-      compactedRunIds.add(item.runId);
-    }
-  }
   for (let index = restart?.row ?? 0; index < visibleTurnItems.length; index += 1) {
     const row = visibleTurnItems[index]!;
     const item = row.item;
@@ -3284,8 +3354,7 @@ export function buildThreadFeed(
             locale,
             attempts: options?.attempts,
             nodes: options?.nodes,
-            foldedAnswerRunIdByMessageId,
-            delegatedChildrenByRun,
+            facts,
             feed,
             restarts,
           };
