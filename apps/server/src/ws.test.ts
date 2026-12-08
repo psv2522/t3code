@@ -459,6 +459,7 @@ const makeLayerConfigSources = () => {
         current: Effect.succeed([]),
         streamChanges: Stream.make([]),
         refresh: Effect.void,
+        poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() => Effect.succeed(null)),
         consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
       }),
     ),
@@ -714,6 +715,25 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
         [completed!.sequence + 1, "Next"],
       ],
     );
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("thread resume with HTTP fallback answers snapshot-required instead of a snapshot", () =>
+  Effect.gen(function* () {
+    const items = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread:http-fallback"),
+      afterSequence: 1_000_000,
+      httpSnapshotFallback: true,
+      requestCompletionMarker: true,
+    }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: () => Effect.die("must not load a socket snapshot"),
+        getThreadSnapshotWindow: () => Effect.die("must not load a socket snapshot"),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    assert.deepEqual(Array.from(items), [{ kind: "snapshot-required" }]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -2316,6 +2336,9 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           current: Effect.succeed([]),
           streamChanges: Stream.make([]),
           refresh: Effect.void,
+          poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+            Effect.succeed(null),
+          ),
           consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
         }),
       ),
@@ -2733,6 +2756,9 @@ it.effect(
               ),
             ),
             refresh: Effect.void,
+            poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+              Effect.succeed(null),
+            ),
             consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
           }),
         ),
