@@ -9,6 +9,8 @@ import type { SQLiteDatabase } from "expo-sqlite";
 
 const DATABASE_NAME = "t3code-client.db";
 const DATABASE_SCHEMA_VERSION = 2;
+// Threads reopen from the server's bounded window, so older caches only save a refetch.
+const MAX_CACHED_THREADS_PER_ENVIRONMENT = 48;
 
 export const ClientCacheKind = Schema.Literals([
   "shell",
@@ -267,6 +269,20 @@ const makeLazy = Effect.gen(function* () {
                 payload,
                 Date.now(),
               );
+              // The updated_at index covers this, so trimming never reads thread payloads.
+              if (kind === "thread") {
+                await transaction.runAsync(
+                  `DELETE FROM client_cache WHERE environment_id = ? AND kind = 'thread'
+                   AND cache_key IN (
+                     SELECT cache_key FROM client_cache
+                     WHERE environment_id = ? AND kind = 'thread'
+                     ORDER BY updated_at DESC, cache_key
+                     LIMIT -1 OFFSET ${MAX_CACHED_THREADS_PER_ENVIRONMENT}
+                   )`,
+                  environmentId,
+                  environmentId,
+                );
+              }
               if (kind === "pull-request") {
                 await transaction.runAsync(
                   `DELETE FROM client_cache WHERE environment_id = ? AND kind = 'pull-request'

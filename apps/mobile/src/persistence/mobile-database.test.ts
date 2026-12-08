@@ -147,6 +147,33 @@ describe("offline pull request cache", () => {
       }),
   );
 
+  it.effect("keeps the most recently saved threads per environment", () =>
+    Effect.gen(function* () {
+      const sqlite = yield* Effect.promise(sqliteDatabase);
+      const database = yield* MobileDatabase.make;
+      const now = 1_700_000_000_000;
+      const insert = sqlite.prepare(
+        `INSERT INTO client_cache (environment_id, kind, cache_key, schema_version, payload, updated_at)
+         VALUES (?, 'thread', ?, 1, '{}', ?)`,
+      );
+      for (let index = 0; index < 48; index += 1) {
+        insert.run(environmentId, `thread-${String(index).padStart(2, "0")}`, now - 48 + index);
+      }
+      insert.run(otherEnvironment, "thread-other", now - 1_000);
+      using _now = vi.spyOn(Date, "now").mockReturnValue(now);
+      yield* database.saveCache(environmentId, "thread", "thread-new", 1, "{}");
+      const keys = (
+        sqlite
+          .prepare("SELECT cache_key FROM client_cache WHERE kind = 'thread' ORDER BY cache_key")
+          .all() as Array<{ readonly cache_key: string }>
+      ).map((row) => row.cache_key);
+      expect(keys).toHaveLength(49);
+      expect(keys).not.toContain("thread-00");
+      expect(keys).toContain("thread-new");
+      expect(keys).toContain("thread-other");
+    }),
+  );
+
   it.effect("skips schema migration on reopen once user_version is current", () =>
     Effect.gen(function* () {
       const { DatabaseSync } = yield* Effect.promise(() => import("node:sqlite"));
