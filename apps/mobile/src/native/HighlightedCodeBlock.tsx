@@ -1,15 +1,16 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, Text } from "react-native";
+import { Pressable, ScrollView } from "react-native";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 
 import { Menu } from "../components/ui/Menu";
 import { CopyTextButton } from "../features/threads/CopyTextButton";
 import { useMarkdownCodeHighlight } from "../features/threads/markdownCodeHighlightState";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
-import { type HighlightScheme, withTokenStarts } from "../lib/highlights";
+import type { HighlightScheme } from "../lib/highlights";
 import { themeColorWithAlpha } from "../lib/mobileTheme";
 import { CodeBlockFrame, CodeBlockHeaderButton } from "./CodeBlockFrame";
+import { CODE_TEXT_HIGHLIGHTS_WHILE_STREAMING, CodeText } from "./CodeText";
 import { fencedCodeMarkdown } from "./codeBlockMarkdown";
 import type { NativeMarkdownTextStyle } from "./SelectableMarkdownText.types";
 
@@ -46,7 +47,7 @@ export function HighlightedCodeBlock(props: {
   readonly code: string;
   readonly fence: string;
   readonly language: string;
-  /** False while a streaming reply's fence is still open; highlighting waits for it to close. */
+  /** False while a streaming reply's fence is still open; iOS highlights only once it closes. */
   readonly complete: boolean;
   readonly scheme: HighlightScheme;
   readonly textStyle: NativeMarkdownTextStyle;
@@ -60,33 +61,23 @@ export function HighlightedCodeBlock(props: {
     code,
     language: props.language,
     theme: props.scheme,
-    enabled: props.complete,
+    enabled: props.complete || CODE_TEXT_HIGHLIGHTS_WHILE_STREAMING,
   });
   const fence = props.fence.toLowerCase();
   const text = (
     // Not selectable: as in the native block, a long-press opens the copy menu instead.
-    <Text
-      style={{
+    <CodeText
+      code={code}
+      lines={lines}
+      wrap={wrapped}
+      selectable={false}
+      textStyle={{
         color: codeStyle.color,
         fontFamily: codeStyle.fontFamily,
         fontSize: codeStyle.fontSize,
         lineHeight: codeStyle.lineHeight,
       }}
-    >
-      {(lines ? withTokenStarts(lines) : undefined)?.flatMap((line, lineIndex) => {
-        const separator = lineIndex > 0 ? "\n" : "";
-        return [
-          separator,
-          ...line.map(({ token, start }) => {
-            return (
-              <Text key={start} style={token.color ? { color: token.color } : undefined}>
-                {token.content}
-              </Text>
-            );
-          }),
-        ];
-      }) ?? code}
-    </Text>
+    />
   );
   // Inside the scroller: on iOS an ancestor JS responder disables a ScrollView's panning.
   const content = (

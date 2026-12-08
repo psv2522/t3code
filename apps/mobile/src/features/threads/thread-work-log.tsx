@@ -109,6 +109,7 @@ import {
   workEntryViewedImagePath,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import { CodeText } from "../../native/CodeText";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
@@ -920,13 +921,15 @@ function ToolCodeText({
   code,
   language,
   theme,
+  prefix,
 }: {
   readonly code: string;
   readonly language: "typescript" | "html" | "json";
   readonly theme: "light" | "dark";
+  readonly prefix?: string;
 }) {
   const lines = useMarkdownCodeHighlight({ code, language, theme, enabled: true });
-  return <HighlightedCodeText code={code} lines={lines} />;
+  return <HighlightedCodeText code={code} lines={lines} prefix={prefix} />;
 }
 
 export function CommandCodeText({
@@ -948,11 +951,25 @@ export function CommandCodeText({
 function HighlightedCodeText({
   code,
   lines,
+  prefix,
   ...textProps
 }: Pick<AppTextProps, "numberOfLines" | "onTextLayout"> & {
   readonly code: string;
   readonly lines: HighlightedLines | null;
+  readonly prefix?: string | undefined;
 }) {
+  if (textProps.numberOfLines === undefined && textProps.onTextLayout === undefined) {
+    return (
+      <CodeText
+        code={code}
+        lines={lines}
+        {...(prefix ? { prefix } : {})}
+        wrap
+        selectable
+        className="font-mono text-2xs leading-normal text-foreground"
+      />
+    );
+  }
   const highlighted = (lines ? withTokenStarts(lines) : undefined)?.flatMap((line, lineIndex) => {
     const separator = lineIndex > 0 ? "\n" : "";
     return [
@@ -969,6 +986,7 @@ function HighlightedCodeText({
   });
   return (
     <Text selectable className="font-mono text-2xs leading-normal text-foreground" {...textProps}>
+      {prefix}
       {highlighted ?? code}
     </Text>
   );
@@ -1609,26 +1627,32 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                     argument,
                     shownItem.type === "dynamic_tool" ? shownItem : undefined,
                   );
-                  const value = language ? (
-                    <ToolCodeText code={text} language={language} theme={props.themeAppearance} />
+                  if (!language) {
+                    return (
+                      <Text
+                        key={key}
+                        selectable
+                        className="font-mono text-2xs leading-normal text-foreground"
+                      >
+                        {key} {text}
+                      </Text>
+                    );
+                  }
+                  return inlineJson ? (
+                    <ToolCodeText
+                      key={key}
+                      prefix={`${key} `}
+                      code={text}
+                      language={language}
+                      theme={props.themeAppearance}
+                    />
                   ) : (
-                    text
-                  );
-                  return language && !inlineJson ? (
                     <View key={key}>
                       <Text className="font-mono text-2xs leading-normal text-foreground-muted">
                         {key}
                       </Text>
-                      {value}
+                      <ToolCodeText code={text} language={language} theme={props.themeAppearance} />
                     </View>
-                  ) : (
-                    <Text
-                      key={key}
-                      selectable
-                      className="font-mono text-2xs leading-normal text-foreground"
-                    >
-                      {key} {value}
-                    </Text>
                   );
                 }),
                 call.argsText,
@@ -1638,48 +1662,60 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                   (line, index) =>
                     /* oxlint-disable react/no-array-index-key -- Log lines are stateless positions within this output. */ typeof line ===
                     "string" ? (
-                      <Text
-                        key={`${index}:${line}`}
-                        selectable
-                        className="font-mono text-2xs leading-normal text-foreground"
-                      >
-                        {isJsonToolText(line) ? (
-                          <ToolCodeText code={line} language="json" theme={props.themeAppearance} />
-                        ) : (
-                          line
-                        )}
-                      </Text>
+                      isJsonToolText(line) ? (
+                        <ToolCodeText
+                          key={`${index}:${line}`}
+                          code={line}
+                          language="json"
+                          theme={props.themeAppearance}
+                        />
+                      ) : (
+                        <Text
+                          key={`${index}:${line}`}
+                          selectable
+                          className="font-mono text-2xs leading-normal text-foreground"
+                        >
+                          {line}
+                        </Text>
+                      )
                     ) : (
                       line
                     ) /* oxlint-enable react/no-array-index-key */,
                 )
             ) : fullDetail ? (
-              <Text selectable className="font-mono text-2xs leading-normal text-foreground-muted">
-                {isJsonToolText(fullDetail) ? (
-                  <ToolCodeText code={fullDetail} language="json" theme={props.themeAppearance} />
-                ) : (
-                  fullDetail
-                )}
-              </Text>
+              isJsonToolText(fullDetail) ? (
+                <ToolCodeText code={fullDetail} language="json" theme={props.themeAppearance} />
+              ) : (
+                <Text
+                  selectable
+                  className="font-mono text-2xs leading-normal text-foreground-muted"
+                >
+                  {fullDetail}
+                </Text>
+              )
             ) : null}
             {fetchedOutput ? (
-              <Text
-                selectable
-                className={cn(
-                  "font-mono text-2xs leading-normal text-foreground-muted",
-                  (!call || call.command || call.args || call.argsText) && "mt-1.5",
-                )}
-              >
-                {isJsonToolText(fetchedOutput) ? (
+              isJsonToolText(fetchedOutput) ? (
+                <View
+                  className={cn((!call || call.command || call.args || call.argsText) && "mt-1.5")}
+                >
                   <ToolCodeText
                     code={fetchedOutput}
                     language="json"
                     theme={props.themeAppearance}
                   />
-                ) : (
-                  fetchedOutput
-                )}
-              </Text>
+                </View>
+              ) : (
+                <Text
+                  selectable
+                  className={cn(
+                    "font-mono text-2xs leading-normal text-foreground-muted",
+                    (!call || call.command || call.args || call.argsText) && "mt-1.5",
+                  )}
+                >
+                  {fetchedOutput}
+                </Text>
+              )
             ) : null}
             {streamsOutput ? null : exitLine}
           </ScrollView>
