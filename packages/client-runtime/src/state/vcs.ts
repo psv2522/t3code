@@ -437,11 +437,15 @@ export function createVcsEnvironmentAtoms<R, E>(
             Stream.changes,
             Stream.switchMap((mode) => {
               const { includeRemote, includeFiles } = decodeStatusMode(mode);
-              return subscribe(WS_METHODS.subscribeVcsStatus, {
-                cwd,
-                ...(includeRemote ? {} : { includeRemote: false }),
-                omitWorkingTreeFiles: !includeFiles,
-              });
+              return subscribe(
+                WS_METHODS.subscribeVcsStatus,
+                {
+                  cwd,
+                  ...(includeRemote ? {} : { includeRemote: false }),
+                  omitWorkingTreeFiles: !includeFiles,
+                },
+                { pauseInBackground: true },
+              );
             }),
             Stream.mapAccum(
               () => null as VcsStatusResult | null,

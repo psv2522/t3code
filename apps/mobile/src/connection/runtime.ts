@@ -7,6 +7,7 @@ import {
   MountedThreadRowLimit,
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
+import { ClientForeground } from "@t3tools/client-runtime/rpc";
 import { Platform } from "react-native";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
@@ -16,6 +17,7 @@ import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
+import { clientForegroundChanges } from "./client-foreground";
 import * as ConnectionPlatform from "./platform";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
@@ -35,6 +37,7 @@ const layerSnapshotLoader = Layer.mergeAll(
     Layer.mergeAll(
       Layer.succeed(InlineWorkItemLimit, MOBILE_INLINE_WORK_ITEM_LIMIT),
       Layer.succeed(MountedThreadRowLimit, MOBILE_MOUNTED_THREAD_ROW_LIMIT),
+      Layer.succeed(ClientForeground, clientForegroundChanges),
     ),
   ),
 );
