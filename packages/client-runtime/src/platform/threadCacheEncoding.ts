@@ -49,12 +49,6 @@ class InvalidThreadCache extends Schema.TaggedError<InvalidThreadCache>()(
   {},
 ) {}
 
-const decodeCompatible = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Union([StoredCompactThreadSnapshot, StoredOrchestrationThreadSnapshot]),
-  ),
-);
-
 const EncodedRows = Schema.Array(Schema.Unknown);
 const ProjectionWithEncodedRows = OrchestrationV2ThreadProjectionJson.mapFields((fields) => ({
   ...fields,
@@ -63,27 +57,24 @@ const ProjectionWithEncodedRows = OrchestrationV2ThreadProjectionJson.mapFields(
   turnItems: EncodedRows,
   visibleTurnItems: EncodedRows,
 }));
-const encodeFullEnvelope = Schema.encodeEffect(
-  Schema.fromJsonString(
-    StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
-      ...fields,
-      snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-        ...snapshotFields,
-        projection: ProjectionWithEncodedRows,
-      })),
-    })),
-  ),
-);
-const encodeCompactEnvelope = Schema.encodeEffect(
-  Schema.fromJsonString(
-    StoredCompactThreadSnapshot.mapFields((fields) => ({
-      ...fields,
-      snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-        ...snapshotFields,
-        projection: ProjectionWithEncodedRows,
-      })),
-    })),
-  ),
+const FullEnvelope = StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
+  ...fields,
+  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
+    ...snapshotFields,
+    projection: ProjectionWithEncodedRows,
+  })),
+}));
+const CompactEnvelope = StoredCompactThreadSnapshot.mapFields((fields) => ({
+  ...fields,
+  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
+    ...snapshotFields,
+    projection: ProjectionWithEncodedRows,
+  })),
+}));
+const encodeFullEnvelope = Schema.encodeEffect(Schema.fromJsonString(FullEnvelope));
+const encodeCompactEnvelope = Schema.encodeEffect(Schema.fromJsonString(CompactEnvelope));
+const decodeEnvelope = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Union([CompactEnvelope, FullEnvelope])),
 );
 const encodeMessageChunk = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson.fields.messages);
 const encodeRunChunk = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson.fields.runs);
@@ -91,14 +82,21 @@ const encodeRunChunk = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson.f
 const encodeTurnItemChunk = Schema.encodeEffect(Schema.Array(OrchestrationV2TurnItemJson));
 const encodeVisibleRowHeaders = Schema.encodeEffect(
   Schema.Array(
-    OrchestrationV2ProjectedTurnItemJson.mapFields((fields) => ({
-      ...fields,
-      item: Schema.Unknown,
-    })),
+    OrchestrationV2ProjectedTurnItemJson.mapFields(({ item: _item, ...fields }) => fields),
   ),
 );
 const encodeVisibleRowChunk = Schema.encodeEffect(
   Schema.Array(OrchestrationV2ProjectedTurnItemJson),
+);
+const decodeMessageChunk = Schema.decodeUnknownEffect(
+  OrchestrationV2ThreadProjectionJson.fields.messages,
+);
+const decodeRunChunk = Schema.decodeUnknownEffect(OrchestrationV2ThreadProjectionJson.fields.runs);
+const decodeTurnItemChunk = Schema.decodeUnknownEffect(
+  OrchestrationV2ThreadProjectionJson.fields.turnItems,
+);
+const decodeVisibleRowChunk = Schema.decodeUnknownEffect(
+  OrchestrationV2ThreadProjectionJson.fields.visibleTurnItems,
 );
 
 type StoredThread = Pick<
@@ -107,10 +105,36 @@ type StoredThread = Pick<
 >;
 type Projection = StoredThread["snapshot"]["projection"];
 
-interface EncodedRow {
-  readonly encoded: unknown;
-  readonly length: number;
+const ROW_FIELDS = ["turnItems", "visibleTurnItems", "messages", "runs"] as const;
+type RowField = (typeof ROW_FIELDS)[number];
+const rowSlot = (field: RowField) => `\u0000rows:${field}`;
+
+/** Splices each field's row JSON into the envelope, so rows are stringified once, chunk by chunk. */
+function fillRowSlots(payload: string, rows: Record<RowField, ReadonlyArray<string>>): string {
+  let filled = payload;
+  for (const field of ROW_FIELDS) {
+    const slot = JSON.stringify([rowSlot(field)]);
+    const at = filled.indexOf(slot);
+    filled = `${filled.slice(0, at)}[${rows[field].join(",")}]${filled.slice(at + slot.length)}`;
+  }
+  return filled;
 }
+
+type RowCache = WeakMap<object, string>;
+interface ThreadRowCaches {
+  readonly messages: RowCache;
+  readonly runs: RowCache;
+  readonly turnItems: RowCache;
+  readonly visibleRows: RowCache;
+}
+const makeThreadRowCaches = (): ThreadRowCaches => ({
+  messages: new WeakMap(),
+  runs: new WeakMap(),
+  turnItems: new WeakMap(),
+  visibleRows: new WeakMap(),
+});
+// Each save keeps only its own rows' JSON, so rows a thread dropped stop holding a copy.
+const MAX_ENCODED_THREADS = 4;
 
 /**
  * Thread saves yield while encoding, so they can finish after a later save, a
@@ -140,7 +164,7 @@ export function makeThreadCacheWriteOrder() {
 
 /**
  * Turn items, messages, and runs are immutable and the projection reducer keeps
- * unchanged ones by reference, so each encoder caches encoded rows and checks
+ * unchanged ones by reference, so each encoder caches row JSON and checks
  * the time slice budget before yielding to the host between chunks.
  * Encodes to none once the rows exceed `maxJsonLength`, before the envelope.
  */
@@ -151,12 +175,24 @@ export function makeStoredThreadSnapshotEncoder(options: {
 }) {
   const yieldToHost = options.yieldToHost ?? yieldToHostTimer;
   const maxJsonLength = options.maxJsonLength ?? THREAD_CACHE_MAX_JSON_LENGTH;
-  const encodedMessages = new WeakMap<object, EncodedRow>();
-  const encodedRuns = new WeakMap<object, EncodedRow>();
-  const encodedTurnItems = new WeakMap<object, EncodedRow>();
-  const encodedVisibleRows = new WeakMap<object, EncodedRow>();
+  const threadCaches = new Map<string, ThreadRowCaches>();
 
   return Effect.fnUntraced(function* (stored: StoredThread) {
+    const threadKey = `${stored.environmentId}\u0000${stored.threadId}`;
+    const previous = threadCaches.get(threadKey);
+    const caches = makeThreadRowCaches();
+    threadCaches.delete(threadKey);
+    threadCaches.set(threadKey, caches);
+    if (threadCaches.size > MAX_ENCODED_THREADS) {
+      threadCaches.delete(threadCaches.keys().next().value!);
+    }
+    const cached = (kind: keyof ThreadRowCaches, row: object): string | undefined => {
+      const current = caches[kind].get(row);
+      if (current !== undefined) return current;
+      const kept = previous?.[kind].get(row);
+      if (kept !== undefined) caches[kind].set(row, kept);
+      return kept;
+    };
     let hasWorked = false;
     let sliceStartedMs = yield* Clock.currentTimeMillis;
     let length = 0;
@@ -164,10 +200,10 @@ export function makeStoredThreadSnapshotEncoder(options: {
       /* Runs once per thread save inside the traced store call; avoid a span per row list. */
       Effect.fnUntraced(function* <Row extends object>(
         rows: ReadonlyArray<Row>,
-        cache: WeakMap<object, EncodedRow>,
+        kind: keyof ThreadRowCaches,
         encodeChunk: (
           chunk: ReadonlyArray<Row>,
-        ) => Effect.Effect<ReadonlyArray<unknown>, Schema.SchemaError>,
+        ) => Effect.Effect<ReadonlyArray<string>, Schema.SchemaError>,
       ) {
         let misses: Array<Row> = [];
         const encodeMisses = Effect.gen(function* () {
@@ -178,120 +214,162 @@ export function makeStoredThreadSnapshotEncoder(options: {
           }
           hasWorked = true;
           const chunk = yield* encodeChunk(misses);
-          chunk.forEach((encoded, index) => {
-            const row = { encoded, length: JSON.stringify(encoded).length };
-            cache.set(misses[index]!, row);
-            length += row.length;
+          chunk.forEach((json, index) => {
+            caches[kind].set(misses[index]!, json);
+            length += json.length;
           });
           misses = [];
         });
         for (const row of rows) {
-          const cached = cache.get(row);
-          if (cached === undefined) misses.push(row);
-          else length += cached.length;
+          const json = cached(kind, row);
+          if (json === undefined) misses.push(row);
+          else length += json.length;
           if (misses.length === ROWS_PER_CHUNK) yield* encodeMisses;
           if (length > maxJsonLength) return undefined;
         }
         if (misses.length > 0) yield* encodeMisses;
         if (length > maxJsonLength) return undefined;
-        return rows.map((row) => cache.get(row)!.encoded);
+        return rows.map((row) => caches[kind].get(row)!);
       });
+    const stringify = <A, E>(encode: Effect.Effect<ReadonlyArray<A>, E>) =>
+      Effect.map(encode, (rows) => rows.map((row) => JSON.stringify(row)));
     const encodeVisibleRowsChunk = Effect.fnUntraced(function* (
       rows: ReadonlyArray<Projection["visibleTurnItems"][number]>,
     ) {
       // Reuse encoded turnItems only by exact object identity; inherited rows can share IDs.
       const reusedIndices: Array<number> = [];
-      const reusedHeaders: Array<
-        Omit<Projection["visibleTurnItems"][number], "item"> & { readonly item: unknown }
-      > = [];
+      const reusedItems: Array<string> = [];
+      const reusedHeaders: Array<Omit<Projection["visibleTurnItems"][number], "item">> = [];
       const freshIndices: Array<number> = [];
       const freshRows: Array<Projection["visibleTurnItems"][number]> = [];
       for (let index = 0; index < rows.length; index++) {
         const row = rows[index]!;
-        const cachedItem = encodedTurnItems.get(row.item);
-        if (cachedItem !== undefined) {
+        const item = cached("turnItems", row.item);
+        if (item !== undefined) {
           reusedIndices.push(index);
-          reusedHeaders.push({ ...row, item: cachedItem.encoded });
+          reusedItems.push(item);
+          reusedHeaders.push(row);
         } else {
           freshIndices.push(index);
           freshRows.push(row);
         }
       }
-      if (freshRows.length === 0) return yield* encodeVisibleRowHeaders(reusedHeaders);
-      if (reusedHeaders.length === 0) return yield* encodeVisibleRowChunk(freshRows);
-      const [encodedReused, encodedFresh] = yield* Effect.all([
-        encodeVisibleRowHeaders(reusedHeaders),
-        encodeVisibleRowChunk(freshRows),
+      const [headers, fresh] = yield* Effect.all([
+        reusedHeaders.length === 0
+          ? Effect.succeed([])
+          : stringify(encodeVisibleRowHeaders(reusedHeaders)),
+        freshRows.length === 0 ? Effect.succeed([]) : stringify(encodeVisibleRowChunk(freshRows)),
       ]);
-      const combined = new Array<unknown>(rows.length);
+      const combined = new Array<string>(rows.length);
       reusedIndices.forEach((targetIndex, i) => {
-        combined[targetIndex] = encodedReused[i];
+        combined[targetIndex] = `${headers[i]!.slice(0, -1)},"item":${reusedItems[i]}}`;
       });
       freshIndices.forEach((targetIndex, i) => {
-        combined[targetIndex] = encodedFresh[i];
+        combined[targetIndex] = fresh[i]!;
       });
       return combined;
     });
     const encodeProjectionRows =
       /* Runs once per thread save inside the traced store call. */
       Effect.fnUntraced(function* (projection: Projection) {
-        const turnItems = yield* encodeRows(
-          projection.turnItems,
-          encodedTurnItems,
-          encodeTurnItemChunk,
+        const turnItems = yield* encodeRows(projection.turnItems, "turnItems", (chunk) =>
+          stringify(encodeTurnItemChunk(chunk)),
         );
         if (turnItems === undefined) return undefined;
         const visibleTurnItems = yield* encodeRows(
           projection.visibleTurnItems,
-          encodedVisibleRows,
+          "visibleRows",
           encodeVisibleRowsChunk,
         );
         if (visibleTurnItems === undefined) return undefined;
-        const messages = yield* encodeRows(
-          projection.messages,
-          encodedMessages,
-          encodeMessageChunk,
+        const messages = yield* encodeRows(projection.messages, "messages", (chunk) =>
+          stringify(encodeMessageChunk(chunk)),
         );
         if (messages === undefined) return undefined;
-        const runs = yield* encodeRows(projection.runs, encodedRuns, encodeRunChunk);
+        const runs = yield* encodeRows(projection.runs, "runs", (chunk) =>
+          stringify(encodeRunChunk(chunk)),
+        );
         if (runs === undefined) return undefined;
         if (hasWorked) yield* yieldToHost;
-        return { ...projection, turnItems, visibleTurnItems, messages, runs };
+        return { turnItems, visibleTurnItems, messages, runs };
       });
+    const slotted = (projection: Projection) => ({
+      ...projection,
+      turnItems: [rowSlot("turnItems")],
+      visibleTurnItems: [rowSlot("visibleTurnItems")],
+      messages: [rowSlot("messages")],
+      runs: [rowSlot("runs")],
+    });
 
     const { snapshot } = stored;
     let payload: string;
     if (options.format === "full") {
-      const projection = yield* encodeProjectionRows(snapshot.projection);
-      if (projection === undefined) return Option.none<string>();
-      payload = yield* encodeFullEnvelope({
+      const rows = yield* encodeProjectionRows(snapshot.projection);
+      if (rows === undefined) return Option.none<string>();
+      const envelope = yield* encodeFullEnvelope({
         ...stored,
         schemaVersion: ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
-        snapshot: { ...snapshot, projection },
+        snapshot: { ...snapshot, projection: slotted(snapshot.projection) },
       });
+      payload = fillRowSlots(envelope, rows);
     } else {
       const compact = omitLocalVisibleTurnItems(snapshot.projection);
-      const projection = yield* encodeProjectionRows(compact ?? snapshot.projection);
-      if (projection === undefined) return Option.none<string>();
-      payload = yield* encodeCompactEnvelope({
+      const projection = compact ?? snapshot.projection;
+      const rows = yield* encodeProjectionRows(projection);
+      if (rows === undefined) return Option.none<string>();
+      const envelope = yield* encodeCompactEnvelope({
         ...stored,
         schemaVersion: COMPACT_THREAD_CACHE_SCHEMA_VERSION,
         snapshot: {
           ...snapshot,
-          projection,
+          projection: slotted(projection),
           turnItemsOmitLocalVisible: compact !== null,
           turnItemCount: snapshot.projection.turnItems.length,
           visibleTurnItemCount: snapshot.projection.visibleTurnItems.length,
         },
       });
+      payload = fillRowSlots(envelope, rows);
     }
     // The rest of the projection is not budgeted row by row; a huge one still stays out.
     return payload.length > maxJsonLength ? Option.none<string>() : Option.some(payload);
   });
 }
 
-export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(function* (raw: string) {
-  const stored = yield* decodeCompatible(raw);
+/** Parses the envelope at once and decodes rows in time slices, so a big thread does not stall the host. */
+export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(function* (
+  raw: string,
+  yieldToHost: Effect.Effect<void> = yieldToHostTimer,
+) {
+  const envelope = yield* decodeEnvelope(raw);
+  let sliceStartedMs = yield* Clock.currentTimeMillis;
+  const decodeRows = Effect.fnUntraced(function* <Row>(
+    rows: ReadonlyArray<unknown>,
+    decodeChunk: (
+      chunk: ReadonlyArray<unknown>,
+    ) => Effect.Effect<ReadonlyArray<Row>, Schema.SchemaError>,
+  ) {
+    if (rows.length <= ROWS_PER_CHUNK) return yield* decodeChunk(rows);
+    const decoded: Array<Row> = [];
+    for (let start = 0; start < rows.length; start += ROWS_PER_CHUNK) {
+      if ((yield* Clock.currentTimeMillis) - sliceStartedMs >= WORK_SLICE_MS) {
+        yield* yieldToHost;
+        sliceStartedMs = yield* Clock.currentTimeMillis;
+      }
+      for (const row of yield* decodeChunk(rows.slice(start, start + ROWS_PER_CHUNK))) {
+        decoded.push(row);
+      }
+    }
+    return decoded;
+  });
+  const encoded = envelope.snapshot.projection;
+  const decoded = {
+    ...encoded,
+    turnItems: yield* decodeRows(encoded.turnItems, decodeTurnItemChunk),
+    visibleTurnItems: yield* decodeRows(encoded.visibleTurnItems, decodeVisibleRowChunk),
+    messages: yield* decodeRows(encoded.messages, decodeMessageChunk),
+    runs: yield* decodeRows(encoded.runs, decodeRunChunk),
+  };
+  const stored = { ...envelope, snapshot: { ...envelope.snapshot, projection: decoded } };
   if (!("turnItemsOmitLocalVisible" in stored.snapshot)) return stored;
   const { turnItemsOmitLocalVisible, turnItemCount, visibleTurnItemCount, ...snapshot } =
     stored.snapshot;
@@ -300,7 +378,7 @@ export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(functi
   let previousPosition = -1;
   const visibleIds = new Set<string>();
   const validRows = projection.visibleTurnItems.every((row) => {
-    const identity = JSON.stringify([row.sourceThreadId, row.sourceItemId]);
+    const identity = `${row.sourceThreadId}\u0000${row.sourceItemId}`;
     const valid =
       row.sourceItemId === row.item.id &&
       (row.sourceThreadId === row.item.threadId ||
