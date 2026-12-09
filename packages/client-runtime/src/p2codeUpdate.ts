@@ -2,15 +2,20 @@
 // @effect-diagnostics globalTimers:off - Client polling runs outside an Effect runtime.
 import {
   isP2codeUpdateRunning,
+  type EnvironmentId,
   type P2codeUpdateAction,
+  type P2codeUpdateInput,
   type P2codeUpdateResult,
 } from "@t3tools/contracts";
+import type { AtomRegistry } from "effect/reactivity";
+
+import { type AtomCommand, runAtomCommand, squashAtomCommandFailure } from "./state/runtime.ts";
 
 export type P2codeUpdateCall = (action: P2codeUpdateAction) => Promise<P2codeUpdateResult>;
 
 const WATCH_INTERVAL_MS = 2_000;
 const DISCOVERY_INTERVAL_MS = 30_000;
-const WATCH_MAX_POLLS = 1_800;
+const REPORTED_FAILURE_KEY = "p2code-update-reported-failure";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -49,32 +54,114 @@ export function describeP2codeUpdate(result: P2codeUpdateResult): string | null 
   }
 }
 
-export function createP2codeUpdateWatcher(input: {
+export function makeP2codeUpdateCall(
+  registry: AtomRegistry.AtomRegistry,
+  command: AtomCommand<
+    { readonly environmentId: EnvironmentId; readonly input: P2codeUpdateInput },
+    P2codeUpdateResult,
+    unknown
+  >,
+  environmentId: EnvironmentId,
+  startInput?: Omit<P2codeUpdateInput, "action">,
+): P2codeUpdateCall {
+  return async (action) => {
+    const result = await runAtomCommand(
+      registry,
+      command,
+      { environmentId, input: action === "start" ? { ...startInput, action } : { action } },
+      { reportFailure: false },
+    );
+    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+    return result.value;
+  };
+}
+
+export interface P2codeUpdaterStorage {
+  readonly get: (key: string) => string | null;
+  readonly set: (key: string, value: string) => void;
+  readonly remove: (key: string) => void;
+}
+
+export interface P2codeUpdaterSnapshot {
+  readonly progress: P2codeUpdateResult | null;
+  readonly checked: P2codeUpdateResult | null;
+  readonly checking: boolean;
+}
+
+export interface P2codeUpdater {
+  readonly getSnapshot: () => P2codeUpdaterSnapshot;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly check: (options?: {
+    readonly confirm?: (changes: ReadonlyArray<string>) => Promise<boolean>;
+  }) => Promise<P2codeCheckOutcome>;
+  readonly start: () => Promise<P2codeUpdateResult>;
+  readonly refresh: () => void;
+  readonly setActive: (active: boolean) => void;
+  readonly dispose: () => void;
+}
+
+const memoryStorage = (): P2codeUpdaterStorage => {
+  const values = new Map<string, string>();
+  return {
+    get: (key) => values.get(key) ?? null,
+    set: (key, value) => void values.set(key, value),
+    remove: (key) => void values.delete(key),
+  };
+};
+
+const failureKey = (result: P2codeUpdateResult) =>
+  JSON.stringify([result.message, result.threadId]);
+
+/**
+ * Owns one server's update lifecycle. Status errors only delay the next poll, since the server
+ * restarts to install. `onComplete` fires when a followed update finishes, and once per distinct
+ * failure across `storage`.
+ */
+export function createP2codeUpdater(input: {
   readonly call: P2codeUpdateCall;
-  readonly onProgress: (result: P2codeUpdateResult) => void;
-  readonly onComplete?: (result: P2codeUpdateResult) => void;
+  readonly storage?: P2codeUpdaterStorage;
   readonly active?: boolean;
-}) {
+  readonly onComplete?: (result: P2codeUpdateResult) => void;
+}): P2codeUpdater {
+  const storage = input.storage ?? memoryStorage();
+  const listeners = new Set<() => void>();
+  let snapshot: P2codeUpdaterSnapshot = { progress: null, checked: null, checking: false };
   let active = input.active ?? true;
   let disposed = false;
   let polling = false;
   let refreshRequested = false;
   let revision = 0;
-  let progress: P2codeUpdateResult | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let checking: Promise<P2codeCheckOutcome> | null = null;
+  let starting: Promise<P2codeUpdateResult> | null = null;
+
+  const setSnapshot = (next: Partial<P2codeUpdaterSnapshot>) => {
+    if (disposed) return;
+    snapshot = { ...snapshot, ...next };
+    for (const listener of listeners) listener();
+  };
 
   const publish = (result: P2codeUpdateResult) => {
-    const wasRunning = progress !== null && isP2codeUpdateRunning(progress.phase);
-    progress = result;
-    input.onProgress(result);
-    if (result.phase === "failed" || (wasRunning && result.phase === "done")) {
+    if (disposed) return;
+    const wasRunning = snapshot.progress !== null && isP2codeUpdateRunning(snapshot.progress.phase);
+    const running = isP2codeUpdateRunning(result.phase);
+    if (running) storage.remove(REPORTED_FAILURE_KEY);
+    setSnapshot(running ? { progress: result, checked: null } : { progress: result });
+    if (result.phase === "failed") {
+      const key = failureKey(result);
+      if (storage.get(REPORTED_FAILURE_KEY) === key) return;
+      storage.set(REPORTED_FAILURE_KEY, key);
+      input.onComplete?.(result);
+    } else if (wasRunning && result.phase === "done") {
       input.onComplete?.(result);
     }
   };
+
   const clearTimer = () => {
     clearTimeout(timer);
     timer = undefined;
   };
+
   const poll = async () => {
     if (disposed || !active || polling) return;
     clearTimer();
@@ -89,27 +176,77 @@ export function createP2codeUpdateWatcher(input: {
       () => void poll(),
       refreshRequested
         ? 0
-        : progress !== null && isP2codeUpdateRunning(progress.phase)
+        : snapshot.progress !== null && isP2codeUpdateRunning(snapshot.progress.phase)
           ? WATCH_INTERVAL_MS
           : DISCOVERY_INTERVAL_MS,
     );
   };
+
   const refresh = () => {
     if (disposed) return;
     clearTimer();
     refreshRequested = true;
     void poll();
   };
+
+  const adopt = (result: P2codeUpdateResult) => {
+    revision++;
+    publish(result);
+    refresh();
+  };
+
+  const start = () => {
+    starting ??= input
+      .call("start")
+      .then((result) => {
+        setSnapshot({ checked: null });
+        adopt(result);
+        return result;
+      })
+      .finally(() => {
+        starting = null;
+      });
+    return starting;
+  };
+
+  const check: P2codeUpdater["check"] = (options) => {
+    if (checking !== null) return checking;
+    setSnapshot({ checking: true });
+    checking = (async () => {
+      try {
+        const result = await input.call("check");
+        setSnapshot({ checked: result });
+        if (isP2codeUpdateRunning(result.phase)) adopt(result);
+        const outcome = resolveP2codeCheck(result);
+        if (
+          outcome.kind === "available" &&
+          options?.confirm !== undefined &&
+          !disposed &&
+          (await options.confirm(outcome.changes))
+        ) {
+          await start();
+        }
+        return outcome;
+      } finally {
+        checking = null;
+        setSnapshot({ checking: false });
+      }
+    })();
+    return checking;
+  };
+
   refresh();
+
   return {
-    refresh,
-    update(result: P2codeUpdateResult) {
-      if (disposed) return;
-      revision++;
-      publish(result);
-      refresh();
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
-    setActive(next: boolean) {
+    check,
+    start,
+    refresh,
+    setActive(next) {
       if (disposed || active === next) return;
       active = next;
       if (active) refresh();
@@ -118,55 +255,7 @@ export function createP2codeUpdateWatcher(input: {
     dispose() {
       disposed = true;
       clearTimer();
+      listeners.clear();
     },
   };
-}
-
-/**
- * Follows a started update to its end. Polling errors are expected while the server restarts
- * to install, so they only delay the next poll. Returns null when aborted or out of polls.
- */
-export async function watchP2codeUpdate(input: {
-  readonly call: P2codeUpdateCall;
-  readonly onProgress: (result: P2codeUpdateResult) => void;
-  readonly signal?: AbortSignal;
-  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
-}): Promise<P2codeUpdateResult | null> {
-  const wait = input.wait ?? waitFor;
-  const signal = input.signal ?? new AbortController().signal;
-  for (let poll = 0; poll < WATCH_MAX_POLLS; poll++) {
-    if (signal.aborted) return null;
-    const result = await input.call("status").catch(() => null);
-    if (signal.aborted) return null;
-    if (result !== null) {
-      input.onProgress(result);
-      if (!isP2codeUpdateRunning(result.phase)) return result;
-    }
-    await wait(WATCH_INTERVAL_MS, signal);
-  }
-  return null;
-}
-
-export async function attachP2codeUpdate(input: {
-  readonly call: P2codeUpdateCall;
-  readonly onProgress: (result: P2codeUpdateResult) => void;
-  readonly signal: AbortSignal;
-}): Promise<P2codeUpdateResult | null> {
-  const status = await input.call("status");
-  if (input.signal.aborted) return null;
-  input.onProgress(status);
-  return isP2codeUpdateRunning(status.phase) ? watchP2codeUpdate(input) : status;
-}
-
-function waitFor(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-  });
 }
