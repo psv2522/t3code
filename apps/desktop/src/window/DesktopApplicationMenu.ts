@@ -18,7 +18,6 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
-import { hasP2codeRepo } from "../p2code/hasP2codeRepo.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import { pickCustomFrontend } from "./DesktopFrontendPicker.ts";
@@ -155,23 +154,12 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
 
 const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
-  const electronDialog = yield* ElectronDialog.ElectronDialog;
   const disabledReason = yield* updates.disabledReason;
-  if (Option.isSome(disabledReason) && (yield* Effect.promise(hasP2codeRepo))) {
-    yield* dispatchMenuAction("p2code-check-for-updates");
-    return;
-  }
   if (Option.isSome(disabledReason)) {
     yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
       disabledReason: disabledReason.value,
     });
-    yield* electronDialog.showMessageBox({
-      type: "info",
-      title: m(msg("Updates unavailable")),
-      message: m(msg("Automatic updates are not available right now.")),
-      detail: disabledReason.value,
-      buttons: [m(msg("OK"))],
-    });
+    yield* dispatchMenuAction("p2code-check-for-updates");
     return;
   }
 

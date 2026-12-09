@@ -1,11 +1,10 @@
-import type { P2codeUpdateResult } from "@t3tools/contracts";
-import { describe, expect, it, vi } from "vite-plus/test";
+import type { P2codeUpdateAction, P2codeUpdateResult } from "@t3tools/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  attachP2codeUpdate,
-  createP2codeUpdateWatcher,
+  createP2codeUpdater,
   resolveP2codeCheck,
-  watchP2codeUpdate,
+  type P2codeUpdaterStorage,
 } from "./p2codeUpdate.ts";
 
 const result = (overrides: Partial<P2codeUpdateResult>): P2codeUpdateResult => ({
@@ -19,79 +18,209 @@ const result = (overrides: Partial<P2codeUpdateResult>): P2codeUpdateResult => (
   ...overrides,
 });
 
-describe("createP2codeUpdateWatcher", () => {
-  it("discovers an update after an idle check and follows it at the running interval", async () => {
-    vi.useFakeTimers();
-    const replies = [result({}), result({ phase: "building" }), result({ phase: "done" })];
-    const call = vi.fn(async () => replies.shift() ?? result({}));
-    const seen: string[] = [];
-    const completed: string[] = [];
-    const watcher = createP2codeUpdateWatcher({
-      call,
-      onProgress: (status) => seen.push(status.phase),
-      onComplete: (status) => completed.push(status.phase),
+function fakeServer(
+  replies: Partial<Record<P2codeUpdateAction, Array<P2codeUpdateResult | Error>>>,
+) {
+  const calls: P2codeUpdateAction[] = [];
+  const call = vi.fn(async (action: P2codeUpdateAction) => {
+    calls.push(action);
+    const reply = replies[action]?.shift() ?? result({});
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+  return { call, calls };
+}
+
+function memoryStorage(): P2codeUpdaterStorage & { values: Map<string, string> } {
+  const values = new Map<string, string>();
+  return {
+    values,
+    get: (key) => values.get(key) ?? null,
+    set: (key, value) => void values.set(key, value),
+    remove: (key) => void values.delete(key),
+  };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("createP2codeUpdater", () => {
+  it("checks, starts after confirmation, follows the update through a restart, and completes", async () => {
+    const server = fakeServer({
+      check: [result({ upstreamCommits: 2 })],
+      start: [result({ phase: "syncing" })],
+      status: [
+        result({}),
+        result({ phase: "building" }),
+        result({ phase: "installing" }),
+        new Error("socket closed"),
+        result({ phase: "done", message: "Updated" }),
+      ],
+    });
+    const completed: P2codeUpdateResult[] = [];
+    const updater = createP2codeUpdater({
+      call: server.call,
+      onComplete: (status) => completed.push(status),
     });
     try {
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(call).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(seen).toEqual(["idle", "building"]);
+      await vi.advanceTimersByTimeAsync(0);
+      const confirm = vi.fn(async () => true);
+      const outcome = await updater.check({ confirm });
+      expect(outcome).toEqual({ kind: "available", changes: ["2 new upstream commits"] });
+      expect(confirm).toHaveBeenCalledWith(["2 new upstream commits"]);
+      expect(updater.getSnapshot()).toMatchObject({
+        progress: { phase: "building" },
+        checked: null,
+        checking: false,
+      });
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(seen).toEqual(["idle", "building", "done"]);
-      expect(completed).toEqual(["done"]);
-      watcher.dispose();
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(call).toHaveBeenCalledTimes(3);
+      expect(updater.getSnapshot().progress?.phase).toBe("installing");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(updater.getSnapshot().progress?.phase).toBe("installing");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(updater.getSnapshot().progress?.phase).toBe("done");
+      expect(completed.map((status) => status.message)).toEqual(["Updated"]);
+      expect(server.calls).toEqual([
+        "status",
+        "check",
+        "start",
+        "status",
+        "status",
+        "status",
+        "status",
+      ]);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(server.calls).toHaveLength(7);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(server.calls).toHaveLength(8);
     } finally {
-      watcher.dispose();
-      vi.useRealTimers();
+      updater.dispose();
     }
   });
 
-  it("pauses in the background, refreshes on resume, and ignores a disposed request", async () => {
-    vi.useFakeTimers();
+  it("does not start when the owner declines", async () => {
+    const server = fakeServer({ check: [result({ localChanges: true })] });
+    const updater = createP2codeUpdater({ call: server.call });
+    try {
+      const outcome = await updater.check({ confirm: async () => false });
+      expect(outcome.kind).toBe("available");
+      expect(server.calls).not.toContain("start");
+      expect(updater.getSnapshot().checked?.localChanges).toBe(true);
+    } finally {
+      updater.dispose();
+    }
+  });
+
+  it("attaches to an update that is already running when checked", async () => {
+    const server = fakeServer({
+      status: [result({}), result({ phase: "conflict", threadId: "thread-1" })],
+      check: [result({ phase: "building", upstreamCommits: 3 })],
+    });
+    const updater = createP2codeUpdater({ call: server.call });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const confirm = vi.fn(async () => true);
+      expect(await updater.check({ confirm })).toEqual({ kind: "running" });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(updater.getSnapshot().progress?.phase).toBe("building");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updater.getSnapshot().progress?.threadId).toBe("thread-1");
+    } finally {
+      updater.dispose();
+    }
+  });
+
+  it("runs one check and one start at a time", async () => {
+    const pending = Promise.withResolvers<P2codeUpdateResult>();
+    const call = vi.fn(async (action: P2codeUpdateAction) =>
+      action === "status" ? result({}) : pending.promise,
+    );
+    const updater = createP2codeUpdater({ call, active: false });
+    try {
+      const first = updater.check();
+      const second = updater.check();
+      expect(updater.getSnapshot().checking).toBe(true);
+      pending.resolve(result({ dirty: true }));
+      expect(await first).toEqual({ kind: "dirty" });
+      expect(await second).toEqual({ kind: "dirty" });
+      expect(updater.getSnapshot().checking).toBe(false);
+      await Promise.all([updater.start(), updater.start()]);
+      expect(call.mock.calls.map(([action]) => action)).toEqual(["check", "start"]);
+    } finally {
+      updater.dispose();
+    }
+  });
+
+  it("reports a failure once, even across updaters sharing storage, and again after a rerun", async () => {
+    const storage = memoryStorage();
+    const failed = result({ phase: "failed", message: "Build failed" });
+    const completed: string[] = [];
+    const first = createP2codeUpdater({
+      call: fakeServer({ status: [failed, failed] }).call,
+      storage,
+      onComplete: (status) => completed.push(status.message ?? ""),
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    first.dispose();
+    expect(completed).toEqual(["Build failed"]);
+
+    const second = createP2codeUpdater({
+      call: fakeServer({
+        status: [failed, result({ phase: "building" }), failed],
+      }).call,
+      storage,
+      onComplete: (status) => completed.push(status.message ?? ""),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(completed).toEqual(["Build failed"]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(storage.values.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(completed).toEqual(["Build failed", "Build failed"]);
+    } finally {
+      second.dispose();
+    }
+  });
+
+  it("pauses while inactive, refreshes on resume, and ignores replies after dispose", async () => {
     const pending = Promise.withResolvers<P2codeUpdateResult>();
     const call = vi.fn(() => pending.promise);
-    const onProgress = vi.fn();
-    const watcher = createP2codeUpdateWatcher({ call, onProgress, active: false });
-    try {
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(call).not.toHaveBeenCalled();
-      watcher.setActive(true);
-      watcher.refresh();
-      expect(call).toHaveBeenCalledTimes(1);
-      watcher.dispose();
-      pending.resolve(result({ phase: "building" }));
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(onProgress).not.toHaveBeenCalled();
-      expect(call).toHaveBeenCalledTimes(1);
-    } finally {
-      watcher.dispose();
-      vi.useRealTimers();
-    }
+    const listener = vi.fn();
+    const updater = createP2codeUpdater({ call, active: false });
+    updater.subscribe(listener);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(call).not.toHaveBeenCalled();
+    updater.setActive(true);
+    expect(call).toHaveBeenCalledTimes(1);
+    updater.dispose();
+    pending.resolve(result({ phase: "building" }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(listener).not.toHaveBeenCalled();
+    expect(updater.getSnapshot().progress).toBeNull();
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a late status response from overwriting a newly started update", async () => {
-    vi.useFakeTimers();
+  it("keeps a late status reply from overwriting a newly started update", async () => {
     const pending = Promise.withResolvers<P2codeUpdateResult>();
     const call = vi
-      .fn<() => Promise<P2codeUpdateResult>>()
+      .fn<(action: P2codeUpdateAction) => Promise<P2codeUpdateResult>>()
       .mockImplementationOnce(() => pending.promise)
       .mockImplementation(async () => result({ phase: "building" }));
-    const seen: string[] = [];
-    const watcher = createP2codeUpdateWatcher({
-      call,
-      onProgress: (status) => seen.push(status.phase),
-    });
+    const updater = createP2codeUpdater({ call });
     try {
-      watcher.update(result({ phase: "building" }));
+      await updater.start();
       pending.resolve(result({}));
       await vi.advanceTimersByTimeAsync(1);
-      expect(seen).toEqual(["building", "building"]);
-      expect(call).toHaveBeenCalledTimes(2);
+      expect(updater.getSnapshot().progress?.phase).toBe("building");
+      expect(call).toHaveBeenCalledTimes(3);
     } finally {
-      watcher.dispose();
-      vi.useRealTimers();
+      updater.dispose();
     }
   });
 });
@@ -124,91 +253,5 @@ describe("resolveP2codeCheck", () => {
         kind: "running",
       });
     }
-  });
-});
-
-describe("watchP2codeUpdate", () => {
-  it("rides out polling errors while the server restarts, then returns the final state", async () => {
-    const replies: Array<P2codeUpdateResult | Error> = [
-      result({ phase: "building" }),
-      result({ phase: "installing" }),
-      new Error("socket closed"),
-      new Error("socket closed"),
-      result({ phase: "done", message: "Updated" }),
-    ];
-    const seen: Array<string> = [];
-    const final = await watchP2codeUpdate({
-      call: async () => {
-        const reply = replies.shift();
-        if (reply === undefined) throw new Error("polled past the end");
-        if (reply instanceof Error) throw reply;
-        return reply;
-      },
-      onProgress: (progress) => seen.push(progress.phase),
-      signal: new AbortController().signal,
-      wait: async () => undefined,
-    });
-    expect(final?.phase).toBe("done");
-    expect(seen).toEqual(["building", "installing", "done"]);
-  });
-
-  it("keeps following the update through a fix thread and its resumed run", async () => {
-    const replies = [
-      result({ phase: "syncing" }),
-      result({ phase: "conflict", threadId: "thread-1" }),
-      result({ phase: "syncing" }),
-      result({ phase: "installing" }),
-      result({ phase: "done" }),
-    ];
-    const seen: Array<string> = [];
-    const final = await watchP2codeUpdate({
-      call: async () => replies.shift() ?? result({ phase: "failed" }),
-      onProgress: (progress) => seen.push(progress.phase),
-      signal: new AbortController().signal,
-      wait: async () => undefined,
-    });
-    expect(final?.phase).toBe("done");
-    expect(seen).toEqual(["syncing", "conflict", "syncing", "installing", "done"]);
-  });
-
-  it("returns null once aborted", async () => {
-    const controller = new AbortController();
-    const final = await watchP2codeUpdate({
-      call: async () => {
-        controller.abort();
-        return result({ phase: "building" });
-      },
-      onProgress: () => undefined,
-      signal: controller.signal,
-      wait: async () => undefined,
-    });
-    expect(final).toBeNull();
-  });
-});
-
-describe("attachP2codeUpdate", () => {
-  it("attaches only to a running update and reports its terminal state", async () => {
-    const replies = [result({ phase: "building" }), result({ phase: "done" })];
-    const seen: string[] = [];
-    const final = await attachP2codeUpdate({
-      call: async () => replies.shift() ?? result({ phase: "failed" }),
-      onProgress: (progress) => seen.push(progress.phase),
-      signal: new AbortController().signal,
-    });
-    expect(final?.phase).toBe("done");
-    expect(seen).toEqual(["building", "done"]);
-  });
-  it("returns a failure without watching", async () => {
-    let calls = 0;
-    const final = await attachP2codeUpdate({
-      call: async () => {
-        calls++;
-        return result({ phase: "failed" });
-      },
-      onProgress: () => undefined,
-      signal: new AbortController().signal,
-    });
-    expect(final?.phase).toBe("failed");
-    expect(calls).toBe(1);
   });
 });
