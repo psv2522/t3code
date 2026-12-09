@@ -57,19 +57,19 @@ const ProjectionWithEncodedRows = OrchestrationV2ThreadProjectionJson.mapFields(
   turnItems: EncodedRows,
   visibleTurnItems: EncodedRows,
 }));
+const withEncodedRows = <Fields extends Schema.Struct.Fields>(
+  fields: Fields,
+): Omit<Fields, "projection"> & { readonly projection: typeof ProjectionWithEncodedRows } => ({
+  ...fields,
+  projection: ProjectionWithEncodedRows,
+});
 const FullEnvelope = StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
   ...fields,
-  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-    ...snapshotFields,
-    projection: ProjectionWithEncodedRows,
-  })),
+  snapshot: fields.snapshot.mapFields(withEncodedRows),
 }));
 const CompactEnvelope = StoredCompactThreadSnapshot.mapFields((fields) => ({
   ...fields,
-  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-    ...snapshotFields,
-    projection: ProjectionWithEncodedRows,
-  })),
+  snapshot: fields.snapshot.mapFields(withEncodedRows),
 }));
 const encodeFullEnvelope = Schema.encodeEffect(Schema.fromJsonString(FullEnvelope));
 const encodeCompactEnvelope = Schema.encodeEffect(Schema.fromJsonString(CompactEnvelope));

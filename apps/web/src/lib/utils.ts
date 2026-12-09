@@ -1,4 +1,3 @@
-export { cn } from "./classNames";
 import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { normalizeSearchText } from "@t3tools/shared/searchRanking";
@@ -7,6 +6,7 @@ import { mSource, msg } from "gt-react";
 import { DraftId } from "../draftId";
 import type { MessageResolver } from "../i18n/messages";
 
+export { cn } from "./classNames";
 export { isMacPlatform, normalizeSearchText };
 
 export function isWindowsPlatform(platform: string): boolean {

@@ -887,6 +887,12 @@ export const make = Effect.gen(function* () {
           onTrigger,
           onFailure,
           macModifierShortcutHelper,
+          (error) =>
+            void runPromise(
+              Effect.logWarning("Snapshot shortcut helper failed to start; using osascript.", {
+                error,
+              }),
+            ),
         )
       : startGlobalShiftShortcutProcess(shiftShortcutWorkerPath, modifier, onTrigger, onFailure);
 

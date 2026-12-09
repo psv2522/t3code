@@ -80,7 +80,7 @@ export function replaceProjectionArrayItem<T>(
   const owned = batchArrays?.get(items);
   if (owned !== undefined) {
     (items as Array<T>)[index] = item;
-    owned?.indices.add(index);
+    if (owned) owned.indices.add(index);
     return items;
   }
   const next = items.slice();

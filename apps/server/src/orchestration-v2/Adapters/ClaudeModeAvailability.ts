@@ -37,6 +37,7 @@ const decodeClaudeBypassSettings = Schema.decodeUnknownEffect(
   fromLenientJson(ClaudeBypassSettings),
 );
 const decodeClaudeLaunchArgBypassSettings = Schema.decodeUnknownEffect(ClaudeBypassSettings);
+const EMPTY_BYPASS_SETTINGS: typeof ClaudeBypassSettings.Type = {};
 
 export function claudeSdkBypassSettings(settings: typeof ClaudeBypassSettings.Type) {
   const { disableAutoMode, permissions, ...rest } = settings;
@@ -98,11 +99,11 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapter.resolveMod
       fileSystem.readFileString(filePath).pipe(
         Effect.flatMap((text) =>
           emptyIsUnset && text.trim() === ""
-            ? Effect.succeed({} as typeof ClaudeBypassSettings.Type)
+            ? Effect.succeed(EMPTY_BYPASS_SETTINGS)
             : decodeClaudeBypassSettings(text),
         ),
         Effect.catchReason("PlatformError", "NotFound", () =>
-          Effect.succeed({} as typeof ClaudeBypassSettings.Type),
+          Effect.succeed(EMPTY_BYPASS_SETTINGS),
         ),
       );
     // resolveSettings does not initialize remote-cache eligibility in the SDK host.

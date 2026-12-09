@@ -5704,9 +5704,7 @@ function providerFailureFromResult(
                 message.result,
               ),
           receivedAt,
-        ) ??
-        proxyCooldownResetAt(message.result, receivedAt) ??
-        undefined)
+        ) ?? proxyCooldownResetAt(receivedAt, message.result))
       : undefined;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,

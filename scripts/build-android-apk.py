@@ -112,11 +112,10 @@ def send_apk(apk, gradle_apk, destination, cache_dir, target):
 
 def native_environment(env):
     keys = {'APP_VARIANT', 'NODE_ENV', 'JAVA_HOME', 'MOBILE_VERSION_POLICY',
-            'T3_SHOWCASE_CAPTURE_BUILD', 'CMAKE_VERSION', 'CI'}
+            'T3_SHOWCASE_CAPTURE_BUILD', 'CMAKE_VERSION', 'CI', 'T3CODE_RELAY_URL'}
     prefixes = ('EXPO_', 'ANDROID_', 'T3CODE_MOBILE_', 'T3CODE_CLERK_',
                 'T3CODE_ANDROID_', 'T3CODE_IOS_', 'T3CODE_FEATURE_',
                 'VITE_CLERK_', 'VITE_T3CODE_RELAY_', 'ORG_GRADLE_PROJECT_')
-    keys.add('T3CODE_RELAY_URL')
     return {key: value for key, value in env.items() if key in keys or key.startswith(prefixes)}
 
 
@@ -387,7 +386,7 @@ def main():
     started = time.monotonic()
     builder_sha = file_sha(Path(__file__))
     memory_bytes = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
-    print(f'Host RAM: {memory_bytes / 2**30:.1f} GiB; Gradle: 2 workers, 3 GiB heap', flush=True)
+    print(f'Host RAM: {memory_bytes / 2**30:.1f} GiB; Gradle: {build_parallelism()} workers, 6 GiB heap', flush=True)
     if memory_bytes < 16 * 2**30:
         print('Warning: builds can approach 12–14 GiB total memory; avoid competing workloads', flush=True)
     state = args.state_dir.expanduser().resolve()
@@ -409,8 +408,8 @@ def main():
         env['PATH'] = str(Path(env['JAVA_HOME']) / 'bin') + os.pathsep + env['PATH']
     java = subprocess.run(
         ['java', '-version'], env=env, capture_output=True, text=True, check=True).stderr.strip()
-    require(re.search(r'version "(\d+)', java) and int(re.search(r'version "(\d+)', java)[1]) >= 17,
-            'JDK 17 or later is required')
+    java_major = re.search(r'version "(\d+)', java)
+    require(java_major and int(java_major[1]) >= 17, 'JDK 17 or later is required')
     sdk_value = args.sdk or env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT')
     require(sdk_value, 'Set --sdk or ANDROID_HOME to an installed Android SDK')
     sdk = Path(sdk_value).expanduser().resolve()

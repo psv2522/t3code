@@ -1,29 +1,30 @@
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-const isProxyCooldown = Schema.is(
-  Schema.Struct({
-    error: Schema.Struct({ code: Schema.Literal("model_cooldown"), reset_seconds: Schema.Number }),
-  }),
+const decodeProxyCooldown = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        code: Schema.Literal("model_cooldown"),
+        reset_seconds: Schema.Number,
+      }),
+    }),
+  ),
 );
 
 export function proxyCooldownResetAt(
-  message: string | undefined,
   now: DateTime.Utc,
-): string | null {
-  if (!message) return null;
-  try {
-    const body: unknown = JSON.parse(extractJsonObject(message));
-    if (
-      !isProxyCooldown(body) ||
-      !Number.isSafeInteger(body.error.reset_seconds) ||
-      body.error.reset_seconds <= 0
-    )
-      return null;
-    const resetMs = DateTime.toEpochMillis(now) + body.error.reset_seconds * 1000;
-    return resetMs < 8.64e15 ? DateTime.formatIso(DateTime.makeUnsafe(resetMs)) : null;
-  } catch {
-    return null;
+  ...messages: ReadonlyArray<string | null | undefined>
+): string | undefined {
+  for (const message of messages) {
+    if (!message) continue;
+    const seconds = Option.getOrUndefined(decodeProxyCooldown(extractJsonObject(message)))?.error
+      .reset_seconds;
+    if (seconds === undefined || !Number.isSafeInteger(seconds) || seconds <= 0) continue;
+    const resetMs = DateTime.toEpochMillis(now) + seconds * 1000;
+    if (resetMs < 8.64e15) return DateTime.formatIso(DateTime.makeUnsafe(resetMs));
   }
+  return undefined;
 }

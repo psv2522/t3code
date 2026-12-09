@@ -6272,9 +6272,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             if (!payload.willRetry) {
               const resetAt = codexUsageLimitError(notificationCode, payload.error.codexErrorInfo)
                 ? (proxyCooldownResetAt(
-                    payload.error.additionalDetails ?? payload.error.message,
                     yield* DateTime.now,
-                  ) ?? proxyCooldownResetAt(payload.error.message, yield* DateTime.now))
+                    payload.error.additionalDetails,
+                    payload.error.message,
+                  ) ?? null)
                 : null;
               context.latestProviderFailure = {
                 nativeMessage: payload.error.message,
@@ -6331,8 +6332,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     : "provider_error",
                 retryable: true,
                 resetAt: codexUsageLimitError(code, payload.error.codexErrorInfo)
-                  ? (proxyCooldownResetAt(additionalDetails, updatedAt) ??
-                    proxyCooldownResetAt(payload.error.message, updatedAt))
+                  ? (proxyCooldownResetAt(updatedAt, additionalDetails, payload.error.message) ??
+                    null)
                   : null,
               }),
               payload.error,
@@ -7711,8 +7712,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           failure.resetAt ??
                           (codexUsageLimitError(failureCode ?? null, input.failureErrorInfo)
                             ? proxyCooldownResetAt(
-                                input.failureMessage ?? failure.message,
                                 yield* DateTime.now,
+                                input.failureMessage ?? failure.message,
                               )
                             : null) ??
                           failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {

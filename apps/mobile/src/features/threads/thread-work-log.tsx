@@ -680,12 +680,10 @@ function ThreadReasoningGroup(props: {
     const state = listRef.current?.getState();
     if (!state) return;
     handleMetricsChange();
-    const stop = state.listen("totalSize", handleMetricsChange);
-    return stop;
+    return state.listen("totalSize", handleMetricsChange);
   }, [handleMetricsChange]);
   const renderItem = ({ item }: { item: ThreadFeedActivity }) => (
     <ThreadReasoningGroupEntry
-      key={item.id}
       row={item}
       detailRef={props.detailRef}
       environmentId={props.environmentId}

@@ -644,26 +644,17 @@ export function shouldPublishShellApplicationEvent(
  * of a shell, so once a shell has counted the item, further tokens cannot change it.
  */
 function tokenStreamKey(event: OrchestrationV2StoredEvent["event"]): string | undefined {
-  const payload = event.payload as
-    | {
-        readonly id?: string;
-        readonly type?: string;
-        readonly role?: string;
-        readonly streaming?: boolean;
-      }
-    | undefined;
-  if (payload?.streaming !== true || payload.id === undefined) return undefined;
   if (event.type === "message.updated") {
-    return payload.role === "assistant" ? `message:${payload.id}` : undefined;
+    const { payload } = event;
+    return payload?.streaming && payload.role === "assistant" ? `message:${payload.id}` : undefined;
   }
-  if (
-    event.type === "turn-item.updated" &&
-    (payload.type === "assistant_message" || payload.type === "reasoning") &&
-    !turnItemCanChangeUserWait(event.payload)
-  ) {
-    return `item:${payload.id}`;
-  }
-  return undefined;
+  if (event.type !== "turn-item.updated") return undefined;
+  const { payload } = event;
+  return (payload?.type === "assistant_message" || payload?.type === "reasoning") &&
+    payload.streaming &&
+    !turnItemCanChangeUserWait(payload)
+    ? `item:${payload.id}`
+    : undefined;
 }
 
 const COUNTER_ONLY_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
@@ -679,7 +670,7 @@ const COUNTER_ONLY_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
  */
 function isCounterOnlyEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
   if (event.type !== "turn-item.updated") return false;
-  const type = (event.payload as { readonly type?: string } | undefined)?.type;
+  const type = event.payload?.type;
   return type !== undefined && COUNTER_ONLY_TURN_ITEM_TYPES.has(type);
 }
 
@@ -705,10 +696,10 @@ function tokenStreamsOf(key: string | undefined) {
   return key === undefined ? {} : { tokenStreams: [key] };
 }
 
-export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
-  events: ReadonlyArray<A>,
-): ReadonlyArray<A> {
-  const latestByAggregate = new Map<string, A>();
+export function coalesceShellApplicationEvents(
+  events: ReadonlyArray<ShellApplicationEvent>,
+): ReadonlyArray<ShellApplicationEvent> {
+  const latestByAggregate = new Map<string, ShellApplicationEvent>();
   // A shell refetch can be skipped only when every event it stands for was a token or counter update.
   const tokenStreams = new Map<string, Set<string> | null>();
   const counterOnly = new Set<string>();
@@ -720,8 +711,8 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
     const previous = latestByAggregate.get(key);
     if (!("aggregateKind" in stored)) {
       const tokens = tokenStreams.get(key);
-      const own = "tokenStreams" in stored ? stored.tokenStreams : undefined;
-      const counter = "counterOnly" in stored && stored.counterOnly === true;
+      const own = stored.tokenStreams;
+      const counter = stored.counterOnly === true;
       if ((own === undefined && !counter) || tokens === null) {
         tokenStreams.set(key, null);
         counterOnly.delete(key);
@@ -742,20 +733,13 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
   return Array.from(latestByAggregate, ([key, stored]) => {
     if ("aggregateKind" in stored) return stored;
     const tokens = tokenStreams.get(key);
-    const {
-      tokenStreams: _own,
-      counterOnly: _counter,
-      ...rest
-    } = stored as typeof stored & {
-      readonly tokenStreams?: ReadonlyArray<string>;
-      readonly counterOnly?: true;
-    };
-    if (!tokens) return rest as A;
+    const { tokenStreams: _own, counterOnly: _counter, ...rest } = stored;
+    if (!tokens) return rest;
     return {
       ...rest,
       ...(tokens.size > 0 || !counterOnly.has(key) ? { tokenStreams: [...tokens] } : {}),
       ...(counterOnly.has(key) ? { counterOnly: true as const } : {}),
-    } as A;
+    };
   }).sort((left, right) => left.sequence - right.sequence);
 }
 
@@ -776,7 +760,7 @@ function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): voi
  * thread reads the shell and refreshes what the gate holds.
  */
 export function makeTokenStreamGate() {
-  const known = new Set<string>();
+  const known = new Map<string, true>();
   const shells = new Map<
     OrchestrationV2ThreadShell["id"],
     { readonly shell: OrchestrationV2ThreadShell; readonly readAt: number }
@@ -818,9 +802,7 @@ export function makeTokenStreamGate() {
         MAX_CACHED_SHELLS,
       );
       for (const token of stored.tokenStreams ?? []) {
-        known.delete(token);
-        known.add(token);
-        if (known.size > MAX_TRACKED_TOKEN_STREAMS) known.delete(known.values().next().value!);
+        remember(known, token, true, MAX_TRACKED_TOKEN_STREAMS);
       }
     },
   };
