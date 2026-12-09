@@ -94,7 +94,6 @@ import {
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
-  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
@@ -175,7 +174,6 @@ import * as GuestShareService from "./guest/GuestShareService.ts";
 import {
   applyShellStreamWireOptions,
   bufferShellLiveStream,
-  coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
   loadOlderSettledThreadsPage,
@@ -186,8 +184,6 @@ import {
   shellStreamItemsFromInitialSnapshot,
   loadSubscriberShellSnapshot,
   planShellResume,
-  makeSharedShellCache,
-  makeTokenStreamGate,
   resumeIdentityRoots,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
@@ -196,6 +192,7 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
+import { makeShellReadPlanner } from "./orchestration-v2/ShellReadPlanner.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
@@ -1764,36 +1761,21 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       });
     });
 
-    const tokenGate = makeTokenStreamGate();
-    const sharedShells = makeSharedShellCache(threadManagement);
+    const shellReads = makeShellReadPlanner(threadManagement);
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
-      const coalesced = coalesceShellApplicationEvents(events);
-      const now = yield* Clock.currentTimeMillis;
-      const known = new Map<string, OrchestrationV2ThreadShell | null>();
-      const unread: Array<ThreadId> = [];
-      for (const stored of coalesced) {
-        if ("aggregateKind" in stored) continue;
-        const threadId = stored.event.threadId;
-        const gated = tokenGate.shellFor(stored, now);
-        if (gated !== undefined) {
-          known.set(threadId, gated);
-          continue;
-        }
-        const shared = sharedShells.get(threadId, stored.sequence, now);
-        if (shared !== undefined) {
-          known.set(threadId, shared.shell);
-          tokenGate.record(stored, shared.shell, now);
-        } else {
-          unread.push(threadId);
-        }
-      }
+      const {
+        events: coalesced,
+        unread: threadIds,
+        answered,
+        settle,
+      } = shellReads.plan(events, yield* Clock.currentTimeMillis);
       // A failed batch can't name its thread, so the scalar reads below report which one is bad.
       const batch =
-        unread.length > 1
+        threadIds.length > 1
           ? yield* threadManagement
-              .getShellSnapshot({ threadIds: unread })
+              .getShellSnapshot({ threadIds })
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const batchedShells =
@@ -1812,15 +1794,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               return yield* projectItem(stored);
             }
             const threadId = stored.event.threadId;
-            if (known.has(threadId)) {
-              return shellStreamItemFromThreadShell({ stored, shell: known.get(threadId) ?? null });
-            }
+            const held = answered(threadId);
+            if (held !== undefined) return shellStreamItemFromThreadShell({ stored, shell: held });
             const shell =
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
-            sharedShells.set(threadId, stored.sequence, now, shell);
-            tokenGate.record(stored, shell, now);
+            settle(stored, shell);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
@@ -1839,7 +1819,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         toShellStream(
           applicationEvents.streamProjectedApplicationEvents({
             afterSequence,
-            project: toShellApplicationEvent,
+            project: shellReads.project,
             filter: filterSubagentTranscript,
           }),
         ),
