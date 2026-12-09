@@ -1414,7 +1414,7 @@ describe("PreviewManager", () => {
           yield* manager.setMainWindow({
             isDestroyed: () => false,
             once: vi.fn(),
-            webContents: { setBackgroundThrottling: hostThrottling },
+            webContents: { setBackgroundThrottling: hostThrottling, isDestroyed: () => false },
           } as never);
           const one = yield* capture.pipe(Effect.forkChild({ startImmediately: true }));
           const two = yield* capture.pipe(Effect.forkChild({ startImmediately: true }));
@@ -1483,7 +1483,7 @@ describe("PreviewManager", () => {
         yield* manager.setMainWindow({
           isDestroyed: () => false,
           once: vi.fn(),
-          webContents: { setBackgroundThrottling },
+          webContents: { setBackgroundThrottling, isDestroyed: () => false },
         } as never);
 
         yield* manager.startRecording("tab_capture_throttling_1");
@@ -1616,12 +1616,13 @@ describe("PreviewManager", () => {
         expect(yield* Queue.take(capturing)).toBe(true);
         // A locked or covered window paints a guest it had hidden only while unthrottled.
         expect(windowThrottling.mock.calls).toEqual([[false]]);
-        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false]]);
+        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [false]]);
         yield* manager.setCaptureDrawn("tab_1", true);
         screenshot.resolve({ data: "" });
         expect(yield* Queue.take(capturing)).toBe(false);
         expect(windowThrottling.mock.calls).toEqual([[false], [true]]);
-        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+        // The server tab's own hold keeps its timers running once the capture lets go.
+        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [false], [false]]);
         // Navigating kept the size, so the next change is the next size.
         yield* viewerSize({ width: 1000, height: 700 });
         expect(yield* Queue.take(sizes)).toEqual({ width: 1000, height: 700 });
