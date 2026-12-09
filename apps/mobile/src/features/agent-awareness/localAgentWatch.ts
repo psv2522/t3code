@@ -2,28 +2,16 @@ import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections
 import type { EnvironmentId, OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { AppState, Platform } from "react-native";
+import { AppState } from "react-native";
 
-import {
-  isBackgroundWatchActive,
-  nudgeConnections,
-  setBackgroundWatchActive,
-} from "../../connection/background-watch";
+import { backgroundWatch } from "../../connection/background-watch";
 import { environmentCatalog } from "../../connection/catalog";
-import { subscribeAppActiveDeferred } from "../../lib/appState";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { environmentShell } from "../../state/shell";
 import { environmentConnectedAtom } from "../../state/use-remote-environment-registry";
-import {
-  onAndroidBackgroundWatchTick,
-  setAndroidLocalUpdatesEnabled,
-  showAndroidLocalActivity,
-  startAndroidBackgroundWatch,
-  stopAndroidBackgroundWatch,
-  supportsAndroidBackgroundWatch,
-} from "./androidNotifications";
+import { setAndroidLocalUpdatesEnabled, showAndroidLocalActivity } from "./androidNotifications";
 import {
   advanceLocalActivityWatch,
   buildLocalActivityPayload,
@@ -69,12 +57,6 @@ function startWatching(): () => void {
   let scheduled = false;
   let foregroundTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
-
-  const ensureService = () => {
-    if (!isBackgroundWatchActive() && startAndroidBackgroundWatch()) {
-      setBackgroundWatchActive(true);
-    }
-  };
 
   const process = () => {
     scheduled = false;
@@ -151,22 +133,17 @@ function startWatching(): () => void {
     queueMicrotask(process);
   };
 
-  ensureService();
+  backgroundWatch.start({ shouldNudge: hasDisconnectedEnvironment });
   const unsubscribes = [
     appAtomRegistry.subscribe(shellSnapshotsAtom, schedule),
     appAtomRegistry.subscribe(environmentServerConfigsAtom, schedule),
     subscribeAgentAwarenessRegistrationStatus(schedule),
-    subscribeAppActiveDeferred(ensureService),
     (() => {
       const subscription = AppState.addEventListener("change", (appState) => {
         if (appState !== "active") flush();
       });
       return () => subscription.remove();
     })(),
-    // JS timers do not fire in the background with the screen off, so this native tick is the only clock.
-    onAndroidBackgroundWatchTick(() => {
-      if (AppState.currentState !== "active" && hasDisconnectedEnvironment()) nudgeConnections();
-    }),
   ];
   schedule();
 
@@ -174,15 +151,14 @@ function startWatching(): () => void {
     disposed = true;
     clearTimeout(foregroundTimer);
     for (const unsubscribe of unsubscribes) unsubscribe();
-    stopAndroidBackgroundWatch();
-    setBackgroundWatchActive(false);
+    backgroundWatch.stop();
     setAndroidLocalUpdatesEnabled(false);
   };
 }
 
 /** Runs only while the "Background updates" preference is on. */
 export function installLocalAgentWatch(): () => void {
-  if (Platform.OS !== "android" || !supportsAndroidBackgroundWatch()) return () => {};
+  if (!backgroundWatch.supported) return () => {};
   let stopWatching: (() => void) | null = null;
   const unsubscribe = appAtomRegistry.subscribe(
     mobilePreferencesAtom,

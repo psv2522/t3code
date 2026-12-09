@@ -1,33 +1,30 @@
-type Listener = () => void;
+import { AppState, Platform } from "react-native";
 
-let active = false;
-const activeListeners = new Set<Listener>();
-const nudgeListeners = new Set<Listener>();
+import {
+  onAndroidBackgroundWatchTick,
+  startAndroidBackgroundWatch,
+  stopAndroidBackgroundWatch,
+  supportsAndroidBackgroundWatch,
+} from "../features/agent-awareness/androidNotifications";
+import { subscribeAppActiveDeferred } from "../lib/appState";
+import { isForegroundHandoffActive } from "../lib/foreground-handoff";
+import { createBackgroundWatch } from "./background-watch.logic";
 
-export function isBackgroundWatchActive(): boolean {
-  return active;
-}
-
-export function setBackgroundWatchActive(next: boolean): void {
-  if (active === next) return;
-  active = next;
-  for (const listener of activeListeners) listener();
-}
-
-export function subscribeBackgroundWatchActive(listener: Listener): () => void {
-  activeListeners.add(listener);
-  return () => {
-    activeListeners.delete(listener);
-  };
-}
-
-export function nudgeConnections(): void {
-  for (const listener of nudgeListeners) listener();
-}
-
-export function subscribeConnectionNudges(listener: Listener): () => void {
-  nudgeListeners.add(listener);
-  return () => {
-    nudgeListeners.delete(listener);
-  };
-}
+export const backgroundWatch = createBackgroundWatch(
+  {
+    supported: Platform.OS === "android" && supportsAndroidBackgroundWatch(),
+    start: startAndroidBackgroundWatch,
+    stop: stopAndroidBackgroundWatch,
+    onTick: onAndroidBackgroundWatchTick,
+  },
+  {
+    os: Platform.OS,
+    currentState: () => AppState.currentState,
+    onChange: (listener) => {
+      const subscription = AppState.addEventListener("change", listener);
+      return () => subscription.remove();
+    },
+    onSettledActive: subscribeAppActiveDeferred,
+    isHandoffActive: isForegroundHandoffActive,
+  },
+);
