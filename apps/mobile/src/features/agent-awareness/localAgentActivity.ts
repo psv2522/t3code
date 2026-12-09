@@ -5,9 +5,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { type AgentAwarenessPhase, projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
-import { msg } from "gt-react-native";
-
-import { m } from "../../i18n/messages";
+import { type M, mSource, msg } from "gt-react-native";
 
 import type { ThreadModelResolver } from "./threadModelDisplay";
 
@@ -60,7 +58,7 @@ function phasePriority(phase: AgentAwarenessPhase): number {
   return 3;
 }
 
-function statusForPhase(phase: AgentAwarenessPhase): string {
+function statusForPhase(phase: AgentAwarenessPhase, m: M): string {
   switch (phase) {
     case "waiting_for_approval":
       return m(msg({ context: "agent status" })`Approval`);
@@ -153,12 +151,12 @@ export function collectLocalActivityRows(
   return rows;
 }
 
-function alertFor(row: LocalActivityRow, now: number): LocalActivityAlert {
+function alertFor(row: LocalActivityRow, now: number, m: M): LocalActivityAlert {
   return {
     id: JSON.stringify([row.environmentId, row.threadId, row.phase, now]),
     group: JSON.stringify([row.environmentId, row.threadId]),
     title: row.threadTitle,
-    body: `${statusForPhase(row.phase)}: ${row.projectTitle}`,
+    body: `${statusForPhase(row.phase, m)}: ${row.projectTitle}`,
     path: row.deepLink,
   };
 }
@@ -171,6 +169,7 @@ export function advanceLocalActivityWatch(
   state: LocalActivityWatchState,
   rowsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<LocalActivityRow>>,
   now: number,
+  m: M = mSource,
 ): {
   readonly state: LocalActivityWatchState;
   readonly alerts: ReadonlyArray<LocalActivityAlert>;
@@ -194,7 +193,7 @@ export function advanceLocalActivityWatch(
       if (isTerminal(row.phase)) {
         const finishedNow = previous !== undefined && !isTerminal(previous);
         const finishedAt = finishedNow ? now : previousTerminalAt?.get(row.threadId);
-        if (finishedNow) alerts.push(alertFor(row, now));
+        if (finishedNow) alerts.push(alertFor(row, now, m));
         if (finishedAt !== undefined && now - finishedAt <= TERMINAL_TTL_MS) {
           nextTerminalAt.set(row.threadId, finishedAt);
           rows.push({ ...row, terminalAt: finishedAt });
@@ -208,7 +207,7 @@ export function advanceLocalActivityWatch(
         previous !== row.phase &&
         (previous !== undefined || previousPhases !== undefined)
       ) {
-        alerts.push(alertFor(row, now));
+        alerts.push(alertFor(row, now, m));
       }
     }
     phases.set(environmentId, nextPhases);
@@ -232,6 +231,7 @@ function expiresAt(row: LocalActivityCardRow): number {
 export function buildLocalActivityPayload(
   cardRows: ReadonlyArray<LocalActivityCardRow>,
   activeCount: number,
+  m: M = mSource,
 ): Record<string, string> {
   const active = cardRows.filter((row) => !isTerminal(row.phase));
   const byPriority = (a: LocalActivityCardRow, b: LocalActivityCardRow) =>
@@ -257,13 +257,13 @@ export function buildLocalActivityPayload(
     activity_active_count: String(activeCount),
     activity_attention_count: String(attentionCount),
     activity_body: hero
-      ? `${statusForPhase(hero.phase)}: ${clean(hero.threadTitle)} · ${clean(hero.projectTitle)}`
+      ? `${statusForPhase(hero.phase, m)}: ${clean(hero.threadTitle)} · ${clean(hero.projectTitle)}`
       : "",
     ...Object.fromEntries(
       rows.map((row, index) => [
         `activity_line_${index}`,
         [
-          statusForPhase(row.phase),
+          statusForPhase(row.phase, m),
           clean(row.threadTitle),
           clean(row.projectTitle),
           ...(row.modelLabel ? [clean(row.modelLabel)] : []),
