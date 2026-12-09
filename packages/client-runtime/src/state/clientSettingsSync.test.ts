@@ -1,11 +1,14 @@
 import { DEFAULT_CLIENT_SETTINGS, type SyncedClientSettings } from "@t3tools/contracts/settings";
 import { mergeSyncedClientSettings } from "@t3tools/shared/syncedClientSettings";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   adoptClientSettingsEntries,
+  type ClientSettingsSyncTarget,
+  createClientSettingsSyncer,
+  type LocalClientSettings,
   planClientSettingsSync,
-  pushClientSettingsWithRetry,
   stampClientSettingsChanges,
+  type SyncedClientSettingValues,
 } from "./clientSettingsSync.ts";
 
 const environment = (
@@ -161,48 +164,204 @@ describe("client settings replication", () => {
     ).toHaveLength(1);
     expect(plan({ timestamps, environments: [environment({})] }).pushes).toEqual(initial.pushes);
   });
+});
 
-  it("retries failed pushes with capped exponential backoff until they succeed", async () => {
+interface PushCall {
+  readonly environmentId: string;
+  readonly entries: SyncedClientSettings;
+  readonly signal: AbortSignal;
+  readonly settle: (ok: boolean) => void;
+}
+
+function harness(initial: Partial<SyncedClientSettingValues> = {}) {
+  let status: "disabled" | "loading" | "ready" = "ready";
+  let values: SyncedClientSettingValues = { ...DEFAULT_CLIENT_SETTINGS, ...initial };
+  let timestamps: Readonly<Record<string, number>> = {};
+  const pushes: Array<PushCall> = [];
+  const adoptions: Array<{ entries: SyncedClientSettings; finish: () => void }> = [];
+  const syncer = createClientSettingsSyncer<string>({
+    defaults: DEFAULT_CLIENT_SETTINGS,
+    now: () => 100,
+    readLocal: (): LocalClientSettings =>
+      status === "ready" ? { status, values, timestamps } : { status },
+    adoptLocal: (entries) =>
+      new Promise<void>((resolve) => {
+        adoptions.push({
+          entries,
+          finish: () => {
+            const adopted = adoptClientSettingsEntries(values, timestamps, entries);
+            values = { ...values, ...adopted.values };
+            timestamps = adopted.timestamps;
+            syncer.onLocalChange();
+            resolve();
+          },
+        });
+        syncer.onLocalChange();
+      }),
+    push: (environmentId, entries, signal) =>
+      new Promise<boolean>((resolve) => {
+        pushes.push({ environmentId, entries, signal, settle: resolve });
+      }),
+  });
+  return {
+    syncer,
+    pushes,
+    adoptions,
+    edit(patch: Partial<SyncedClientSettingValues>, at: number) {
+      const next = { ...values, ...patch };
+      timestamps = stampClientSettingsChanges(values, next, timestamps, at);
+      values = next;
+      syncer.onLocalChange();
+    },
+    setStatus(next: typeof status) {
+      status = next;
+      syncer.onLocalChange();
+    },
+    get values() {
+      return values;
+    },
+  };
+}
+
+const target = (
+  settings: SyncedClientSettings,
+  overrides: Partial<ClientSettingsSyncTarget<string>> = {},
+): ClientSettingsSyncTarget<string> => ({
+  environmentId: "a",
+  generation: 1,
+  settings,
+  writable: true,
+  ...overrides,
+});
+
+describe("createClientSettingsSyncer", () => {
+  beforeEach(() => {
     vi.useFakeTimers();
-    const controller = new AbortController();
-    try {
-      const push = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
-      const result = pushClientSettingsWithRetry(push, controller.signal);
-      expect(push).toHaveBeenCalledTimes(1);
-      let calls = 1;
-      for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
-        await vi.advanceTimersByTimeAsync(delay - 1);
-        expect(push).toHaveBeenCalledTimes(calls);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(push).toHaveBeenCalledTimes(++calls);
-      }
-      push.mockResolvedValue(true);
-      await vi.advanceTimersByTimeAsync(30_000);
-      await expect(result).resolves.toBe(true);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      controller.abort();
-      vi.useRealTimers();
-    }
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("cancels pending retries and skips pushes after the connection or sync stops", async () => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    try {
-      const push = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
-      const result = pushClientSettingsWithRetry(push, controller.signal);
-      await vi.advanceTimersByTimeAsync(0);
-      controller.abort();
-      await expect(result).resolves.toBe(false);
-      await vi.runAllTimersAsync();
-      expect(push).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-      await expect(pushClientSettingsWithRetry(push, controller.signal)).resolves.toBe(false);
-      expect(push).toHaveBeenCalledTimes(1);
-    } finally {
-      controller.abort();
-      vi.useRealTimers();
+  it("adopts a remote winner once and does not echo it back", async () => {
+    const h = harness();
+    const remote = { language: { value: "fr", updatedAt: 20 } };
+    h.syncer.onTargetsChange([target(remote)]);
+    expect(h.adoptions.map((adoption) => adoption.entries)).toEqual([remote]);
+    h.adoptions[0]!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.adoptions).toHaveLength(1);
+    expect(h.values.language).toBe("fr");
+    expect(h.pushes).toEqual([]);
+  });
+
+  it("sends only newer edits while an earlier push is in flight", async () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({})]);
+    h.edit({ language: "fr" }, 10);
+    h.edit({ mathRenderingEnabled: true }, 11);
+    h.edit({ language: "de" }, 12);
+    expect(h.pushes.map((push) => push.entries)).toEqual([
+      { language: { value: "fr", updatedAt: 10 } },
+      { mathRenderingEnabled: { value: true, updatedAt: 11 } },
+      { language: { value: "de", updatedAt: 12 } },
+    ]);
+    h.syncer.onLocalChange();
+    expect(h.pushes).toHaveLength(3);
+    for (const push of h.pushes) push.settle(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.pushes).toHaveLength(3);
+  });
+
+  it("retries a failed push with capped backoff until it lands", async () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({})]);
+    h.edit({ language: "fr" }, 10);
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+      const calls = h.pushes.length;
+      h.pushes.at(-1)!.settle(false);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(h.pushes).toHaveLength(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.pushes).toHaveLength(calls + 1);
     }
+    h.pushes.at(-1)!.settle(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(new Set(h.pushes.map((push) => push.entries.language?.value))).toEqual(new Set(["fr"]));
+  });
+
+  it("aborts a push when its target disappears and stops retrying", async () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({}), target({}, { environmentId: "b" })]);
+    h.edit({ language: "fr" }, 10);
+    const [a, b] = h.pushes;
+    h.syncer.onTargetsChange([target({}, { environmentId: "b" })]);
+    expect(a!.signal.aborted).toBe(true);
+    expect(b!.signal.aborted).toBe(false);
+    a!.settle(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.pushes.filter((push) => push.environmentId === "a")).toHaveLength(1);
+  });
+
+  it("aborts a push from a stale generation and resends on the new one", () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({})]);
+    h.edit({ language: "fr" }, 10);
+    h.syncer.onTargetsChange([target({}, { generation: 2 })]);
+    expect(h.pushes[0]!.signal.aborted).toBe(true);
+    expect(h.pushes).toHaveLength(2);
+    expect(h.pushes[1]!.entries).toEqual(h.pushes[0]!.entries);
+    expect(h.pushes[1]!.signal.aborted).toBe(false);
+  });
+
+  it("aborts pushes when the target turns read-only or sync is disabled", () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({}), target({}, { environmentId: "b" })]);
+    h.edit({ language: "fr" }, 10);
+    h.syncer.onTargetsChange([target({}), target({}, { environmentId: "b", writable: false })]);
+    expect(h.pushes.map((push) => push.signal.aborted)).toEqual([false, true]);
+    h.setStatus("disabled");
+    expect(h.pushes.map((push) => push.signal.aborted)).toEqual([true, true]);
+  });
+
+  it("keeps in-flight pushes but waits to plan while local settings load", () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({})]);
+    h.edit({ language: "fr" }, 10);
+    h.setStatus("loading");
+    h.syncer.onTargetsChange([target({ mathRenderingEnabled: { value: true, updatedAt: 5 } })]);
+    expect(h.pushes[0]!.signal.aborted).toBe(false);
+    expect(h.adoptions).toEqual([]);
+    h.setStatus("ready");
+    expect(h.adoptions).toHaveLength(1);
+  });
+
+  it("does not plan again while adopting, then pushes edits made meanwhile", async () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({ language: { value: "fr", updatedAt: 20 } })]);
+    h.edit({ mathRenderingEnabled: true }, 30);
+    expect(h.adoptions).toHaveLength(1);
+    expect(h.pushes).toEqual([]);
+    h.adoptions[0]!.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.adoptions).toHaveLength(1);
+    expect(h.pushes.map((push) => push.entries)).toEqual([
+      { mathRenderingEnabled: { value: true, updatedAt: 30 } },
+    ]);
+  });
+
+  it("dispose aborts in-flight pushes and ignores later changes", async () => {
+    const h = harness();
+    h.syncer.onTargetsChange([target({})]);
+    h.edit({ language: "fr" }, 10);
+    h.syncer.dispose();
+    expect(h.pushes[0]!.signal.aborted).toBe(true);
+    h.pushes[0]!.settle(false);
+    h.edit({ language: "de" }, 20);
+    h.syncer.onTargetsChange([target({ toolCallVisibility: { value: "hideAll", updatedAt: 5 } })]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.pushes).toHaveLength(1);
+    expect(h.adoptions).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
