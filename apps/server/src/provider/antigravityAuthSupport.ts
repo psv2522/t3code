@@ -90,6 +90,7 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
+  readonly codeModeAgentReady?: boolean;
 }
 
 export interface AntigravityAuthConfig {
@@ -617,6 +618,60 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+/** Antigravity skips symlinked plugin directories, so copy the global codemode plugin when enabled. */
+const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")(function* (input: {
+  readonly profileDirectory: string;
+  readonly userHome: string;
+  readonly enabled: boolean;
+}): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const source = path.join(input.userHome, ".gemini", "config", "plugins", "codemode");
+  const destination = path.join(input.profileDirectory, "config", "plugins", "codemode");
+  const marker = path.join(destination, ".t3-synced-codemode");
+
+  if (!input.enabled) {
+    yield* Effect.gen(function* () {
+      if (yield* fs.exists(marker)) {
+        yield* fs.remove(destination, { recursive: true, force: true });
+      }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not remove synced Antigravity Code Mode plugin.", {
+          destination,
+          error,
+        }),
+      ),
+    );
+    return false;
+  }
+
+  return yield* Effect.gen(function* () {
+    if (!(yield* fs.exists(path.join(source, "plugin.json")))) {
+      if (yield* fs.exists(marker)) {
+        yield* fs.remove(destination, { recursive: true, force: true });
+      }
+      return false;
+    }
+    yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+    yield* fs.remove(destination, { recursive: true, force: true });
+    yield* Effect.tryPromise({
+      try: () => NodeFSP.cp(source, destination, { recursive: true, dereference: true }),
+      catch: (cause) => new AntigravitySkillLinkError({ link: destination, cause }),
+    });
+    yield* fs.writeFileString(marker, "1\n");
+    return yield* fs.exists(path.join(destination, "agents", "codemode", "agent.md"));
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not sync Antigravity Code Mode plugin into profile.", {
+        source,
+        destination,
+        error,
+      }).pipe(Effect.as(false)),
+    ),
+  );
+});
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -624,6 +679,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly codeMode?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -757,7 +813,12 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       clearLegacySkillsCopy: skillsSync !== "failed",
     });
   }
-  return profile;
+  const codeModeAgentReady = yield* syncAntigravityCodeModePlugin({
+    profileDirectory: geminiHome,
+    userHome,
+    enabled: input.codeMode === true,
+  });
+  return codeModeAgentReady ? { ...profile, codeModeAgentReady } : profile;
 });
 
 export function buildAntigravityAcpSpawnInput(input: {
@@ -767,6 +828,7 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly logFile?: string | undefined;
+  readonly agent?: string | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   return {
     command: input.installation.executablePath,
@@ -777,6 +839,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...(input.agent ? ["--agent", input.agent] : []),
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
