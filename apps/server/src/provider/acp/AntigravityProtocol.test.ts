@@ -12,6 +12,7 @@ import {
   antigravitySubagentOutput,
   antigravityToolOutlivesPrompt,
   classifyAntigravitySubagentToolCall,
+  isAntigravityChildToolCallNotification,
   isAntigravityUserInputRequest,
   makeAntigravityUserInputResponse,
   normalizeAntigravitySessionUpdate,
@@ -1128,5 +1129,73 @@ describe("Antigravity served reads", () => {
       }).toolCall,
     );
     expect(foreignCall.data.rawInput).toEqual({ message: "Hello", toolSummary: "Send greeting" });
+  });
+
+  it("ignores child-session-prefixed tool_call notifications forwarded onto the parent stream", () => {
+    const parentSessionId = "5e0e9141-fdae-4f06-ae06-c8664b22ef92";
+    const childSessionId = "c4e0ec28-3352-43de-b62c-bf624e745da8";
+
+    expect(
+      isAntigravityChildToolCallNotification({
+        sessionId: parentSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: `${childSessionId}:call_11400317276449980777`,
+          title: "Ran command",
+          kind: "execute",
+          status: "in_progress",
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      isAntigravityChildToolCallNotification({
+        sessionId: parentSessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: `${childSessionId}:call_11400317276449980777`,
+          status: "completed",
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      isAntigravityChildToolCallNotification({
+        sessionId: parentSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: `${parentSessionId}:call_11400317276449980777`,
+          title: "Ran command",
+          kind: "execute",
+          status: "in_progress",
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      isAntigravityChildToolCallNotification({
+        sessionId: parentSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call_11400317276449980777",
+          title: "Ran command",
+          kind: "execute",
+          status: "in_progress",
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      isAntigravityChildToolCallNotification({
+        sessionId: parentSessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "trajectory:4",
+          title: "Run invoke_subagent",
+          kind: "other",
+          status: "in_progress",
+        },
+      }),
+    ).toBe(false);
   });
 });

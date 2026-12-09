@@ -57,6 +57,7 @@ import {
   createAntigravityPromptSteerBoundary,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
+  isAntigravityChildToolCallNotification,
   makeAntigravityReadRepair,
   makeAntigravityUpdateStepsPlans,
   makeAntigravityUserInputResponse,
@@ -265,6 +266,7 @@ export function makeAntigravityAcpAdapterFlavor(
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
           return runtime.handleSessionUpdate((notification) => {
+            if (isAntigravityChildToolCallNotification(notification)) return Effect.void;
             const update = plans(reads.repair(notification));
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
@@ -378,6 +380,7 @@ export function makeAntigravityAcpAdapterFlavor(
       };
     },
     extractElicitationForm: extractAntigravityElicitationForm,
+    ignoreSessionUpdate: isAntigravityChildToolCallNotification,
     normalizeToolCall: normalizeAntigravityToolCall,
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
     supportsImagePrompts: true,

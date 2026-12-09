@@ -92,6 +92,22 @@ export function isAntigravityUserInputRequest(
   return request.toolCall.toolCallId.startsWith("interaction_");
 }
 
+const ANTIGRAVITY_CHILD_TOOL_CALL_ID =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):.+$/i;
+
+// agy acp forwards subagent tool calls onto the parent stream as `<childUuid>:<callId>`,
+// duplicating items AntigravityChildWork already projects onto the child thread.
+export function isAntigravityChildToolCallNotification(
+  notification: EffectAcpSchema.SessionNotification,
+): boolean {
+  const update = notification.update;
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+    return false;
+  }
+  const match = ANTIGRAVITY_CHILD_TOOL_CALL_ID.exec(update.toolCallId);
+  return match !== null && match[1]?.toLowerCase() !== notification.sessionId.toLowerCase();
+}
+
 /** Copy truncated text so V8 cannot retain the original large string. */
 const SECURITY_WARNING_META_KEY = "agy.security.warning";
 const WARNING_TEXT_LIMIT = 512;
