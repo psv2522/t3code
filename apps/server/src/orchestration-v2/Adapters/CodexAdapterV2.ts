@@ -73,7 +73,7 @@ import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdo
 import { parseSemver } from "@t3tools/shared/semver";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { proxyCooldownResetAt } from "../../provider/proxyCooldown.ts";
+import { resolveUsageLimitReset } from "../../provider/usageLimitReset.ts";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
@@ -6167,11 +6167,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const notificationCode = codexErrorInfoCode(payload.error.codexErrorInfo);
             if (!payload.willRetry) {
               const resetAt = codexUsageLimitError(notificationCode, payload.error.codexErrorInfo)
-                ? (proxyCooldownResetAt(
-                    yield* DateTime.now,
-                    payload.error.additionalDetails,
-                    payload.error.message,
-                  ) ?? null)
+                ? yield* resolveUsageLimitReset({
+                    messages: [payload.error.additionalDetails, payload.error.message],
+                  })
                 : null;
               context.latestProviderFailure = {
                 nativeMessage: payload.error.message,
@@ -6228,8 +6226,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : "provider_error",
                 retryable: true,
                 resetAt: codexUsageLimitError(code, payload.error.codexErrorInfo)
-                  ? (proxyCooldownResetAt(updatedAt, additionalDetails, payload.error.message) ??
-                    null)
+                  ? yield* resolveUsageLimitReset({
+                      messages: [additionalDetails, payload.error.message],
+                      receivedAt: updatedAt,
+                    })
                   : null,
               }),
               payload.error,
@@ -7517,16 +7517,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         ...failure,
                         resetAt:
                           failure.resetAt ??
-                          (codexUsageLimitError(failureCode ?? null, input.failureErrorInfo)
-                            ? proxyCooldownResetAt(
-                                yield* DateTime.now,
-                                input.failureMessage ?? failure.message,
-                              )
-                            : null) ??
-                          failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {
-                            failedAt: input.completedAt,
-                            zone: codexZone,
-                          }),
+                          (yield* resolveUsageLimitReset({
+                            messages: codexUsageLimitError(
+                              failureCode ?? null,
+                              input.failureErrorInfo,
+                            )
+                              ? [input.failureMessage ?? failure.message]
+                              : [],
+                            fallback: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {
+                              failedAt: input.completedAt,
+                              zone: codexZone,
+                            }),
+                          })),
                       }
                     : failure,
                 ...(input.providerRetry === undefined

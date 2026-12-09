@@ -1,5 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { proxyCooldownResetAt } from "../../provider/proxyCooldown.ts";
+import { resolveUsageLimitReset } from "../../provider/usageLimitReset.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -5945,7 +5945,7 @@ function providerFailureFromResult(
   // API-key sessions get no rate_limit_info, so a gateway's 429 carries its reset only as text.
   const resetAt =
     apiErrorStatus === 429 && message.result.startsWith("API Error:")
-      ? (gatewayCooldownResetAt(
+      ? gatewayCooldownResetAt(
           // CLIProxyAPI nests upstream errors in its message; only its own cooldown counts.
           message.result.startsWith(
             "API Error: Request rejected (429) · All credentials for model ",
@@ -5958,7 +5958,7 @@ function providerFailureFromResult(
                 ))
             : /\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(message.result),
           receivedAt,
-        ) ?? proxyCooldownResetAt(receivedAt, message.result))
+        )
       : undefined;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,
@@ -14224,29 +14224,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (
               terminalFailure?.class === "usage_limit" &&
               terminalFailure.resetAt == null &&
-              message.subtype === "success" &&
-              message.api_error_status === 429 &&
-              /All credentials for model [^\r\n]+ are cooling down/i.test(message.result) &&
-              adapterOptions.usageLimitResetFallback
+              message.subtype === "success"
             ) {
-              const settingsEnv = yield* readClaudeSettingsEnv(
-                adapterOptions.settings,
-                context.input.runtimePolicy.cwd ?? undefined,
-                adapterOptions.environment,
-              ).pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-              );
-              const baseUrl =
-                settingsEnv.ANTHROPIC_BASE_URL ?? adapterOptions.environment.ANTHROPIC_BASE_URL;
-              if (baseUrl) {
-                const retryAt = yield* adapterOptions.usageLimitResetFallback(
-                  baseUrl,
-                  compileClaudeModelSelection(context.input.modelSelection, modelCatalog)
-                    .apiModelId,
-                );
-                terminalFailure = { ...terminalFailure, resetAt: retryAt };
-              }
+              const poolResetAt = adapterOptions.usageLimitResetFallback;
+              const resetAt = yield* resolveUsageLimitReset({
+                messages: [message.result],
+                receivedAt: bufferedResultArrivals.get(message) ?? completedAt,
+                ...(poolResetAt && {
+                  pool: Effect.gen(function* () {
+                    const settingsEnv = yield* readClaudeSettingsEnv(
+                      adapterOptions.settings,
+                      context.input.runtimePolicy.cwd ?? undefined,
+                      adapterOptions.environment,
+                    ).pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    );
+                    const baseUrl =
+                      settingsEnv.ANTHROPIC_BASE_URL ??
+                      adapterOptions.environment.ANTHROPIC_BASE_URL;
+                    return baseUrl
+                      ? yield* poolResetAt(
+                          baseUrl,
+                          compileClaudeModelSelection(context.input.modelSelection, modelCatalog)
+                            .apiModelId,
+                        )
+                      : null;
+                  }),
+                }),
+              });
+              terminalFailure = { ...terminalFailure, resetAt };
               interrupted ||= (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
             }
             const status = interrupted
