@@ -601,6 +601,26 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       expect(enabledProfile.codeModeAgentReady).toBe(true);
       expect(yield* fs.exists(path.join(copiedPlugin, "plugin.json"))).toBe(true);
 
+      const beforeStat = yield* fs.stat(copiedPlugin);
+      const staleFile = path.join(copiedPlugin, "stale.txt");
+      yield* fs.writeFileString(staleFile, "stale");
+      yield* fs.writeFileString(
+        path.join(sourcePlugin, "plugin.json"),
+        '{"name":"codemode","v":2}',
+      );
+
+      const resyncedProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: true,
+      });
+      expect(resyncedProfile.codeModeAgentReady).toBe(true);
+      expect((yield* fs.stat(copiedPlugin)).ino).toEqual(beforeStat.ino);
+      expect(yield* fs.exists(staleFile)).toBe(false);
+      expect(yield* fs.readFileString(path.join(copiedPlugin, "plugin.json"))).toBe(
+        '{"name":"codemode","v":2}',
+      );
+
       const spawn = buildAntigravityAcpSpawnInput({
         installation: { executablePath: "/usr/bin/agy" },
         profile: enabledProfile,

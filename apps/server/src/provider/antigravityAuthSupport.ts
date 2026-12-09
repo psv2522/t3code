@@ -440,6 +440,55 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+// Sync in place so plugin directory inodes stay intact for running agy MCP servers.
+async function syncDirectoryInPlace(
+  sourceDir: string,
+  destinationDir: string,
+  path: Path.Path,
+  preserveNames?: ReadonlySet<string>,
+): Promise<void> {
+  const destinationStat = await NodeFSP.lstat(destinationDir).catch(() => undefined);
+  if (destinationStat !== undefined && !destinationStat.isDirectory()) {
+    await NodeFSP.rm(destinationDir, { recursive: true, force: true });
+  }
+  await NodeFSP.mkdir(destinationDir, { recursive: true });
+
+  const sourceEntries = await NodeFSP.readdir(sourceDir);
+  const sourceNames = new Set(sourceEntries);
+  const destinationEntries = await NodeFSP.readdir(destinationDir);
+
+  for (const name of destinationEntries) {
+    if (sourceNames.has(name) || preserveNames?.has(name)) continue;
+    await NodeFSP.rm(path.join(destinationDir, name), { recursive: true, force: true });
+  }
+
+  for (const name of sourceEntries) {
+    const sourceEntry = path.join(sourceDir, name);
+    const destinationEntry = path.join(destinationDir, name);
+    const sourceStat = await NodeFSP.stat(sourceEntry);
+    if (sourceStat.isDirectory()) {
+      await syncDirectoryInPlace(sourceEntry, destinationEntry, path);
+      continue;
+    }
+    const existingStat = await NodeFSP.lstat(destinationEntry).catch(() => undefined);
+    if (
+      existingStat?.isFile() &&
+      existingStat.size === sourceStat.size &&
+      (existingStat.mode & 0o777) === (sourceStat.mode & 0o777)
+    ) {
+      const [sourceBytes, destinationBytes] = await Promise.all([
+        NodeFSP.readFile(sourceEntry),
+        NodeFSP.readFile(destinationEntry),
+      ]);
+      if (sourceBytes.equals(destinationBytes)) continue;
+    }
+    if (existingStat !== undefined && !existingStat.isFile()) {
+      await NodeFSP.rm(destinationEntry, { recursive: true, force: true });
+    }
+    await NodeFSP.cp(sourceEntry, destinationEntry, { dereference: true, force: true });
+  }
+}
+
 /** Antigravity skips symlinked plugin directories, so copy the global codemode plugin when enabled. */
 const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")(function* (input: {
   readonly profileDirectory: string;
@@ -450,7 +499,8 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
   const path = yield* Path.Path;
   const source = path.join(input.userHome, ".gemini", "config", "plugins", "codemode");
   const destination = path.join(input.profileDirectory, "config", "plugins", "codemode");
-  const marker = path.join(destination, ".t3-synced-codemode");
+  const markerName = ".t3-synced-codemode";
+  const marker = path.join(destination, markerName);
   const removeSynced = Effect.gen(function* () {
     if (yield* fs.exists(marker)) {
       yield* fs.remove(destination, { recursive: true, force: true });
@@ -475,12 +525,13 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
       return false;
     }
     yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
-    yield* fs.remove(destination, { recursive: true, force: true });
     yield* Effect.tryPromise({
-      try: () => NodeFSP.cp(source, destination, { recursive: true, dereference: true }),
+      try: () => syncDirectoryInPlace(source, destination, path, new Set([markerName])),
       catch: (cause) => new AntigravityPluginSyncError({ destination, cause }),
     });
-    yield* fs.writeFileString(marker, "1\n");
+    if (!(yield* fs.exists(marker))) {
+      yield* fs.writeFileString(marker, "1\n");
+    }
     return yield* fs.exists(path.join(destination, "agents", "codemode", "agent.md"));
   }).pipe(
     Effect.catch((error) =>
