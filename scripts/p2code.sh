@@ -217,7 +217,7 @@ cmd_build() {
   [[ -f .env ]] || die "Missing $REPO/.env. Run: cp .env.example .env"
   grep -q '^T3CODE_RELAY_URL=https://' .env || die ".env has no T3CODE_RELAY_URL, so T3 Connect would be disabled."
   grep -q '^T3CODE_CLERK_PUBLISHABLE_KEY=.' .env || die ".env has no T3CODE_CLERK_PUBLISHABLE_KEY, so T3 Connect would be disabled."
-  git diff --quiet && git diff --cached --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]] || die "Working tree has uncommitted changes. Commit or stash them first."
+  tree_clean || die "Working tree has uncommitted changes. Commit or stash them first."
 
   unset GITHUB_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
 
@@ -599,11 +599,24 @@ human_kb() {
   awk -v kb="$1" 'BEGIN { if (kb >= 1048576) printf "%.1f GB", kb / 1048576; else printf "%.0f MB", kb / 1024 }'
 }
 
+prune_path() {
+  local kb
+  kb="$(du -sk "$1" 2>/dev/null | cut -f1 || true)"
+  kb="${kb:-0}"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf '  would delete %s (%s)\n' "$1" "$(human_kb "$kb")"
+  else
+    rm -rf "$1"
+  fi
+  PRUNE_COUNT=$((PRUNE_COUNT + 1))
+  PRUNE_KB=$((PRUNE_KB + kb))
+}
+
 prune_old() {
   local dir="$1" keep="$2" running_check="$3"
   shift 3
   [[ -d "$dir" ]] || return 0
-  local running="" name path kb seen=0
+  local running="" name path seen=0
   [[ "$running_check" != "1" ]] || running="$(ps -axo command=)"
   while IFS= read -r name; do
     path="$dir/$name"
@@ -612,20 +625,12 @@ prune_old() {
     [[ "$seen" -gt "$keep" ]] || continue
     case " $* " in *" $name "*) continue ;; esac
     [[ -z "$running" || "$running" != *"/$name/"* ]] || continue
-    kb="$(du -sk "$path" 2>/dev/null | cut -f1 || true)"
-    kb="${kb:-0}"
-    if [[ "$DRY_RUN" == "1" ]]; then
-      printf '  would delete %s (%s)\n' "$path" "$(human_kb "$kb")"
-    else
-      rm -rf "$path"
-    fi
-    PRUNE_COUNT=$((PRUNE_COUNT + 1))
-    PRUNE_KB=$((PRUNE_KB + kb))
+    prune_path "$path"
   done < <(ls -1t "$dir")
 }
 
 prune_node_versions() {
-  local dir="$1" prefix="$2" current="$3" running name path kb seen=0
+  local dir="$1" prefix="$2" current="$3" running name path seen=0
   [[ -d "$dir" ]] || return 0
   running="$(ps -axo command=)" || return 0
   while IFS= read -r path; do
@@ -634,15 +639,7 @@ prune_node_versions() {
     seen=$((seen + 1))
     [[ "$seen" -gt 2 && "$name" != "$prefix$current" ]] || continue
     [[ "$running" != *"/$name/"* ]] || continue
-    kb="$(du -sk "$path" 2>/dev/null | cut -f1 || true)"
-    kb="${kb:-0}"
-    if [[ "$DRY_RUN" == "1" ]]; then
-      printf '  would delete %s (%s)\n' "$path" "$(human_kb "$kb")"
-    else
-      rm -rf "$path"
-    fi
-    PRUNE_COUNT=$((PRUNE_COUNT + 1))
-    PRUNE_KB=$((PRUNE_KB + kb))
+    prune_path "$path"
   done < <(ls -1td "$dir"/"$prefix"[0-9]* 2>/dev/null || true)
 }
 

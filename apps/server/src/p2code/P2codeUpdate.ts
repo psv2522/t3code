@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- The owner's p2code home defaults to ~/.p2code.
 import {
   P2codeUpdateError,
+  P2codeUpdatePhase,
   type P2codeUpdateAction,
   type P2codeUpdateResult,
 } from "@t3tools/contracts";
@@ -22,15 +23,7 @@ const CHECK_TIMEOUT = Duration.seconds(45);
 const COMMAND_TIMEOUT = Duration.seconds(20);
 
 const StatusJson = Schema.Struct({
-  phase: Schema.Literals([
-    "idle",
-    "syncing",
-    "building",
-    "installing",
-    "conflict",
-    "done",
-    "failed",
-  ]),
+  phase: P2codeUpdatePhase,
   message: Schema.NullOr(Schema.String),
   threadId: Schema.NullOr(Schema.String),
   version: Schema.NullOr(Schema.String),
@@ -120,11 +113,16 @@ export const make = Effect.gen(function* () {
     function* (action, relaunchApp) {
       const script = Option.getOrUndefined(yield* resolveScript);
       if (script === undefined) return yield* fail("p2code is not set up on this machine.");
-      const noCheck = { upstreamCommits: null, localChanges: null, dirty: null } as const;
-      if (action === "status") return { ...(yield* status(script)), ...noCheck };
       if (action === "start") {
         yield* invoke(script, "--launch", relaunchApp === true ? ["--relaunch"] : []);
-        return { ...(yield* status(script)), ...noCheck };
+      }
+      if (action !== "check") {
+        return {
+          ...(yield* status(script)),
+          upstreamCommits: null,
+          localChanges: null,
+          dirty: null,
+        };
       }
       const check = yield* decodeCheck(yield* invoke(script, "--check")).pipe(
         Effect.mapError(() => fail("The update check returned an unreadable result.")),

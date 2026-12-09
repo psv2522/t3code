@@ -18,6 +18,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.views.ExpoView
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.properties.Delegates
 
 class T3CodeTextModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -53,41 +54,13 @@ class T3CodeTextView(context: Context, appContext: AppContext) : ExpoView(contex
       if (!field.contentEquals(value)) textChanged = true
       field = value
     }
-  var textColor = Color.BLACK
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var selectionColor = Color.TRANSPARENT
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var fontFamily = "monospace"
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var fontSize = 12f
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var lineHeight = 16f
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var wrap = false
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
-  var selectable = false
-    set(value) {
-      if (field != value) styleChanged = true
-      field = value
-    }
+  var textColor by styleProp(Color.BLACK)
+  var selectionColor by styleProp(Color.TRANSPARENT)
+  var fontFamily by styleProp("monospace")
+  var fontSize by styleProp(12f)
+  var lineHeight by styleProp(16f)
+  var wrap by styleProp(false)
+  var selectable by styleProp(false)
 
   private val textView = TextView(context).apply {
     includeFontPadding = false
@@ -99,6 +72,9 @@ class T3CodeTextView(context: Context, appContext: AppContext) : ExpoView(contex
   private var styleChanged = true
   private var reportedWidth = -1
   private var reportedHeight = -1
+
+  private fun <T> styleProp(initial: T) =
+    Delegates.observable(initial) { _, old, new -> if (old != new) styleChanged = true }
 
   init {
     addView(textView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))

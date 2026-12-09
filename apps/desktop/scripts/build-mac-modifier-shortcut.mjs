@@ -15,9 +15,25 @@ const { values } = NodeUtil.parseArgs({
 // Packaging passes --output and must not ship without the helper; dev builds only lose the option.
 const required = values.output !== undefined;
 
-if (hostPlatform !== "darwin") {
-  if (required) throw new Error("The Mac modifier shortcut helper can only be built on macOS.");
-} else {
+function isCurrent(output, sources) {
+  try {
+    return (
+      NodeFS.statSync(output).mtimeMs >=
+      Math.max(
+        ...sources.map((source) => NodeFS.statSync(source).mtimeMs),
+        NodeFS.statSync(NodeURL.fileURLToPath(import.meta.url)).mtimeMs,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function main() {
+  if (hostPlatform !== "darwin") {
+    if (required) throw new Error("The Mac modifier shortcut helper can only be built on macOS.");
+    return;
+  }
   const targets = { arm64: ["arm64"], x64: ["x86_64"], universal: ["arm64", "x86_64"] }[
     values.arch
   ];
@@ -28,51 +44,41 @@ if (hostPlatform !== "darwin") {
   const sources = ["MacModifierShortcut.swift"].map((file) => NodePath.resolve(root, file));
   const output =
     values.output ?? NodePath.resolve(root, "build", values.arch, "t3-mac-modifier-shortcut");
-  let current = false;
+  if (isCurrent(output, sources)) return;
+  NodeFS.mkdirSync(NodePath.dirname(output), { recursive: true });
+  const temporary = `${output}.${process.pid}.tmp`;
+  const slices = targets.map((target) => `${temporary}.${target}`);
   try {
-    current =
-      NodeFS.statSync(output).mtimeMs >=
-      Math.max(
-        ...sources.map((source) => NodeFS.statSync(source).mtimeMs),
-        NodeFS.statSync(NodeURL.fileURLToPath(import.meta.url)).mtimeMs,
-      );
-  } catch {}
-  if (!current) {
-    NodeFS.mkdirSync(NodePath.dirname(output), { recursive: true });
-    const temporary = `${output}.${process.pid}.tmp`;
-    const slices = targets.map((target) => `${temporary}.${target}`);
-    try {
-      targets.forEach((target, index) =>
-        NodeChildProcess.execFileSync(
-          "xcrun",
-          [
-            "swiftc",
-            "-O",
-            "-swift-version",
-            "5",
-            "-target",
-            `${target}-apple-macos12.0`,
-            ...sources,
-            "-o",
-            slices[index],
-          ],
-          { stdio: "inherit" },
-        ),
-      );
-      NodeChildProcess.execFileSync("xcrun", ["lipo", "-create", ...slices, "-output", temporary], {
-        stdio: "inherit",
-      });
-      NodeFS.renameSync(temporary, output);
-    } catch (cause) {
-      if (required)
-        throw new Error("Building the Mac modifier shortcut helper requires Xcode.", {
-          cause,
-        });
-      console.warn(
-        "Skipping the Mac modifier shortcut helper; the snapshot shortcut falls back to osascript.",
-      );
-    } finally {
-      for (const file of [temporary, ...slices]) NodeFS.rmSync(file, { force: true });
-    }
+    targets.forEach((target, index) =>
+      NodeChildProcess.execFileSync(
+        "xcrun",
+        [
+          "swiftc",
+          "-O",
+          "-swift-version",
+          "5",
+          "-target",
+          `${target}-apple-macos12.0`,
+          ...sources,
+          "-o",
+          slices[index],
+        ],
+        { stdio: "inherit" },
+      ),
+    );
+    NodeChildProcess.execFileSync("xcrun", ["lipo", "-create", ...slices, "-output", temporary], {
+      stdio: "inherit",
+    });
+    NodeFS.renameSync(temporary, output);
+  } catch (cause) {
+    if (required)
+      throw new Error("Building the Mac modifier shortcut helper requires Xcode.", { cause });
+    console.warn(
+      "Skipping the Mac modifier shortcut helper; the snapshot shortcut falls back to osascript.",
+    );
+  } finally {
+    for (const file of [temporary, ...slices]) NodeFS.rmSync(file, { force: true });
   }
 }
+
+main();

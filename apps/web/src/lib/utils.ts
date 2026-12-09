@@ -1,4 +1,3 @@
-export { cn } from "./classNames";
 import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import * as Hex from "effect/encoding/Hex";
@@ -6,6 +5,7 @@ import { msg } from "gt-react";
 import { DraftId } from "../draftId";
 import { m, type MessageResolver } from "../i18n/messages";
 
+export { cn } from "./classNames";
 export { isMacPlatform };
 
 export function isWindowsPlatform(platform: string): boolean {

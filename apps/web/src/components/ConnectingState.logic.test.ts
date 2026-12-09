@@ -9,23 +9,16 @@ const environment = (
 ) => ({ label, connection: { phase, error } });
 
 describe("resolveConnectingView", () => {
-  it("names the only environment still connecting", () => {
-    expect(resolveConnectingView([environment("This computer", "connecting")])).toEqual({
-      kind: "connecting",
-      label: "This computer",
-    });
-  });
-
-  it("drops the label when several environments are pending", () => {
+  it("waits while environments are pending", () => {
     expect(
       resolveConnectingView([environment("A", "connecting"), environment("B", "reconnecting")]),
-    ).toEqual({ kind: "connecting", label: null });
+    ).toEqual({ kind: "connecting" });
   });
 
   it("keeps waiting while any environment is pending even if another failed", () => {
     expect(
       resolveConnectingView([environment("A", "error", "boom"), environment("B", "connecting")]),
-    ).toEqual({ kind: "connecting", label: "B" });
+    ).toEqual({ kind: "connecting" });
   });
 
   it("reports the failure once nothing is pending", () => {

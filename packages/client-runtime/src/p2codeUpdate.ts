@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-untranslated-copy -- p2code is the owner's English-only build */
 // @effect-diagnostics globalTimers:off - Client polling runs outside an Effect runtime.
 import {
   isP2codeUpdateRunning,
@@ -128,19 +129,20 @@ export function createP2codeUpdateWatcher(input: {
 export async function watchP2codeUpdate(input: {
   readonly call: P2codeUpdateCall;
   readonly onProgress: (result: P2codeUpdateResult) => void;
-  readonly signal: AbortSignal;
+  readonly signal?: AbortSignal;
   readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
 }): Promise<P2codeUpdateResult | null> {
   const wait = input.wait ?? waitFor;
+  const signal = input.signal ?? new AbortController().signal;
   for (let poll = 0; poll < WATCH_MAX_POLLS; poll++) {
-    if (input.signal.aborted) return null;
+    if (signal.aborted) return null;
     const result = await input.call("status").catch(() => null);
-    if (input.signal.aborted) return null;
+    if (signal.aborted) return null;
     if (result !== null) {
       input.onProgress(result);
       if (!isP2codeUpdateRunning(result.phase)) return result;
     }
-    await wait(WATCH_INTERVAL_MS, input.signal);
+    await wait(WATCH_INTERVAL_MS, signal);
   }
   return null;
 }

@@ -10,6 +10,10 @@ STEP_START=0
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
+tree_clean() {
+  git diff --quiet && git diff --cached --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]]
+}
+
 init_step_log() {
   mkdir -p "$(dirname "$1")"
   : > "$1"

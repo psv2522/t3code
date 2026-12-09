@@ -223,6 +223,12 @@ const truncateReason = (reason: string): string => {
   return reason.slice(0, splitsPair ? MAX_REASON_CHARS - 1 : MAX_REASON_CHARS);
 };
 const decodeTimeoutDetail = Schema.decodeUnknownOption(PreviewAutomationTimeoutDetail);
+const decodeNoMatchDetail = Schema.decodeUnknownOption(
+  Schema.Struct({ noMatch: Schema.Literal(true) }),
+);
+const decodeMatchCountDetail = Schema.decodeUnknownOption(
+  Schema.Struct({ matchCount: Schema.Int.check(Schema.isGreaterThan(1)) }),
+);
 
 const classifyResponseError = (
   context: PreviewAutomationRequestErrorContext,
@@ -274,11 +280,7 @@ const classifyResponseError = (
       const remoteTimeoutMs = readRemoteTimeoutMs(error.detail);
       const detail = decodeTimeoutDetail(error.detail);
       const remoteReason = readRemoteReason(error.detail);
-      const noMatch =
-        typeof error.detail === "object" &&
-        error.detail !== null &&
-        "noMatch" in error.detail &&
-        error.detail.noMatch === true;
+      const noMatch = Option.isSome(decodeNoMatchDetail(error.detail));
       return new PreviewAutomationTimeoutError({
         ...context,
         ...remoteDiagnostics,
@@ -306,15 +308,7 @@ const classifyResponseError = (
         error.detail !== null &&
         "staleRef" in error.detail &&
         error.detail.staleRef === true;
-      const matchCount =
-        typeof error.detail === "object" &&
-        error.detail !== null &&
-        "matchCount" in error.detail &&
-        typeof error.detail.matchCount === "number" &&
-        Number.isInteger(error.detail.matchCount) &&
-        error.detail.matchCount > 1
-          ? error.detail.matchCount
-          : undefined;
+      const matchCount = Option.getOrUndefined(decodeMatchCountDetail(error.detail))?.matchCount;
       return new PreviewAutomationInvalidSelectorError({
         ...context,
         ...remoteDiagnostics,

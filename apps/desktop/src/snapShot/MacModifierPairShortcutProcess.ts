@@ -100,12 +100,15 @@ export async function startMacModifierPairShortcutProcess(
   onTrigger: () => void,
   onFailure: (error: Error) => void,
   helperPath?: string,
+  onHelperUnavailable?: (error: unknown) => void,
 ): Promise<() => void> {
   const [left, right] = MAC_MODIFIER_PAIR_DEVICE_MASKS[modifier];
   if (helperPath !== undefined) {
     try {
       return await runPoller(helperPath, [String(left), String(right)], onTrigger, onFailure);
-    } catch {}
+    } catch (error) {
+      onHelperUnavailable?.(error);
+    }
   }
   return runPoller(
     "/usr/bin/osascript",

@@ -23,7 +23,6 @@ import type {
 } from "@t3tools/provider-core/server/driver";
 import { lazyProviderDriver } from "@t3tools/provider-core/server/lazyDriver";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 
 import * as AntigravityUsage from "./Drivers/AntigravityUsage.ts";
 import type { AntigravityDriverEnv } from "./Drivers/AntigravityDriver.ts";
@@ -32,21 +31,10 @@ import { codexUsageReader } from "./Drivers/codexUsage.ts";
 import type { CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import { codexContinuationIdentity, resolveCodexHomeLayout } from "./Drivers/CodexHomeLayout.ts";
 
-const decodeCodexSettings = Schema.decodeSync(CodexSettings);
-const decodeCursorSettings = Schema.decodeSync(CursorSettings);
-const decodeFxSettings = Schema.decodeSync(FxSettings);
-const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
-const decodeAntigravitySettings = Schema.decodeSync(AntigravitySettings);
-const decodePiSettings = Schema.decodeSync(PiSettings);
-const decodeKiroSettings = Schema.decodeSync(KiroSettings);
-const decodeMuseSettings = Schema.decodeSync(MuseSettings);
-const decodeAcpRegistrySettings = Schema.decodeSync(AcpRegistrySettings);
-
 const CodexDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("codex"),
   metadata: { displayName: "Codex", supportsMultipleInstances: true },
   configSchema: CodexSettings,
-  defaultConfig: () => decodeCodexSettings({}),
   usage: codexUsageReader,
   continuationIdentity: ({ config }) =>
     resolveCodexHomeLayout(config).pipe(Effect.map(codexContinuationIdentity)),
@@ -57,7 +45,6 @@ const CursorDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("cursor"),
   metadata: { displayName: "Cursor", supportsMultipleInstances: true },
   configSchema: CursorSettings,
-  defaultConfig: () => decodeCursorSettings({}),
   usage: {
     kind: "scan",
     provider: "cursor",
@@ -80,7 +67,6 @@ const FxDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("fx"),
   metadata: { displayName: "fx", supportsMultipleInstances: true },
   configSchema: FxSettings,
-  defaultConfig: () => decodeFxSettings({}),
   load: () => import("@t3tools/provider-fx/server").then((m) => m.FxDriver),
 });
 
@@ -88,7 +74,6 @@ const OpenCodeDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("opencode"),
   metadata: { displayName: "OpenCode", supportsMultipleInstances: true },
   configSchema: OpenCodeSettings,
-  defaultConfig: () => decodeOpenCodeSettings({}),
   usage: openCodeUsageReader,
   load: () => import("@t3tools/provider-opencode/server").then((m) => m.OpenCodeDriver),
 });
@@ -97,7 +82,6 @@ const AntigravityDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("antigravity"),
   metadata: { displayName: "Antigravity", supportsMultipleInstances: true },
   configSchema: AntigravitySettings,
-  defaultConfig: () => decodeAntigravitySettings({}),
   usage: AntigravityUsage.antigravityUsageReader,
   load: () => import("./Drivers/AntigravityDriver.ts").then((m) => m.AntigravityDriver),
 });
@@ -106,7 +90,6 @@ const KiroDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("kiro"),
   metadata: { displayName: "Kiro", supportsMultipleInstances: true },
   configSchema: KiroSettings,
-  defaultConfig: () => decodeKiroSettings({}),
   load: () => import("@t3tools/provider-kiro/server").then((m) => m.KiroDriver),
 });
 
@@ -114,7 +97,6 @@ const PiDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("pi"),
   metadata: { displayName: "Pi", supportsMultipleInstances: true },
   configSchema: PiSettings,
-  defaultConfig: () => decodePiSettings({}),
   usage: piUsageReader,
   load: () => import("@t3tools/provider-pi/server").then((m) => m.PiDriver),
 });
@@ -123,7 +105,6 @@ const MuseDriver = lazyProviderDriver({
   driverKind: ProviderDriverKind.make("muse"),
   metadata: { displayName: "Muse Code", supportsMultipleInstances: true },
   configSchema: MuseSettings,
-  defaultConfig: () => decodeMuseSettings({}),
   usage: museUsageReader,
   load: () => import("@t3tools/provider-muse/server").then((m) => m.MuseDriver),
 });
@@ -136,7 +117,6 @@ const AcpRegistryDriver = lazyProviderDriver({
     hasDefaultInstance: false,
   },
   configSchema: AcpRegistrySettings,
-  defaultConfig: () => decodeAcpRegistrySettings({}),
   load: () => import("@t3tools/provider-acp-registry/server").then((m) => m.AcpRegistryDriver),
 });
 

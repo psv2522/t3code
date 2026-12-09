@@ -289,6 +289,15 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
   }
 }
 
+class AntigravityPluginSyncError extends Schema.TaggedError<AntigravityPluginSyncError>()(
+  "AntigravityPluginSyncError",
+  { destination: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not copy the Antigravity plugin to ${this.destination}.`;
+  }
+}
+
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
@@ -442,13 +451,14 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
   const source = path.join(input.userHome, ".gemini", "config", "plugins", "codemode");
   const destination = path.join(input.profileDirectory, "config", "plugins", "codemode");
   const marker = path.join(destination, ".t3-synced-codemode");
+  const removeSynced = Effect.gen(function* () {
+    if (yield* fs.exists(marker)) {
+      yield* fs.remove(destination, { recursive: true, force: true });
+    }
+  });
 
   if (!input.enabled) {
-    yield* Effect.gen(function* () {
-      if (yield* fs.exists(marker)) {
-        yield* fs.remove(destination, { recursive: true, force: true });
-      }
-    }).pipe(
+    yield* removeSynced.pipe(
       Effect.catch((error) =>
         Effect.logWarning("Could not remove synced Antigravity Code Mode plugin.", {
           destination,
@@ -461,16 +471,14 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
 
   return yield* Effect.gen(function* () {
     if (!(yield* fs.exists(path.join(source, "plugin.json")))) {
-      if (yield* fs.exists(marker)) {
-        yield* fs.remove(destination, { recursive: true, force: true });
-      }
+      yield* removeSynced;
       return false;
     }
     yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
     yield* fs.remove(destination, { recursive: true, force: true });
     yield* Effect.tryPromise({
       try: () => NodeFSP.cp(source, destination, { recursive: true, dereference: true }),
-      catch: (cause) => new AntigravitySkillLinkError({ link: destination, cause }),
+      catch: (cause) => new AntigravityPluginSyncError({ destination, cause }),
     });
     yield* fs.writeFileString(marker, "1\n");
     return yield* fs.exists(path.join(destination, "agents", "codemode", "agent.md"));

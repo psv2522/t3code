@@ -1210,7 +1210,7 @@ function formatSwarmToolPresentation(
 }
 
 const ANTIGRAVITY_CODEMODE_TITLE =
-  /^(?:Run|Running)\s+mcp_codemode_cm_(?<tool>codemode_read|codemode_exec)\??$/;
+  /^(?:(?:Run|Running)\s+mcp_codemode_cm_|MCP Tool )(?<tool>codemode_read|codemode_exec)\??$/;
 const ANTIGRAVITY_CODEMODE_FOOTER =
   /\[codemode:\s+\d+\s+calls?\s+in\s+(?<duration>\d+ms)(?:\s+\((?<calls>[^)]+)\))?(?:\s+\|\s+edited:\s+(?<edited>[^|\]]+))?\s+\|\s+(?<outcome>[^\]]+)\]/;
 
@@ -1247,13 +1247,9 @@ function normalizeAntigravityCodemodeToolPresentation(
   toolCall: AcpToolCallState,
 ): AcpToolCallState {
   const title = toolCall.title?.trim() ?? "";
-  let mode: "read" | "exec" | undefined;
-  const direct = ANTIGRAVITY_CODEMODE_TITLE.exec(title)?.groups?.tool;
-  if (direct === "codemode_read") mode = "read";
-  else if (direct === "codemode_exec") mode = "exec";
-  else if (title === "MCP Tool codemode_read" || title === "MCP Tool codemode_read?") mode = "read";
-  else if (title === "MCP Tool codemode_exec" || title === "MCP Tool codemode_exec?") mode = "exec";
-  if (mode === undefined) return toolCall;
+  const tool = ANTIGRAVITY_CODEMODE_TITLE.exec(title)?.groups?.tool;
+  if (tool === undefined) return toolCall;
+  const mode = tool === "codemode_read" ? "read" : "exec";
 
   const outputText = extractCodemodeOutputText(toolCall);
   const footer = outputText ? ANTIGRAVITY_CODEMODE_FOOTER.exec(outputText)?.groups : undefined;

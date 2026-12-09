@@ -436,22 +436,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         return;
       }
       const { state: current, sequence: snapshotSequence } = committed;
-      yield* Option.match(current.data, {
+      // A big running thread is stale by the time it reopens; its settled save follows.
+      const data = Option.filter(
+        current.data,
+        (projection) =>
+          current.history.expanded ||
+          shouldPersistThread(projection, current.history) ||
+          projection.visibleTurnItems.length <= MID_RUN_PERSIST_MAX_ROWS,
+      );
+      yield* Option.match(data, {
         onNone: () => Effect.void,
         onSome: (projection) =>
           !current.history.expanded
-            ? // A big running thread is stale by the time it reopens; its settled save follows.
-              !shouldPersistThread(projection, current.history) &&
-              projection.visibleTurnItems.length > MID_RUN_PERSIST_MAX_ROWS
-              ? Effect.void
-              : persist(
-                  snapshotToPersist(
-                    snapshotSequence,
-                    projection,
-                    current.history,
-                    committed.acceptsBoundedSnapshots === true,
-                  ),
-                )
+            ? persist(
+                snapshotToPersist(
+                  snapshotSequence,
+                  projection,
+                  current.history,
+                  committed.acceptsBoundedSnapshots === true,
+                ),
+              )
             : // The consumer may still be waiting out its delay; an expanded thread queues
               // only cache repairs, which must survive leaving the thread.
               queuedSnapshot !== undefined && queuedSnapshot !== savedSnapshot

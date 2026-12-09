@@ -64,7 +64,8 @@ const runWithSudoInBackground = (
 ) => {
   let resolved: { cmd: string; args: Array<string> } | undefined;
   updater.spawnSyncLog = function (cmd, args = [], env) {
-    if (cmd === "command") return DebUpdaterClass.prototype["spawnSyncLog"].call(this, cmd, args, env);
+    if (cmd === "command")
+      return DebUpdaterClass.prototype["spawnSyncLog"].call(this, cmd, args, env);
     resolved = { cmd, args };
     return "";
   };
@@ -215,58 +216,31 @@ export class ElectronUpdater extends Context.Service<
   }
 >()("@t3tools/desktop/electron/ElectronUpdater") {}
 
+const assign = <K extends keyof AutoUpdater>(name: string, key: K) =>
+  Effect.fn(name)(function (value: AutoUpdater[K]) {
+    return Effect.map(loadUpdater, (autoUpdater) => {
+      autoUpdater[key] = value;
+    });
+  });
+
 /** @public */
 export const make = ElectronUpdater.of({
   setFeedURL: Effect.fn("ElectronUpdater.setFeedURL")(function (options) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.setFeedURL(options);
-      return Effect.void;
-    });
+    return Effect.map(loadUpdater, (autoUpdater) => autoUpdater.setFeedURL(options));
   }),
-  setAutoDownload: Effect.fn("ElectronUpdater.setAutoDownload")(function (value) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.autoDownload = value;
-      return Effect.void;
-    });
-  }),
-  setAutoInstallOnAppQuit: Effect.fn("ElectronUpdater.setAutoInstallOnAppQuit")(function (value) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.autoInstallOnAppQuit = value;
-      return Effect.void;
-    });
-  }),
-  setChannel: Effect.fn("ElectronUpdater.setChannel")(function (channel) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.channel = channel;
-      return Effect.void;
-    });
-  }),
-  setAllowPrerelease: Effect.fn("ElectronUpdater.setAllowPrerelease")(function (value) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.allowPrerelease = value;
-      return Effect.void;
-    });
-  }),
+  setAutoDownload: assign("ElectronUpdater.setAutoDownload", "autoDownload"),
+  setAutoInstallOnAppQuit: assign(
+    "ElectronUpdater.setAutoInstallOnAppQuit",
+    "autoInstallOnAppQuit",
+  ),
+  setChannel: assign("ElectronUpdater.setChannel", "channel"),
+  setAllowPrerelease: assign("ElectronUpdater.setAllowPrerelease", "allowPrerelease"),
   allowDowngrade: Effect.map(loadUpdater, (autoUpdater) => autoUpdater.allowDowngrade),
-  setAllowDowngrade: Effect.fn("ElectronUpdater.setAllowDowngrade")(function (value) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.allowDowngrade = value;
-      return Effect.void;
-    });
-  }),
-  setFullChangelog: Effect.fn("ElectronUpdater.setFullChangelog")(function (value) {
-    return Effect.flatMap(loadUpdater, (autoUpdater) => {
-      autoUpdater.fullChangelog = value;
-      return Effect.void;
-    });
-  }),
-  setDisableDifferentialDownload: Effect.fn("ElectronUpdater.setDisableDifferentialDownload")(
-    function (value) {
-      return Effect.flatMap(loadUpdater, (autoUpdater) => {
-        autoUpdater.disableDifferentialDownload = value;
-        return Effect.void;
-      });
-    },
+  setAllowDowngrade: assign("ElectronUpdater.setAllowDowngrade", "allowDowngrade"),
+  setFullChangelog: assign("ElectronUpdater.setFullChangelog", "fullChangelog"),
+  setDisableDifferentialDownload: assign(
+    "ElectronUpdater.setDisableDifferentialDownload",
+    "disableDifferentialDownload",
   ),
   checkForUpdates: Effect.flatMap(loadUpdater, (autoUpdater) => {
     const channel = autoUpdater.channel;

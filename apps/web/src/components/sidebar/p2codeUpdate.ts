@@ -135,9 +135,7 @@ function rememberReportedFailure(environmentId: EnvironmentId, key: string | nul
     const storageKey = `${REPORTED_FAILURE_KEY}:${environmentId}`;
     if (key === null) window.localStorage.removeItem(storageKey);
     else window.localStorage.setItem(storageKey, key);
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 function reportOutcome(environmentId: EnvironmentId, result: P2codeUpdateResult) {
@@ -197,11 +195,7 @@ export async function checkAndStartP2codeUpdate(): Promise<void> {
       publish(await call("start"));
     }
     if (activeWatches.has(environmentId)) return;
-    const final = await watchP2codeUpdate({
-      call,
-      onProgress: publish,
-      signal: new AbortController().signal,
-    });
+    const final = await watchP2codeUpdate({ call, onProgress: publish });
     if (final !== null) reportOutcome(environmentId, final);
   } catch (error) {
     report(

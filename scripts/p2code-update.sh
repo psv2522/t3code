@@ -18,6 +18,9 @@ CONFLICT_PROVIDER="claudeAgent"
 CONFLICT_MODEL="claude-sonnet-5-5"
 CONFLICT_THREAD_FILE="$OUT_ROOT/run/conflict-thread"
 PRE_REBASE_FILE="$OUT_ROOT/run/pre-rebase-head"
+RUNNING_STATUS_STALE_AFTER=30
+THREAD_CHECK_TTL=30
+CONFLICT_STATUS_GRACE=120
 
 source "$REPO/scripts/p2code-lib.sh"
 
@@ -87,7 +90,7 @@ job_alive() {
     syncing|building|installing)
       local updated
       updated="$(status_field updatedAt)"
-      [[ $(( $(date +%s) - ${updated:-0} )) -ge 30 ]] || return 0
+      [[ $(( $(date +%s) - ${updated:-0} )) -ge $RUNNING_STATUS_STALE_AFTER ]] || return 0
       ;;
   esac
   return 1
@@ -112,7 +115,7 @@ status_conflict_thread_running() {
   now="$(date +%s)"
   if [[ -f "$cache" ]] && read -r cached_id checked_at < "$cache" &&
      [[ "$cached_id" == "$id" && "$checked_at" =~ ^[0-9]+$ ]] &&
-     [[ $((now - checked_at)) -ge 0 && $((now - checked_at)) -lt 30 ]]; then
+     [[ $((now - checked_at)) -ge 0 && $((now - checked_at)) -lt $THREAD_CHECK_TTL ]]; then
     return 0
   fi
   conflict_thread_running || return 1
@@ -120,6 +123,14 @@ status_conflict_thread_running() {
     mv "$cache.tmp.$$" "$cache"
   fi
   return 0
+}
+
+require_repo_refs() {
+  git show-ref --verify --quiet "refs/heads/$WORK_BRANCH" || die "Branch $WORK_BRANCH does not exist."
+  git show-ref --verify --quiet refs/heads/main || die "Local main branch does not exist."
+  if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
+    git remote add "$UPSTREAM_REMOTE" "$UPSTREAM_URL"
+  fi
 }
 
 run_carried_tests() {
@@ -164,7 +175,7 @@ if [[ "$STATUS" -eq 1 ]]; then
         ;;
       conflict)
         updated="$(status_field updatedAt)"
-        if job_alive || [[ $(( $(date +%s) - ${updated:-0} )) -lt 120 ]] || status_conflict_thread_running; then
+        if job_alive || [[ $(( $(date +%s) - ${updated:-0} )) -lt $CONFLICT_STATUS_GRACE ]] || status_conflict_thread_running; then
           cat "$STATUS_FILE"
         else
           status_json failed "The fix thread stopped before finishing the update. Run the update again."
@@ -184,8 +195,7 @@ if [[ "$LAUNCH" -eq 1 ]]; then
     die "Thread $(cat "$CONFLICT_THREAD_FILE") is still fixing the update (rebase conflicts or type errors); it continues the update when it is done."
   fi
   [[ "$(uname -s)" == "Darwin" ]] || die "p2code updates are only supported on macOS."
-  git diff --quiet && git diff --cached --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]] ||
-    die "Working tree has uncommitted changes in $REPO. Commit or stash them first."
+  tree_clean || die "Working tree has uncommitted changes in $REPO. Commit or stash them first."
   mkdir -p "$OUT_ROOT"
   write_status syncing "Starting the update"
   launchctl remove "$JOB_LABEL" >/dev/null 2>&1 || true
@@ -203,11 +213,7 @@ if [[ "$CHECK" -eq 1 ]]; then
   export GIT_TERMINAL_PROMPT=0
   export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=15"
   cd "$REPO"
-  git show-ref --verify --quiet "refs/heads/$WORK_BRANCH" || die "Branch $WORK_BRANCH does not exist."
-  git show-ref --verify --quiet refs/heads/main || die "Local main branch does not exist."
-  if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
-    git remote add "$UPSTREAM_REMOTE" "$UPSTREAM_URL"
-  fi
+  require_repo_refs
   git fetch "$UPSTREAM_REMOTE" main --quiet || die "Could not reach $UPSTREAM_URL."
   check_installed=""
   if [[ -f "$STATE_FILE" ]]; then
@@ -216,7 +222,7 @@ if [[ "$CHECK" -eq 1 ]]; then
   check_local=false
   [[ "$(git rev-parse "$WORK_BRANCH")" == "$check_installed" ]] || check_local=true
   check_dirty=false
-  git diff --quiet && git diff --cached --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]] || check_dirty=true
+  tree_clean || check_dirty=true
   printf '{"upstreamCommits":%s,"localChanges":%s,"dirty":%s}\n' \
     "$(git rev-list --count main..$UPSTREAM_REMOTE/main)" "$check_local" "$check_dirty"
   exit 0
@@ -268,14 +274,8 @@ write_status syncing "Syncing with upstream"
 
 cd "$REPO"
 
-git diff --quiet && git diff --cached --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]] ||
-  die "Working tree has uncommitted changes in $REPO. Commit or stash them first."
-git show-ref --verify --quiet "refs/heads/$WORK_BRANCH" || die "Branch $WORK_BRANCH does not exist."
-git show-ref --verify --quiet refs/heads/main || die "Local main branch does not exist."
-
-if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
-  git remote add "$UPSTREAM_REMOTE" "$UPSTREAM_URL"
-fi
+tree_clean || die "Working tree has uncommitted changes in $REPO. Commit or stash them first."
+require_repo_refs
 
 log "Syncing with upstream"
 [[ "$RESUME" -eq 1 ]] || step "Fetching upstream" git fetch "$UPSTREAM_REMOTE" --tags --quiet
@@ -366,7 +366,7 @@ finish_instructions() {
   cat <<EOF
 Finish the update yourself, end to end, so no second thread is needed:
 
-- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; \`cd packages/provider-core && vp test run src/server/lazyDriver.test.ts\`; \`vp run typecheck\`; \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
+- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; \`cd packages/provider-core && vp test run src/server/lazyDriver.test.ts\`; the typecheck (\`pnpm exec effect-tsgo tsrs --noEmit\` in every apps/* and packages/* directory with a tsconfig.json); \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
 - Run \`scripts/p2code.sh build\`. It takes several minutes, so run it in the background and wait for it to finish. Fix a build failure the same way and rebuild. It refuses a dirty tree.
 - Run \`$RESUME_COMMAND\`. It starts a background job that pushes, reuses your build and installs. The install restarts the T3 Code server, which ends this session, so do not wait for it. Do not run \`p2code install\`, \`p2code update\`, \`p2code rollback\` or \`t3 update\` yourself. Do not start any other thread.
 - The resume job does not fetch upstream again: it ships the exact head and build you made, and commits that land upstream meanwhile wait for the next update. Do not rebase onto a newer main after your build; that invalidates it.
@@ -490,7 +490,7 @@ fi
 
 guarded "Installing dependencies" vp i
 guarded "Checking local changes against the new base" bash -c 'cd packages/provider-core && vp test run src/server/lazyDriver.test.ts'
-guarded "Typechecking against carried dependencies" vp run typecheck
+guarded "Typechecking against carried dependencies" bash -c 'for d in apps/* packages/*; do [[ -f "$d/tsconfig.json" ]] || continue; (cd "$d" && pnpm exec effect-tsgo tsrs --noEmit) || exit 1; done; vp run --filter @t3tools/marketing typecheck' 
 guarded "Checking that install and checks left tracked files unchanged" git diff --exit-code --stat
 
 push_all() {
@@ -504,7 +504,7 @@ fi
 if [[ "$SYNC_ONLY" -eq 1 ]]; then
   log "Synced (sync-only)"
   TERMINAL_STATUS_WRITTEN=1
-  write_status done "Synced; nothing was built." "" ""
+  write_status done "Synced; nothing was built."
   exit 0
 fi
 
@@ -512,7 +512,7 @@ if [[ "$head" == "$installed" && "$FORCE" -eq 0 ]]; then
   log "Already up to date: the installed build is $(git log --oneline -1)"
   rm -f "$CONFLICT_THREAD_FILE"
   TERMINAL_STATUS_WRITTEN=1
-  write_status done "Already up to date." "" ""
+  write_status done "Already up to date."
   exit 0
 fi
 
@@ -535,16 +535,14 @@ fi
 if [[ "$install_after" -eq 0 ]]; then
   log "Built. To install: p2code install"
   TERMINAL_STATUS_WRITTEN=1
-  write_status done "Built; run p2code install to finish." "" ""
+  write_status done "Built; run p2code install to finish."
   exit 0
 fi
 
 write_status installing "Installing; T3 Code restarts"
-if [[ "$RELAUNCH" -eq 1 ]]; then
-  "$BUILD_SCRIPT" install --yes --relaunch || handoff_failure "Installing the build" "$OUT_ROOT/install.log"
-else
-  "$BUILD_SCRIPT" install --yes || handoff_failure "Installing the build" "$OUT_ROOT/install.log"
-fi
+install_args=(--yes)
+[[ "$RELAUNCH" -eq 0 ]] || install_args+=(--relaunch)
+"$BUILD_SCRIPT" install "${install_args[@]}" || handoff_failure "Installing the build" "$OUT_ROOT/install.log"
 rm -f "$CONFLICT_THREAD_FILE"
 
 printf '%s' "$head" > "$STATE_FILE"

@@ -4343,6 +4343,7 @@ const decodeClaudeBypassSettings = Schema.decodeUnknownEffect(
   fromLenientJson(ClaudeBypassSettings),
 );
 const decodeClaudeLaunchArgBypassSettings = Schema.decodeUnknownEffect(ClaudeBypassSettings);
+const EMPTY_BYPASS_SETTINGS: typeof ClaudeBypassSettings.Type = {};
 
 function claudeSdkBypassSettings(settings: typeof ClaudeBypassSettings.Type) {
   const { disableAutoMode, permissions, ...rest } = settings;
@@ -4470,11 +4471,11 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
       fileSystem.readFileString(filePath).pipe(
         Effect.flatMap((text) =>
           emptyIsUnset && text.trim() === ""
-            ? Effect.succeed({} as typeof ClaudeBypassSettings.Type)
+            ? Effect.succeed(EMPTY_BYPASS_SETTINGS)
             : decodeClaudeBypassSettings(text),
         ),
         Effect.catchReason("PlatformError", "NotFound", () =>
-          Effect.succeed({} as typeof ClaudeBypassSettings.Type),
+          Effect.succeed(EMPTY_BYPASS_SETTINGS),
         ),
       );
     // resolveSettings does not initialize remote-cache eligibility in the SDK host.
@@ -5957,9 +5958,7 @@ function providerFailureFromResult(
                 ))
             : /\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(message.result),
           receivedAt,
-        ) ??
-        proxyCooldownResetAt(message.result, receivedAt) ??
-        undefined)
+        ) ?? proxyCooldownResetAt(receivedAt, message.result))
       : undefined;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,

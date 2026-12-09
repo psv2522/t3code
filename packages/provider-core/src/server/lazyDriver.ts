@@ -1,6 +1,7 @@
 import { TextGenerationError } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -23,8 +24,9 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 
 export interface LazyProviderDriverManifest<Config, R, UsageR> extends Omit<
   ProviderDriver<Config, R, UsageR>,
-  "create"
+  "create" | "defaultConfig"
 > {
+  readonly defaultConfig?: () => Config;
   readonly load: () => Promise<ProviderDriver<Config, R, UsageR>>;
   /** Must match what the real driver reports, or threads lose their continuation group. */
   readonly continuationIdentity?: (
@@ -40,7 +42,8 @@ export interface LazyProviderDriverManifest<Config, R, UsageR> extends Omit<
 export const lazyProviderDriver = <Config, R, UsageR>(
   manifest: LazyProviderDriverManifest<Config, R, UsageR>,
 ): ProviderDriver<Config, R, UsageR> => {
-  const { load, continuationIdentity, ...driver } = manifest;
+  const { load, continuationIdentity, defaultConfig, ...driver } = manifest;
+  const decodeConfig = Schema.decodeSync(driver.configSchema);
   const loadDriver = (input: ProviderDriverCreateInput<Config>) =>
     Effect.tryPromise({
       try: load,
@@ -181,6 +184,7 @@ export const lazyProviderDriver = <Config, R, UsageR>(
 
   return {
     ...driver,
+    defaultConfig: defaultConfig ?? (() => decodeConfig({})),
     create: (input) =>
       input.enabled
         ? loadDriver(input).pipe(Effect.flatMap((loaded) => loaded.create(input)))

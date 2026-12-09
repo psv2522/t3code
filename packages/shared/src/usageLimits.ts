@@ -676,6 +676,13 @@ function withOrderedWindows(
   return windows === limits.windows ? limits : { ...limits, windows };
 }
 
+const DRIVER_RANK: ReadonlyArray<string> = ["claudeAgent", "codex", "opencode"];
+
+function driverRank(driver: string): number {
+  const index = DRIVER_RANK.indexOf(driver);
+  return index === -1 ? DRIVER_RANK.length : index;
+}
+
 export function collectLimitPools(
   accounts: readonly LimitAccount[],
   now: number,
@@ -686,36 +693,28 @@ export function collectLimitPools(
     if (list) list.push(account);
     else byDriver.set(account.driver, [account]);
   }
-  const preferredDrivers = ["claudeAgent", "codex", "opencode"];
-  return [...byDriver]
-    .sort(([left], [right]) => {
-      const rank = (driver: string) => {
-        const index = preferredDrivers.indexOf(driver);
-        return index === -1 ? preferredDrivers.length : index;
-      };
-      return rank(left) - rank(right);
-    })
-    .map(([driver, members]) => {
-      const orderWindow = members
-        .flatMap((account) => account.limits.windows)
-        .sort((left, right) => compareUsageWindows(driver, left, right))[0];
-      const orderReset = (account: LimitAccount) => {
-        const window = account.limits.windows.find(
-          (window) => orderWindow && poolKey(driver, window) === poolKey(driver, orderWindow),
-        );
-        return (
-          (window ? resetMillis(poolMember(account, window, now).window) : null) ??
-          Number.POSITIVE_INFINITY
-        );
-      };
-      const sorted = [...members].sort(
-        (left, right) =>
-          orderReset(left) - orderReset(right) ||
-          accountSortName(left).localeCompare(accountSortName(right)) ||
-          left.key.localeCompare(right.key),
+  const pools = [...byDriver].sort(([left], [right]) => driverRank(left) - driverRank(right));
+  return pools.map(([driver, members]) => {
+    const orderWindow = members
+      .flatMap((account) => account.limits.windows)
+      .sort((left, right) => compareUsageWindows(driver, left, right))[0];
+    const orderReset = (account: LimitAccount) => {
+      const window = account.limits.windows.find(
+        (window) => orderWindow && poolKey(driver, window) === poolKey(driver, orderWindow),
       );
-      return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
-    });
+      return (
+        (window ? resetMillis(poolMember(account, window, now).window) : null) ??
+        Number.POSITIVE_INFINITY
+      );
+    };
+    const sorted = [...members].sort(
+      (left, right) =>
+        orderReset(left) - orderReset(right) ||
+        accountSortName(left).localeCompare(accountSortName(right)) ||
+        left.key.localeCompare(right.key),
+    );
+    return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
+  });
 }
 
 function accountSortName(account: LimitAccount): string {

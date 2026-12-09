@@ -335,12 +335,15 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
                               : gt`Ask an environment administrator to add an API key`
                   }
                   onPress={() => {
-                    if (custom && canManage) return editCustom(!isActive);
-                    if (custom && !key) return;
-                    if (!key) return provider === "custom" ? undefined : edit(provider, true);
-                    if (isActive) {
-                      if (canManage && provider !== "custom") edit(provider, false);
-                      return;
+                    if (custom) {
+                      if (canManage) return editCustom(!isActive);
+                      if (!key || isActive) return;
+                    } else {
+                      if (!key) return edit(provider, true);
+                      if (isActive) {
+                        if (canManage) edit(provider, false);
+                        return;
+                      }
                     }
                     Dialog.confirm({
                       title: gt`Use ${{ provider: label }} for dictation?`,

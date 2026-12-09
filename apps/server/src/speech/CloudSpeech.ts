@@ -165,6 +165,13 @@ function synthesisErrorReason(status: number): SpeechSynthesisError["reason"] {
       : "unavailable";
 }
 
+function customTranscriptionReason(status: number): CloudSpeechError["reason"] {
+  if (status === 429) return "rate-limit";
+  if (status === 401 || status === 403) return "rejected-key";
+  if (status === 404) return "model-unavailable";
+  return "unavailable";
+}
+
 type SynthesisBackend = {
   catalog: Omit<SpeechSynthesisCatalog, "models" | "error">;
   models: Effect.Effect<
@@ -859,14 +866,7 @@ export const layer = Layer.effect(
       if (response.status < 200 || response.status >= 300)
         return yield* new CloudSpeechError({
           provider: "custom",
-          reason:
-            response.status === 429
-              ? "rate-limit"
-              : [401, 403].includes(response.status)
-                ? "rejected-key"
-                : response.status === 404
-                  ? "model-unavailable"
-                  : "unavailable",
+          reason: customTranscriptionReason(response.status),
         });
       const { text } = yield* HttpClientResponse.schemaBodyJson(
         EnvironmentSpeechTranscriptionResult,

@@ -1,7 +1,7 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 
 export type ConnectingView =
-  | { readonly kind: "connecting"; readonly label: string | null }
+  | { readonly kind: "connecting" }
   | { readonly kind: "unreachable"; readonly label: string; readonly error: string | null }
   | { readonly kind: "ready" };
 
@@ -14,15 +14,13 @@ export function resolveConnectingView(
     };
   }>,
 ): ConnectingView {
-  const pending = environments.filter(
+  const pending = environments.some(
     ({ connection }) =>
       connection.phase === "available" ||
       connection.phase === "connecting" ||
       connection.phase === "reconnecting",
   );
-  if (pending.length > 0) {
-    return { kind: "connecting", label: pending.length === 1 ? pending[0]!.label : null };
-  }
+  if (pending) return { kind: "connecting" };
   const failed = environments.find(({ connection }) => connection.phase !== "connected");
   if (failed !== undefined) {
     return { kind: "unreachable", label: failed.label, error: failed.connection.error };

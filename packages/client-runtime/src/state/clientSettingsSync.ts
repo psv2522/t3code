@@ -25,24 +25,30 @@ export const SYNCED_CLIENT_SETTING_KEYS = [
 export type SyncedClientSettingKey = (typeof SYNCED_CLIENT_SETTING_KEYS)[number];
 export type SyncedClientSettingValues = Pick<ClientSettings, SyncedClientSettingKey>;
 
+type SyncedClientSettingValue = SyncedClientSettingValues[SyncedClientSettingKey];
+
 const settingCodecs = Object.fromEntries(
   SYNCED_CLIENT_SETTING_KEYS.map((key) => [
     key,
     {
       decode: Schema.decodeUnknownOption(ClientSettingsSchema.fields[key]),
-      equals: Schema.toEquivalence<SyncedClientSettingValues[SyncedClientSettingKey]>(
-        ClientSettingsSchema.fields[key],
-      ),
+      equals: Schema.toEquivalence<SyncedClientSettingValue>(ClientSettingsSchema.fields[key]),
     },
   ]),
-);
+) as Record<
+  SyncedClientSettingKey,
+  {
+    readonly decode: (value: unknown) => Option.Option<SyncedClientSettingValue>;
+    readonly equals: (left: SyncedClientSettingValue, right: SyncedClientSettingValue) => boolean;
+  }
+>;
 
 function validEntries(entries: SyncedClientSettings): SyncedClientSettings {
   return Object.fromEntries(
     SYNCED_CLIENT_SETTING_KEYS.flatMap((key) => {
       if (!Object.hasOwn(entries, key)) return [];
       const entry = entries[key]!;
-      const decoded = settingCodecs[key]!.decode(entry.value);
+      const decoded = settingCodecs[key].decode(entry.value);
       return Option.isSome(decoded) ? [[key, { ...entry, value: decoded.value }]] : [];
     }),
   );
@@ -54,13 +60,13 @@ export function stampClientSettingsChanges(
   timestamps: Readonly<Record<string, number>>,
   now: number,
 ): Readonly<Record<string, number>> {
-  let result = timestamps;
+  let result: Record<string, number> | undefined;
   for (const key of SYNCED_CLIENT_SETTING_KEYS) {
-    if (settingCodecs[key]!.equals(previous[key], next[key])) continue;
-    if (result === timestamps) result = { ...timestamps };
-    (result as Record<string, number>)[key] = Math.max(now, (timestamps[key] ?? -1) + 1);
+    if (settingCodecs[key].equals(previous[key], next[key])) continue;
+    result ??= { ...timestamps };
+    result[key] = Math.max(now, (timestamps[key] ?? -1) + 1);
   }
-  return result;
+  return result ?? timestamps;
 }
 
 export async function pushClientSettingsWithRetry(
@@ -137,7 +143,7 @@ export function planClientSettingsSync<Id extends string>(input: {
         environments.some((environment) => Object.hasOwn(environment.settings!, key))
       )
         continue;
-      if (settingCodecs[key]!.equals(input.values[key], input.defaults[key])) continue;
+      if (settingCodecs[key].equals(input.values[key], input.defaults[key])) continue;
       seeds[key] = { value: input.values[key], updatedAt: input.now };
     }
   }
