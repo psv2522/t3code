@@ -1198,4 +1198,39 @@ describe("Antigravity served reads", () => {
       }),
     ).toBe(false);
   });
+
+  it("formats Code Mode tool calls with read/exec titles and footer summaries", () => {
+    const readCall = normalizeAntigravityToolCall(
+      parseToolUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call_cm_read",
+          title: "Run mcp_codemode_cm_codemode_read",
+          kind: "other",
+          status: "completed",
+          rawOutput: "hello\n[codemode: 2 calls in 84ms (grep×1, read_many×1) | ok]",
+        },
+      }).toolCall,
+    );
+    expect(readCall.kind).toBe("read");
+    expect(readCall.title).toBe("Code Mode (read): grep×1, read_many×1 (84ms)");
+
+    const execCall = normalizeAntigravityToolCall(
+      parseToolUpdate({
+        sessionId: "session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call_cm_exec",
+          title: "Run mcp_codemode_cm_codemode_exec",
+          kind: "other",
+          status: "completed",
+          rawOutput:
+            "ALL_MATH_TESTS_PASSED\n[codemode: 2 calls in 92ms (edit, bash) | edited: src/math.mjs | ok]",
+        },
+      }).toolCall,
+    );
+    expect(execCall.kind).toBe("other");
+    expect(execCall.title).toBe("Code Mode (exec): edit, bash (92ms), edited src/math.mjs");
+  });
 });

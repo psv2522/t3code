@@ -195,6 +195,36 @@ describe("Antigravity Auto", () => {
       }
     },
   );
+
+  it.each(["auto", "auto-accept-edits"] as const)(
+    "allows read-only Code Mode calls in %s mode while gating codemode_exec",
+    (runtimeMode) => {
+      const policy = { runtimeMode, cwd: "/workspace" };
+      const request = (
+        title: string,
+        rawInput?: Record<string, unknown>,
+      ): EffectAcpSchema.RequestPermissionRequest => ({
+        sessionId: "session-1",
+        toolCall: { toolCallId: "call-1", title, kind: "execute", rawInput },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      expect(
+        antigravityPermissionDisposition(policy, request("Run mcp_codemode_cm_codemode_read?")),
+      ).toBe("allow");
+      expect(
+        antigravityPermissionDisposition(
+          policy,
+          request("MCP Tool codemode_read?", {
+            ServerName: "codemode_cm",
+            ToolName: "codemode_read",
+          }),
+        ),
+      ).toBe("allow");
+      expect(
+        antigravityPermissionDisposition(policy, request("Run mcp_codemode_cm_codemode_exec?")),
+      ).toBe("ask");
+    },
+  );
 });
 
 describe("applyAntigravityAcpModelSelection", () => {

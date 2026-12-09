@@ -98,6 +98,7 @@ export type AntigravityAdapterV2RuntimeInput = Omit<
 > & {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
+  readonly useCodeModeAgent?: boolean;
 };
 
 export interface AntigravityAdapterV2Options {

@@ -1002,7 +1002,9 @@ export function normalizeAntigravityToolCall(
         : {}),
     data,
   };
-  return normalizeAntigravitySwarmToolPresentation(normalized);
+  return normalizeAntigravityCodemodeToolPresentation(
+    normalizeAntigravitySwarmToolPresentation(normalized),
+  );
 }
 
 const ANTIGRAVITY_SUBAGENT_TITLES = new Set([
@@ -1205,6 +1207,70 @@ function formatSwarmToolPresentation(
     case "swarm_wait":
       return { kind: "think", title: "Wait for swarm board" };
   }
+}
+
+const ANTIGRAVITY_CODEMODE_TITLE =
+  /^(?:Run|Running)\s+mcp_codemode_cm_(?<tool>codemode_read|codemode_exec)\??$/;
+const ANTIGRAVITY_CODEMODE_FOOTER =
+  /\[codemode:\s+\d+\s+calls?\s+in\s+(?<duration>\d+ms)(?:\s+\((?<calls>[^)]+)\))?(?:\s+\|\s+edited:\s+(?<edited>[^|\]]+))?\s+\|\s+(?<outcome>[^\]]+)\]/;
+
+function extractCodemodeOutputText(toolCall: AcpToolCallState): string | undefined {
+  if (typeof toolCall.data.rawOutput === "string") return toolCall.data.rawOutput;
+  if (Predicate.isObject(toolCall.data.rawOutput)) {
+    const content = toolCall.data.rawOutput.content;
+    if (Array.isArray(content)) {
+      const text = content
+        .flatMap((entry) =>
+          Predicate.isObject(entry) && typeof entry.text === "string" ? [entry.text] : [],
+        )
+        .join("\n");
+      if (text.length > 0) return text;
+    }
+  }
+  if (Array.isArray(toolCall.data.content)) {
+    const text = toolCall.data.content
+      .flatMap((entry) => {
+        if (!Predicate.isObject(entry)) return [];
+        if (typeof entry.text === "string") return [entry.text];
+        if (Predicate.isObject(entry.content) && typeof entry.content.text === "string") {
+          return [entry.content.text];
+        }
+        return [];
+      })
+      .join("\n");
+    if (text.length > 0) return text;
+  }
+  return undefined;
+}
+
+function normalizeAntigravityCodemodeToolPresentation(
+  toolCall: AcpToolCallState,
+): AcpToolCallState {
+  const title = toolCall.title?.trim() ?? "";
+  let mode: "read" | "exec" | undefined;
+  const direct = ANTIGRAVITY_CODEMODE_TITLE.exec(title)?.groups?.tool;
+  if (direct === "codemode_read") mode = "read";
+  else if (direct === "codemode_exec") mode = "exec";
+  else if (title === "MCP Tool codemode_read" || title === "MCP Tool codemode_read?") mode = "read";
+  else if (title === "MCP Tool codemode_exec" || title === "MCP Tool codemode_exec?") mode = "exec";
+  if (mode === undefined) return toolCall;
+
+  const outputText = extractCodemodeOutputText(toolCall);
+  const footer = outputText ? ANTIGRAVITY_CODEMODE_FOOTER.exec(outputText)?.groups : undefined;
+  const summaryParts: Array<string> = [];
+  if (footer?.calls) summaryParts.push(footer.calls.trim());
+  if (footer?.duration) summaryParts.push(`(${footer.duration})`);
+  const editedSuffix = footer?.edited ? `, edited ${footer.edited.trim()}` : "";
+  const formattedTitle =
+    summaryParts.length > 0
+      ? `Code Mode (${mode}): ${summaryParts.join(" ")}${editedSuffix}`
+      : `Code Mode (${mode})`;
+
+  return {
+    ...toolCall,
+    kind: mode === "read" ? "read" : (toolCall.kind ?? "other"),
+    title: boundText(formattedTitle),
+  };
 }
 
 function normalizeAntigravitySwarmToolPresentation(toolCall: AcpToolCallState): AcpToolCallState {

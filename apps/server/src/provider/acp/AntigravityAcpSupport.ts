@@ -259,17 +259,32 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }
 
+const ANTIGRAVITY_CODEMODE_READ_TITLE = /^Run mcp_codemode_cm_codemode_read\??$/;
+
+function isAntigravityCodemodeReadRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
+  if (proxiedTool !== undefined) {
+    return rawInput?.ServerName === "codemode_cm" && rawInput.ToolName === "codemode_read";
+  }
+  if (typeof rawInput?.CommandLine === "string") return false;
+  return ANTIGRAVITY_CODEMODE_READ_TITLE.test(title);
+}
+
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
-  // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
+  // T3 authorizes its own MCP server and read-only Code Mode in Auto / Auto-accept edits.
   if (
     (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
     (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
-    isAntigravityT3McpRequest(request)
+    (isAntigravityT3McpRequest(request) || isAntigravityCodemodeReadRequest(request))
   ) {
     return "allow";
   }

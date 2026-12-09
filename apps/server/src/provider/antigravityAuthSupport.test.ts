@@ -576,4 +576,47 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
     }),
   );
+
+  it.effect("syncs the global codemode plugin when enabled and removes it when disabled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(root, "home");
+      const profileDirectory = path.join(root, "profile");
+      const sourcePlugin = path.join(userHome, ".gemini", "config", "plugins", "codemode");
+      yield* fs.makeDirectory(path.join(sourcePlugin, "agents", "codemode"), { recursive: true });
+      yield* fs.writeFileString(path.join(sourcePlugin, "plugin.json"), '{"name":"codemode"}');
+      yield* fs.writeFileString(
+        path.join(sourcePlugin, "agents", "codemode", "agent.md"),
+        "---\nname: codemode\n---\n",
+      );
+
+      const enabledProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: true,
+      });
+      const copiedPlugin = path.join(profileDirectory, "config", "plugins", "codemode");
+      expect(enabledProfile.codeModeAgentReady).toBe(true);
+      expect(yield* fs.exists(path.join(copiedPlugin, "plugin.json"))).toBe(true);
+
+      const spawn = buildAntigravityAcpSpawnInput({
+        installation: { executablePath: "/usr/bin/agy" },
+        profile: enabledProfile,
+        cwd: root,
+        agent: "codemode",
+      });
+      expect(spawn.args).toContain("--agent");
+      expect(spawn.args).toContain("codemode");
+
+      const disabledProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: false,
+      });
+      expect(disabledProfile.codeModeAgentReady).toBeUndefined();
+      expect(yield* fs.exists(copiedPlugin)).toBe(false);
+    }),
+  );
 });
