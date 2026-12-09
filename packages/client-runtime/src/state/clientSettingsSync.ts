@@ -69,7 +69,7 @@ export function stampClientSettingsChanges(
   return result ?? timestamps;
 }
 
-export async function pushClientSettingsWithRetry(
+async function pushClientSettingsWithRetry(
   push: () => Promise<boolean>,
   signal: AbortSignal,
 ): Promise<boolean> {
@@ -178,4 +178,125 @@ export function planClientSettingsSync<Id extends string>(input: {
       : [{ environmentId: environment.environmentId, syncedClientSettings: entries }];
   });
   return { adopts, seeds, pushes };
+}
+
+export interface ClientSettingsSyncTarget<Id extends string> {
+  readonly environmentId: Id;
+  readonly generation: number;
+  readonly settings: SyncedClientSettings;
+  readonly writable: boolean;
+}
+
+export type LocalClientSettings =
+  | { readonly status: "disabled" }
+  | { readonly status: "loading" }
+  | {
+      readonly status: "ready";
+      readonly values: SyncedClientSettingValues;
+      readonly timestamps: Readonly<Record<string, number>>;
+    };
+
+export interface ClientSettingsSyncAdapters<Id extends string> {
+  readonly defaults: SyncedClientSettingValues;
+  readonly readLocal: () => LocalClientSettings;
+  /** A rejection stops this round; the next local or target change retries. */
+  readonly adoptLocal: (entries: SyncedClientSettings) => Promise<unknown>;
+  /** One attempt; resolves false to retry with backoff. */
+  readonly push: (
+    environmentId: Id,
+    entries: SyncedClientSettings,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  readonly now?: () => number;
+}
+
+export interface ClientSettingsSyncer<Id extends string> {
+  readonly onLocalChange: () => void;
+  readonly onTargetsChange: (targets: ReadonlyArray<ClientSettingsSyncTarget<Id>>) => void;
+  readonly dispose: () => void;
+}
+
+export function createClientSettingsSyncer<Id extends string>(
+  adapters: ClientSettingsSyncAdapters<Id>,
+): ClientSettingsSyncer<Id> {
+  const now = adapters.now ?? Date.now;
+  const pending = new Map<
+    Id,
+    { generation: number; entries: SyncedClientSettings; controller: AbortController }
+  >();
+  let targets: ReadonlyArray<ClientSettingsSyncTarget<Id>> = [];
+  let adopting = false;
+  let disposed = false;
+
+  const sync = () => {
+    if (disposed) return;
+    const local = adapters.readLocal();
+    for (const [id, state] of pending) {
+      if (
+        local.status === "disabled" ||
+        !targets.some(
+          (target) =>
+            target.environmentId === id &&
+            target.generation === state.generation &&
+            target.writable,
+        )
+      ) {
+        state.controller.abort();
+        pending.delete(id);
+      }
+    }
+    if (adopting || local.status !== "ready") return;
+    const plan = planClientSettingsSync({
+      values: local.values,
+      timestamps: local.timestamps,
+      defaults: adapters.defaults,
+      now: now(),
+      environments: targets.map((target) => ({
+        ...target,
+        inFlight: pending.get(target.environmentId)?.entries,
+      })),
+    });
+    const entries = { ...plan.adopts, ...plan.seeds };
+    if (Object.keys(entries).length > 0) {
+      adopting = true;
+      void adapters.adoptLocal(entries).then(
+        () => {
+          adopting = false;
+          sync();
+        },
+        () => {
+          adopting = false;
+        },
+      );
+    }
+    for (const push of plan.pushes) {
+      const target = targets.find((target) => target.environmentId === push.environmentId)!;
+      const previous = pending.get(push.environmentId);
+      const state = {
+        generation: target.generation,
+        controller: previous?.controller ?? new AbortController(),
+        entries: mergeSyncedClientSettings(previous?.entries ?? {}, push.syncedClientSettings),
+      };
+      pending.set(push.environmentId, state);
+      const { signal } = state.controller;
+      void pushClientSettingsWithRetry(
+        () =>
+          adapters.push(push.environmentId, push.syncedClientSettings, signal).catch(() => false),
+        signal,
+      );
+    }
+  };
+
+  return {
+    onLocalChange: sync,
+    onTargetsChange: (next) => {
+      targets = next;
+      sync();
+    },
+    dispose: () => {
+      disposed = true;
+      for (const state of pending.values()) state.controller.abort();
+      pending.clear();
+    },
+  };
 }

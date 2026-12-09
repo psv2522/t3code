@@ -1,11 +1,9 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   adoptClientSettingsEntries,
-  planClientSettingsSync,
-  pushClientSettingsWithRetry,
+  createClientSettingsSyncer,
   stampClientSettingsChanges,
 } from "@t3tools/client-runtime/state/client-settings-sync";
-import { mergeSyncedClientSettings } from "@t3tools/shared/syncedClientSettings";
 import type { SyncedClientSettings } from "@t3tools/contracts/settings";
 import { useRef, useSyncExternalStore, use } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
@@ -450,113 +448,62 @@ export function startModelPreferencesMigration(): () => void {
 }
 
 const clientSettingsSyncTargetsAtom = Atom.make((get) =>
-  get(modelPreferencesMigrationTargetsAtom)
-    .filter(({ settings }) => settings.syncedClientSettings !== undefined)
-    .map((target) => {
-      const result = get(environmentSession.sessionStateAtom(target.environmentId));
-      const session = result._tag === "Failure" ? null : AsyncResult.getOrElse(result, () => null);
-      return {
-        ...target,
+  get(modelPreferencesMigrationTargetsAtom).flatMap(({ environmentId, generation, settings }) => {
+    if (settings.syncedClientSettings === undefined) return [];
+    const result = get(environmentSession.sessionStateAtom(environmentId));
+    const session = result._tag === "Failure" ? null : AsyncResult.getOrElse(result, () => null);
+    return [
+      {
+        environmentId,
+        generation,
+        settings: settings.syncedClientSettings,
         writable: session !== null && sessionGrantsScope(session, AuthSettingsWriteScope),
-      };
-    }),
+      },
+    ];
+  }),
 ).pipe(Atom.withLabel("web-client-settings-sync-targets"));
 
 export function startClientSettingsSync(): () => void {
-  const pending = new Map<
-    EnvironmentId,
-    { generation: number; entries: SyncedClientSettings; controller: AbortController }
-  >();
-  let applying = false;
-  let stopped = false;
-  const sync = () => {
-    if (stopped) return;
-    const targets = appAtomRegistry.get(clientSettingsSyncTargetsAtom);
-    for (const [id, state] of pending) {
-      if (
-        !clientSettingsSnapshot.settingsSyncEnabled ||
-        !targets.some(
-          (target) =>
-            target.environmentId === id &&
-            target.generation === state.generation &&
-            target.writable,
-        )
-      ) {
-        state.controller.abort();
-        pending.delete(id);
-      }
-    }
-    if (
-      applying ||
-      clientSettingsHydrationStatus !== "ready" ||
+  const syncer = createClientSettingsSyncer<EnvironmentId>({
+    defaults: DEFAULT_CLIENT_SETTINGS,
+    readLocal: () =>
       !clientSettingsSnapshot.settingsSyncEnabled
-    )
-      return;
-    const plan = planClientSettingsSync({
-      values: clientSettingsSnapshot,
-      timestamps: clientSettingsSnapshot.settingsSyncTimestamps,
-      defaults: DEFAULT_CLIENT_SETTINGS,
-      now: Date.now(),
-      environments: targets.map((target) => ({
-        environmentId: target.environmentId,
-        settings: target.settings.syncedClientSettings,
-        writable: target.writable,
-        inFlight: pending.get(target.environmentId)?.entries,
-      })),
-    });
-    const entries = { ...plan.adopts, ...plan.seeds };
-    if (Object.keys(entries).length > 0) {
-      applying = true;
-      void applySyncedClientSettings(entries).then(
-        () => {
-          applying = false;
-          sync();
-        },
-        (error) => {
-          applying = false;
-          console.error(
-            `${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} sync failed`,
-            safeErrorLogAttributes(error),
-          );
-        },
-      );
-    }
-    for (const push of plan.pushes) {
-      const target = targets.find((target) => target.environmentId === push.environmentId)!;
-      const state = {
-        generation: target.generation,
-        controller: pending.get(push.environmentId)?.controller ?? new AbortController(),
-        entries: mergeSyncedClientSettings(
-          pending.get(push.environmentId)?.entries ?? {},
-          push.syncedClientSettings,
-        ),
-      };
-      pending.set(push.environmentId, state);
-      void pushClientSettingsWithRetry(async () => {
-        const result = await runAtomCommand(
+        ? { status: "disabled" }
+        : clientSettingsHydrationStatus !== "ready"
+          ? { status: "loading" }
+          : {
+              status: "ready",
+              values: clientSettingsSnapshot,
+              timestamps: clientSettingsSnapshot.settingsSyncTimestamps,
+            },
+    adoptLocal: (entries) =>
+      applySyncedClientSettings(entries).catch((error) => {
+        console.error(
+          `${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} sync failed`,
+          safeErrorLogAttributes(error),
+        );
+        throw error;
+      }),
+    push: async (environmentId, syncedClientSettings, signal) =>
+      (
+        await runAtomCommand(
           appAtomRegistry,
           serverEnvironment.updateSettings,
-          {
-            environmentId: push.environmentId,
-            input: { patch: { syncedClientSettings: push.syncedClientSettings } },
-          },
-          { reportFailure: false },
-        );
-        return result._tag === "Success";
-      }, state.controller.signal);
-    }
-  };
+          { environmentId, input: { patch: { syncedClientSettings } } },
+          { reportFailure: false, signal },
+        )
+      )._tag === "Success",
+  });
   const unsubscribes = [
-    appAtomRegistry.subscribe(clientSettingsSyncTargetsAtom, sync),
-    subscribeClientSettings(sync),
-    subscribeClientSettingsHydration(sync),
+    appAtomRegistry.subscribe(clientSettingsSyncTargetsAtom, syncer.onTargetsChange, {
+      immediate: true,
+    }),
+    subscribeClientSettings(syncer.onLocalChange),
+    subscribeClientSettingsHydration(syncer.onLocalChange),
   ];
-  sync();
   return () => {
-    stopped = true;
-    for (const state of pending.values()) state.controller.abort();
-    pending.clear();
     for (const unsubscribe of unsubscribes) unsubscribe();
+    syncer.dispose();
   };
 }
 
