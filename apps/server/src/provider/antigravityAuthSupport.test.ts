@@ -639,4 +639,75 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       expect(yield* fs.exists(copiedPlugin)).toBe(false);
     }),
   );
+
+  it.effect(
+    "repoints a vanished node in codemode launch commands and drops an unlaunchable plugin",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const sourcePlugin = path.join(userHome, ".gemini", "config", "plugins", "codemode");
+        const copiedPlugin = path.join(profileDirectory, "config", "plugins", "codemode");
+        const goneNode = path.join(root, "fnm", "aliases", "default", "bin", "node");
+        const script = path.join(root, "codemode", "index.js");
+        yield* fs.makeDirectory(path.join(sourcePlugin, "agents", "codemode"), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(script), { recursive: true });
+        yield* fs.writeFileString(script, "");
+        yield* fs.writeFileString(path.join(sourcePlugin, "plugin.json"), '{"name":"codemode"}');
+        yield* fs.writeFileString(
+          path.join(sourcePlugin, "agents", "codemode", "agent.md"),
+          "---\nname: codemode\n---\n",
+        );
+        const writeMcpConfig = (command: string) =>
+          fs.writeFileString(
+            path.join(sourcePlugin, "mcp_config.json"),
+            JSON.stringify({
+              mcpServers: { cm: { command, args: [script], timeoutSeconds: 180 } },
+            }),
+          );
+        yield* writeMcpConfig(goneNode);
+        yield* fs.writeFileString(
+          path.join(sourcePlugin, "hooks.json"),
+          JSON.stringify({
+            redirect: {
+              PreToolUse: [
+                { hooks: [{ type: "command", command: `${goneNode} ./hooks/pre-tool-use.mjs` }] },
+              ],
+            },
+          }),
+        );
+
+        const repaired = yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          codeMode: true,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(repaired.codeModeAgentReady).toBe(true);
+        expect(
+          decodeJson(yield* fs.readFileString(path.join(copiedPlugin, "mcp_config.json"))),
+        ).toEqual({
+          mcpServers: { cm: { command: process.execPath, args: [script], timeoutSeconds: 180 } },
+        });
+        expect(yield* fs.readFileString(path.join(copiedPlugin, "hooks.json"))).toContain(
+          `./hooks/pre-tool-use.mjs`,
+        );
+        expect(yield* fs.readFileString(path.join(copiedPlugin, "hooks.json"))).not.toContain(
+          goneNode,
+        );
+
+        yield* writeMcpConfig(path.join(root, "missing", "codemode-server"));
+        const unlaunchable = yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          codeMode: true,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(unlaunchable.codeModeAgentReady).toBeUndefined();
+        expect(yield* fs.exists(copiedPlugin)).toBe(false);
+      }),
+  );
 });

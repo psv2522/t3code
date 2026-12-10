@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import type { AntigravityAuthMethod } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
+import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -446,6 +447,7 @@ async function syncDirectoryInPlace(
   destinationDir: string,
   path: Path.Path,
   preserveNames?: ReadonlySet<string>,
+  overrides?: ReadonlyMap<string, string>,
 ): Promise<void> {
   const destinationStat = await NodeFSP.lstat(destinationDir).catch(() => undefined);
   if (destinationStat !== undefined && !destinationStat.isDirectory()) {
@@ -465,6 +467,12 @@ async function syncDirectoryInPlace(
   for (const name of sourceEntries) {
     const sourceEntry = path.join(sourceDir, name);
     const destinationEntry = path.join(destinationDir, name);
+    const override = overrides?.get(name);
+    if (override !== undefined) {
+      const existing = await NodeFSP.readFile(destinationEntry, "utf8").catch(() => undefined);
+      if (existing !== override) await NodeFSP.writeFile(destinationEntry, override);
+      continue;
+    }
     const sourceStat = await NodeFSP.stat(sourceEntry);
     if (sourceStat.isDirectory()) {
       await syncDirectoryInPlace(sourceEntry, destinationEntry, path);
@@ -489,12 +497,117 @@ async function syncDirectoryInPlace(
   }
 }
 
+type JsonObject = { [key: string]: unknown };
+const isJsonObject = (value: unknown): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const isNodeCommand = (command: string) =>
+  /^node(?:\.exe)?$/i.test(command.split(/[\\/]/).at(-1) ?? "");
+const quoteShellWord = (word: string) =>
+  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Plugin MCP servers and hooks often pin a version-manager node path that later disappears.
+ * Repoint a missing node at T3's runtime, and report commands that still cannot launch:
+ * the codemode agent strips native file tools, so a dead `cm` server leaves it with none.
+ */
+const repairCodeModeLaunchCommands = Effect.fn("repairCodeModeLaunchCommands")(function* (input: {
+  readonly pluginDirectory: string;
+  readonly runtimeExecutablePath: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const broken: Array<string> = [];
+  const overrides = new Map<string, string>();
+
+  const resolveLauncher = Effect.fn(function* (command: string) {
+    const target =
+      !path.isAbsolute(command) && /[\\/]/.test(command)
+        ? path.join(input.pluginDirectory, command)
+        : command;
+    if ((yield* resolveCommandPath(target, { env: input.environment })) !== null) return command;
+    return isNodeCommand(command) ? input.runtimeExecutablePath : undefined;
+  });
+  const readJson = Effect.fn(function* (name: string) {
+    const file = path.join(input.pluginDirectory, name);
+    if (!(yield* fs.exists(file))) return undefined;
+    const decoded = decodeJsonObject(yield* fs.readFileString(file));
+    if (Option.isNone(decoded) || !isJsonObject(decoded.value)) {
+      broken.push(`${name} is not a JSON object`);
+      return undefined;
+    }
+    return decoded.value;
+  });
+
+  const mcpConfig = yield* readJson("mcp_config.json");
+  let mcpChanged = false;
+  const servers = mcpConfig?.mcpServers;
+  for (const [name, server] of Object.entries(isJsonObject(servers) ? servers : {})) {
+    if (!isJsonObject(server) || typeof server.command !== "string") continue;
+    const launcher = yield* resolveLauncher(server.command);
+    if (launcher === undefined) {
+      broken.push(`MCP server ${name}: ${server.command}`);
+      continue;
+    }
+    const script = Array.isArray(server.args) ? server.args[0] : undefined;
+    if (
+      isNodeCommand(launcher) &&
+      typeof script === "string" &&
+      path.isAbsolute(script) &&
+      !(yield* fs.exists(script))
+    ) {
+      broken.push(`MCP server ${name}: ${script}`);
+    }
+    if (launcher !== server.command) {
+      server.command = launcher;
+      mcpChanged = true;
+    }
+  }
+  if (mcpConfig !== undefined && mcpChanged) {
+    overrides.set("mcp_config.json", yield* encodeJson(mcpConfig));
+  }
+
+  const hooksConfig = yield* readJson("hooks.json");
+  let hooksChanged = false;
+  const hookCommands: Array<JsonObject> = [];
+  const collectHookCommands = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(collectHookCommands);
+    if (!isJsonObject(value)) return;
+    if (value.type === "command" && typeof value.command === "string") hookCommands.push(value);
+    Object.values(value).forEach(collectHookCommands);
+  };
+  collectHookCommands(hooksConfig);
+  for (const hook of hookCommands) {
+    const command = String(hook.command);
+    const executable = /^\S+/.exec(command)?.[0];
+    if (executable === undefined || /^["']/.test(executable)) continue;
+    const launcher = yield* resolveLauncher(executable);
+    if (launcher === undefined) {
+      broken.push(`hook: ${executable}`);
+      continue;
+    }
+    if (launcher !== executable) {
+      hook.command = `${quoteShellWord(launcher)}${command.slice(executable.length)}`;
+      hooksChanged = true;
+    }
+  }
+  if (hooksConfig !== undefined && hooksChanged) {
+    overrides.set("hooks.json", yield* encodeJson(hooksConfig));
+  }
+
+  return { broken, overrides };
+});
+
 /** Antigravity skips symlinked plugin directories, so copy the global codemode plugin when enabled. */
 const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
   readonly enabled: boolean;
-}): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  readonly runtimeExecutablePath: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const source = path.join(input.userHome, ".gemini", "config", "plugins", "codemode");
@@ -524,9 +637,22 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
       yield* removeSynced;
       return false;
     }
+    const { broken, overrides } = yield* repairCodeModeLaunchCommands({
+      pluginDirectory: source,
+      runtimeExecutablePath: input.runtimeExecutablePath,
+      environment: input.environment,
+    });
+    if (broken.length > 0) {
+      yield* Effect.logWarning(
+        "Antigravity Code Mode plugin cannot launch; using native tools instead.",
+        { source, broken },
+      );
+      yield* removeSynced;
+      return false;
+    }
     yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
     yield* Effect.tryPromise({
-      try: () => syncDirectoryInPlace(source, destination, path, new Set([markerName])),
+      try: () => syncDirectoryInPlace(source, destination, path, new Set([markerName]), overrides),
       catch: (cause) => new AntigravityPluginSyncError({ destination, cause }),
     });
     if (!(yield* fs.exists(marker))) {
@@ -539,7 +665,7 @@ const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")
         source,
         destination,
         error,
-      }).pipe(Effect.as(false)),
+      }).pipe(Effect.andThen(removeSynced.pipe(Effect.ignore)), Effect.as(false)),
     ),
   );
 });
@@ -676,6 +802,8 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     profileDirectory: geminiHome,
     userHome,
     enabled: input.codeMode === true,
+    runtimeExecutablePath,
+    environment,
   });
   return codeModeAgentReady ? { ...profile, codeModeAgentReady } : profile;
 });
