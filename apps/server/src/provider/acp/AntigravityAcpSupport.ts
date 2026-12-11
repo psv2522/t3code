@@ -308,6 +308,31 @@ export function antigravityRuntimeModeForSessionMode(modeId: string): RuntimeMod
   }
 }
 
+const ANTIGRAVITY_AUTO_COMPACT_OVERRIDE_PATTERN = /^(\d+(?:\.\d+)?)\s*([km])?$/i;
+
+export function parseAntigravityAutoCompactOverride(raw: string | undefined): number | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const match = ANTIGRAVITY_AUTO_COMPACT_OVERRIDE_PATTERN.exec(trimmed);
+  if (match === null) return undefined;
+  const value = Number(match[1]);
+  const suffix = match[2]?.toLowerCase();
+  const multiplier = suffix === "m" ? 1_000_000 : suffix === "k" ? 1_000 : 1;
+  const tokens = Math.floor(value * multiplier);
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
+export function resolveAntigravityContextWindow(
+  overrideRaw: string | undefined,
+  reportedMaxTokens?: number,
+): number | undefined {
+  const override = parseAntigravityAutoCompactOverride(overrideRaw);
+  if (override === undefined) return undefined;
+  return reportedMaxTokens !== undefined && reportedMaxTokens > 0
+    ? Math.min(reportedMaxTokens, override)
+    : override;
+}
+
 export function antigravityModelOptions(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
 ) {

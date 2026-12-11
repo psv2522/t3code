@@ -579,6 +579,7 @@ export interface AcpAdapterV2Flavor {
   readonly getModelContextWindow?: (
     selection: ModelSelection,
     session: AcpSessionRuntime.AcpSessionRuntimeStartResult,
+    reportedMaxTokens?: number,
   ) => number | undefined;
   readonly applyModelSelection?: (input: {
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
@@ -3620,7 +3621,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const selection = yield* Ref.get(activeSelection);
           const setup = yield* Ref.get(activeSessionSetup);
           if (selection === null || setup === null) return usage;
-          const maxTokens = flavor.getModelContextWindow?.(selection, setup);
+          const maxTokens = flavor.getModelContextWindow?.(selection, setup, usage.maxTokens);
           return maxTokens === undefined ? usage : { ...usage, maxTokens };
         });
         const publishProviderThreadState = Effect.fnUntraced(function* (
@@ -7983,11 +7984,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
             if (stateEvent === undefined) return;
             if (stateEvent._tag === "UsageUpdated") {
+              const usage = yield* withModelContextWindow(notification.sessionId, stateEvent.usage);
               yield* Ref.update(contextUsageBySessionId, (current) =>
-                new Map(current).set(notification.sessionId, stateEvent.usage),
+                new Map(current).set(notification.sessionId, usage),
               );
               if (context?.nativeThreadId === notification.sessionId) {
-                context.contextUsage = stateEvent.usage;
+                context.contextUsage = usage;
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
@@ -12314,7 +12316,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               assistant: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               reasoning: { current: null, nextSegment: 0, closedNamedSegments: new Map() },
               closingAssistantSegments: [],
-              contextUsage: rememberedContextUsage ?? turnInput.providerThread.contextUsage ?? null,
+              contextUsage:
+                rememberedContextUsage ??
+                (turnInput.providerThread.contextUsage == null
+                  ? null
+                  : yield* withModelContextWindow(
+                      requestedSessionId,
+                      turnInput.providerThread.contextUsage,
+                    )),
               nativeMetadata: initialNativeMetadata,
               tools: new Map(),
               claimedToolResults: new Map(),
