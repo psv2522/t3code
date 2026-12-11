@@ -1,6 +1,5 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -15,11 +14,16 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
-  clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import {
+  OPENCODE_GO_USAGE_URL,
+  OpenCodeGoUsageResponse,
+  openCodeGoUsageWindows,
+} from "./goUsage.ts";
 
 const AuthFile = Schema.Struct({ "opencode-go": Schema.optionalKey(Schema.Unknown) });
 const ApiAuth = Schema.Struct({ type: Schema.Literal("api"), key: Schema.String });
@@ -35,14 +39,6 @@ const StoredCredential = Schema.Struct({
   ),
 });
 const decodeStoredCredential = Schema.decodeOption(Schema.fromJsonString(StoredCredential));
-const UsageWindow = Schema.Struct({
-  percent: Schema.Finite,
-  resetsAt: Schema.DateTimeUtcFromString,
-});
-const UsageResponse = Schema.Struct({
-  usage: Schema.Struct({ rolling: UsageWindow, weekly: UsageWindow, monthly: UsageWindow }),
-});
-
 // Select before decoding so an OAuth or self-hosted connection cannot fall
 // through to another stored account. NULL-active rows predate the selection flag.
 class OpenCodeCredentialReadError extends Schema.TaggedError<OpenCodeCredentialReadError>()(
@@ -140,9 +136,7 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
     const client = yield* HttpClient.HttpClient;
     const readUsage = (key: string) =>
       client.execute(
-        HttpClientRequest.get("https://opencode.ai/zen/go/v1/usage").pipe(
-          HttpClientRequest.bearerToken(key),
-        ),
+        HttpClientRequest.get(OPENCODE_GO_USAGE_URL).pipe(HttpClientRequest.bearerToken(key)),
       );
     let response = yield* readUsage(apiKey);
     for (const key of keys.slice(1)) {
@@ -158,37 +152,13 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
           response.status === 401 ? " Check the OpenCode Go API key." : ""
         }`,
       );
-    const decoded = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(response).pipe(
+    const decoded = yield* HttpClientResponse.schemaBodyJson(OpenCodeGoUsageResponse)(response).pipe(
       Effect.option,
     );
     if (Option.isNone(decoded))
       return failed("T3 Code could not read the OpenCode Go usage response.");
     const body = decoded.value;
-    const windows: ServerProviderUsageWindow[] = [
-      {
-        id: "go_rolling",
-        kind: "session",
-        label: "Go session",
-        windowDurationMins: 5 * 60,
-        usedPercent: clampPercent(body.usage.rolling.percent),
-        resetsAt: DateTime.formatIso(body.usage.rolling.resetsAt),
-      },
-      {
-        id: "go_weekly",
-        kind: "weekly",
-        label: "Go weekly",
-        windowDurationMins: 7 * 24 * 60,
-        usedPercent: clampPercent(body.usage.weekly.percent),
-        resetsAt: DateTime.formatIso(body.usage.weekly.resetsAt),
-      },
-      {
-        id: "go_monthly",
-        kind: "monthly",
-        label: "Go monthly",
-        usedPercent: clampPercent(body.usage.monthly.percent),
-        resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
-      },
-    ];
+    const windows = openCodeGoUsageWindows(body);
     const digest = yield* Digest.Digest;
     // Unkeyed hashes match across environments; random Go keys resist offline guessing.
     const credentialFingerprint = yield* digest
