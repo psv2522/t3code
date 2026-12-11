@@ -10,6 +10,7 @@ import type { M } from "gt-i18n";
 import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
+  hubReadableDrivers,
   type LimitPool,
   type LimitPresentations,
   providersWithLimits,
@@ -90,8 +91,11 @@ export function collectLimitNotices(
   const failedAccounts = unshownFailedHubAccounts(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
+    const hubDrivers = hubReadableDrivers(presentation.serverConfig?.usageLimitSources ?? []);
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
+      // The hub's rows already cover this agent, and its own row stays hidden while they do.
+      if (hubDrivers.has(provider.driver) && !limits?.needsUsageAccess) continue;
       // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
         limits?.unavailable?.reason === "unsupported" &&

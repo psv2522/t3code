@@ -25,6 +25,7 @@ import {
   resolveNewThreadModelSelection,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
+import { collectLimitNotices } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -245,6 +246,49 @@ describe("pools", () => {
     expect(collectLimitAccounts(input).map((account) => account.key)).toEqual([
       "env-a:hub:hub-account",
     ]);
+  });
+
+  it("drops a failed provider notice once a hub reads that driver, except the access prompt", () => {
+    const failed = (overrides: Partial<ServerProvider["usageLimits"] & object> = {}) =>
+      provider({
+        usageLimits: {
+          checkedAt,
+          windows: [],
+          unavailable: { reason: "probeFailed", message: "Could not read usage." },
+          ...overrides,
+        },
+      });
+    const input = (native: ServerProvider, hubbed: boolean) =>
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [native],
+              usageLimitSources: hubbed
+                ? [
+                    {
+                      ...source,
+                      accounts: [
+                        {
+                          id: "hub-account",
+                          driver: native.driver,
+                          usageLimits: { checkedAt, windows: [window] },
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            },
+          },
+        ],
+      ]);
+    expect(collectLimitNotices(input(failed(), false))).toEqual(["codex: Could not read usage."]);
+    expect(collectLimitNotices(input(failed(), true))).toEqual([]);
+    expect(
+      collectLimitNotices(input(failed({ unavailable: undefined, needsUsageAccess: true }), true)),
+    ).toEqual(["codex: Allow usage access to show this agent's limits."]);
   });
 
   it("merges one account reported natively on two environments and by a hub into one entry", () => {

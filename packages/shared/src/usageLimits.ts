@@ -431,13 +431,7 @@ function collectLimitAccountMap(presentations: LimitPresentations) {
   const resolveKey = limitAccountKeyResolver(presentations);
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
-    const hubDrivers = new Set(
-      (presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) =>
-        source.accounts
-          .filter((account) => limitsNotice(account.usageLimits) === null)
-          .map((account) => account.driver),
-      ),
-    );
+    const hubDrivers = hubReadableDrivers(presentation.serverConfig?.usageLimitSources ?? []);
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       if (hubDrivers.has(provider.driver) && !resolveKey(nativeReport(provider))) continue;
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
@@ -511,6 +505,17 @@ export function findProviderLimitAccount(
   if (!provider) return undefined;
   const { accounts, resolveKey } = collectLimitAccountMap(presentations);
   return accounts.get(resolveKey(nativeReport(provider)) ?? `${environmentId}:${instanceId}`);
+}
+
+/** Drivers that a hub reports at least one account for with readable limits. */
+export function hubReadableDrivers(sources: UsageLimitSourceSnapshots) {
+  return new Set(
+    sources.flatMap((source) =>
+      source.accounts
+        .filter((account) => limitsNotice(account.usageLimits) === null)
+        .map((account) => account.driver),
+    ),
+  );
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */
