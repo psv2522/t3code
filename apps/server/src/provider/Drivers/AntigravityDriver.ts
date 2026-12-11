@@ -1244,6 +1244,7 @@ export const AntigravityDriver: ProviderDriver<
           defaultModel,
           supportsNativeGoals,
           profileDirectory,
+          processEnvironment,
           onSessionStarted: (started, cwd, session) =>
             provider
               .onSessionStarted(started, cwd, session)

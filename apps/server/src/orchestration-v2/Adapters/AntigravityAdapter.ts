@@ -28,6 +28,7 @@ import {
   antigravitySteersWithPrompt,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
+  resolveAntigravityContextWindow,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
@@ -123,6 +124,7 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  readonly processEnvironment?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -461,6 +463,11 @@ export function makeAntigravityAcpAdapterFlavor(
         respond: (answers) => makeAntigravityUserInputResponse(request, answers),
       };
     },
+    getModelContextWindow: (_selection, _session, reportedMaxTokens) =>
+      resolveAntigravityContextWindow(
+        options.processEnvironment?.AGY_CLI_AUTO_COMPACT_OVERRIDE,
+        reportedMaxTokens,
+      ),
     extractElicitationForm: extractAntigravityElicitationForm,
     normalizeToolCall: normalizeAntigravityToolCall,
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
