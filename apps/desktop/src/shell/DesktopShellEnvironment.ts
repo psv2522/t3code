@@ -127,6 +127,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "DO_NOT_TRACK",
   "T3CODE_FEATURE_FLAGS",
   "T3CODE_RELEASE_BASE_URL",
+  "AGY_CLI_AUTO_COMPACT_OVERRIDE",
   "__MISE_DIFF",
   "JAVA_HOME",
   "PNPM_HOME",
@@ -608,6 +609,7 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "DO_NOT_TRACK",
       "T3CODE_FEATURE_FLAGS",
       "T3CODE_RELEASE_BASE_URL",
+      "AGY_CLI_AUTO_COMPACT_OVERRIDE",
     ] as const) {
       if (!config.env[name] && shellEnvironment[name]) {
         config.env[name] = shellEnvironment[name];
@@ -718,6 +720,7 @@ const CACHED_ENV_NAMES = [
   "DO_NOT_TRACK",
   // The server reads its flags once at start, before discovery can finish.
   "T3CODE_FEATURE_FLAGS",
+  "AGY_CLI_AUTO_COMPACT_OVERRIDE",
 ] as const;
 
 // A fallback's PATH replaces an untrusted cached PATH together with the mise metadata describing it.
