@@ -21,6 +21,12 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
+import {
+  OPENCODE_GO_USAGE_URL,
+  OpenCodeGoUsageResponse,
+  openCodeGoUsageWindows,
+} from "@t3tools/provider-opencode/server/goUsage";
+
 import { codexPlanLabel, codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
 import {
@@ -209,6 +215,9 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 }
 
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
+const decodeOpenCodeGoUsage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OpenCodeGoUsageResponse),
+);
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
 // Extra CAs can fix untrusted chains; expiry/hostname failures report codes only.
@@ -443,6 +452,21 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         return {
           ...listedIdentity(account),
           usageLimits: grokUsageResponseToLimits(usage, checkedAt),
+        };
+      }),
+    },
+  ],
+  [
+    "opencode-go",
+    {
+      driver: ProviderDriverKind.make("opencode"),
+      header: () => ({ Authorization: "Bearer $TOKEN$" }),
+      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
+        const usage = yield* decodeOpenCodeGoUsage(yield* call(OPENCODE_GO_USAGE_URL));
+        return {
+          ...listedIdentity(account),
+          plan: "OpenCode Go",
+          usageLimits: makeUsageLimits({ checkedAt, windows: openCodeGoUsageWindows(usage) }),
         };
       }),
     },

@@ -380,6 +380,43 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect("reads an OpenCode Go account as OpenCode with its Go windows", () =>
+    Effect.gen(function* () {
+      const window = (percent: number, resetsAt: string) => ({ status: "ok", percent, resetsAt });
+      const test = fixture({
+        accounts: [
+          { id: "go.json", auth_index: "g", provider: "opencode-go", email: "go@example.com" },
+        ],
+        upstream: () => ({
+          status: 200,
+          body: {
+            usage: {
+              rolling: window(15, "2099-01-01T05:00:00.000Z"),
+              weekly: window(24, "2099-01-04T00:00:00.000Z"),
+              monthly: window(12, "2099-02-01T00:00:00.000Z"),
+            },
+          },
+        }),
+      });
+      const {
+        accounts: [account],
+      } = yield* (yield* test.api).readAccounts(config);
+      expect(account).toMatchObject({
+        driver: "opencode",
+        email: "go@example.com",
+        plan: "OpenCode Go",
+      });
+      expect(account?.usageLimits.windows).toMatchObject([
+        { id: "go_rolling", kind: "session", usedPercent: 15 },
+        { id: "go_weekly", kind: "weekly", usedPercent: 24 },
+        { id: "go_monthly", kind: "monthly", usedPercent: 12 },
+      ]);
+      const call = test.requests.find((request) => request.body?.url)?.body;
+      expect(call?.method).toBe("GET");
+      expect(call?.url).toBe("https://opencode.ai/zen/go/v1/usage");
+    }),
+  );
+
   it.effect("pins redemption to the displayed credit and clears only that account's cooldown", () =>
     Effect.gen(function* () {
       const test = fixture();

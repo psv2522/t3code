@@ -23,6 +23,10 @@
       "types": "./src/server/usage.ts",
       "import": "./src/server/usage.ts"
     },
+    "./server/goUsage": {
+      "types": "./src/server/goUsage.ts",
+      "import": "./src/server/goUsage.ts"
+    },
     "./server/OpenCodeRuntime": {
       "types": "./src/server/OpenCodeRuntime.ts",
       "import": "./src/server/OpenCodeRuntime.ts"
