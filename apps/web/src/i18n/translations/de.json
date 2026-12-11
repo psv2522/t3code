@@ -6869,7 +6869,6 @@
   "26561a1523aa23d3": "Darstellung ändern",
   "5e351fc3c9f2c301": "Design-Editor umschalten",
   "02c340f8d0bb7649": "Aktuell",
-  "2f385da7651ca4b1": ["Berechtigungen: ", ["label"]],
   "f0d4573b2e03e2a7": "Berechtigungen",
   "6443f220f6574402": ["Vorschau von ", ["path"]],
   "32fc3d65c651252d": "Aktion bestätigen",
@@ -7405,7 +7404,6 @@
   "a9c009ddc444e832": "Verwerfen",
   "6df5a5badc04a75a": "Dieser Computer ist aus",
   "ae659281075cedc6": "Kein Computer verbunden",
-  "3ad17519c118edf8": "Schalte ihn wieder ein oder verbinde einen anderen Computer.",
   "1fa714c0c7855545": "Deine Agenten laufen auf deinem Computer.",
   "5ba39b13f1bfe4f5": "Deine Agenten laufen auf deinem Computer. Starte dort zuerst T3 Code.",
   "0e2f68b7c6915c72": "Umgebungen öffnen",
@@ -16005,7 +16003,16 @@
   "e05df18a60c4310e": "Gemeinsame Richtlinie",
   "1a242d5421628927": "Steuert, ob Hintergrundarbeit laufen darf, nachdem ein abonniertes Intervall ausgelöst wurde.",
   "77fdf9a4e5c0285d": "Status der Remote-Branches im Hintergrund aktualisieren.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "Sekunde", "other": "Sekunden" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Sekunde",
+        "other": "Sekunden"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall für Anbieterzustand",
   "bae66b38e31db722": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren. Aktualisierungen des Modellkatalogs folgen den Update-Prüfungen der Anbieter.",
   "4105164e21ea3baf": "Energiemonitor des Hosts",
@@ -17735,16 +17742,6 @@
   "7cbf6648fc51999c": "Last automatisch verteilen",
   "0437f14dc850d81d": ["Lastpräferenz für ", ["environment"]],
   "a49a651079f9664d": "Neue Threads in gemeinsamen Projekten starten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gewichtet nach der Präferenz jedes Rechners.",
-  "eee9cceb562f819c": "Diese Einstellung konnte nicht geändert werden.",
-  "d05c902c7595fac6": "Agenten auf diesem Computer ausführen. Ausschalten, um T3 Code nur mit Remote-Umgebungen zu nutzen.",
-  "6dae9abc78e31699": "Ausgeschaltet. Agenten laufen nur in Remote-Umgebungen.",
-  "c876a52d35e9bda6": "Lokale Umgebung",
-  "98f22d2462790e6b": "Lokale Umgebung ausschalten?",
-  "b0923967c1b81c03": "Lokale Umgebung einschalten?",
-  "7df5338e0ff40aa1": "T3 Code startet neu, ohne einen Server auf diesem Computer auszuführen. Hier laufende Agenten und Terminals werden beendet, und andere Geräte können sich nicht mehr mit diesem Computer verbinden. Deine Projekte, dein Verlauf und deine Remote-Umgebungen sind nicht betroffen.",
-  "e23483a27292247a": "T3 Code startet neu und führt wieder einen Server auf diesem Computer aus.",
-  "ad4c0dc7cb149010": "Neu starten und ausschalten",
-  "6cf55bab5d92fa90": "Neu starten und einschalten",
   "46d479d1b152442f": [["server"], " gespeichert"],
   "d4a54e392cc7b9aa": [["server"], " hinzugefügt"],
   "f59c4eab59b5c8dd": "MCP-Server hinzufügen",
@@ -21332,7 +21329,6 @@
   "fa837fdbe5649031": "verfolgte ordner multi repo arbeitsbereich code-workspace neu scannen ordner hinzufügen",
   "56530cce23d87a06": "Umgebungssymbol",
   "1101a5eddb2993e3": "rechner symbol seitenleiste mac mini studio laptop desktop server cloud vm",
-  "5c848638dd4603b3": "ausschalten einschalten deaktivieren aktivieren lokaler server agenten nur remote neustart",
   "58a065da212cdd50": "Netzwerkzugriff",
   "9664d6196205ab00": "backend freigeben remote kopplung lokaler rechner schnittstellen host neustart",
   "e40a92cba662a890": "serve magicdns endpunkt remote sicher netzwerk",
@@ -23455,5 +23451,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

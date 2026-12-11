@@ -11912,7 +11912,6 @@
   "37f13f7bf80e0cb6": "共有されたコンテンツの確保を更新できませんでした。",
   "65981672e5826f72": "保存された下書きを読み込めませんでした。もう一度お試しください。",
   "cf13d3cec58613fb": "プロジェクトなし",
-  "f2114d3e53c54952": "プロジェクトなしでタスクを開始",
   "7299e21472c048ce": "一致するプロジェクトはありません",
   "d99c1065f27bc4be": "別のプロジェクト名またはワークスペースのパスを試してください。",
   "3554fbab5a8480ce": "承認が必要です",
@@ -13351,7 +13350,14 @@
   ],
   "675ace56292fd9f2": "プロジェクトで絞り込む",
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " 件実行中"], "other": [["count"], " 件実行中"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " 件実行中"],
+        "other": [["count"], " 件実行中"]
+      }
+    ]
   ],
   "ed38905fcb789a13": [["targetName"], " でのセッションではペアリングコードを作成できません。"],
   "1ea17acfdb86b419": "代わりにペアリングコードを使う",
@@ -13386,5 +13392,43 @@
     ")"
   ],
   "c868b348e6b2f4b0": "キューから削除",
-  "a8edc9a3b31cf829": "キューから削除？"
+  "a8edc9a3b31cf829": "キューから削除？",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "a1d2dc985f50c81a": "Waiting for your environment",
+  "3f74150b1414aae1": "Could not update the speech server",
+  "65294bf295734902": "Remove server URL",
+  "d7c2500eea49518d": "Voice input",
+  "477a9ab14ae9e05a": "max",
+  "f80570908561a73c": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "bc0e99c3fcaeaf5e": "voice input",
+  "a5c9f3aad7feab8e": "reasoning effort",
+  "70c8179b2d28f048": "Open in another app",
+  "a1ec7bc698dcd42b": "Server URL",
+  "cb8d1688dde6422c": "Messages couldn’t sync · Retry",
+  "2736762a8397a21e": [
+    "An OpenAI-compatible server reachable from ",
+    ["environment"],
+    ". Recordings are posted to its /audio/transcriptions endpoint."
+  ],
+  "97987da5033ed63a": "Speech server URL",
+  "ae1c81f55ec69f41": "Ask an environment administrator to set a server URL",
+  "5327e87b7ef641fe": "Tap to manage the server URL",
+  "603f93d14f3becca": "Scanner unavailable",
+  "91f87971aa232211": "No connected environment supports settings sync.",
+  "5ac78c1f1406c8e0": "This PDF is protected or uses features the built-in viewer can't show.",
+  "a6c8c2d17eb20258": "Add the URL of an OpenAI-compatible speech server",
+  "4c499daf410c15c1": "This device can't scan QR codes. Enter the address and pairing code below instead.",
+  "ac65c43f1318aea6": "Settings sync",
+  "9bf73861c47b6aa7": "Show the microphone button.",
+  "73a679b59e4f4fd8": "sync settings across devices",
+  "0b7890d5958198c5": "Can't preview this PDF",
+  "3ef035a2f3f5a2d1": "No app could open this PDF.",
+  "b184a4faba6d150c": "The QR scanner could not start. Enter the address and pairing code below instead.",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "e0140d55d553c561": "Server URL saved",
+  "07be5b98641cbd64": "sync preferences desktop mobile newest change"
 }

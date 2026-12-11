@@ -7534,7 +7534,6 @@
   "26561a1523aa23d3": "Zmień wygląd",
   "5e351fc3c9f2c301": "Przełącz edytor motywów",
   "02c340f8d0bb7649": "Bieżący",
-  "2f385da7651ca4b1": ["Uprawnienia: ", ["label"]],
   "f0d4573b2e03e2a7": "Uprawnienia",
   "6443f220f6574402": ["Podgląd ", ["path"]],
   "32fc3d65c651252d": "Potwierdź działanie",
@@ -8085,7 +8084,6 @@
   "a9c009ddc444e832": "Zamknij",
   "6df5a5badc04a75a": "Ten komputer jest wyłączony",
   "ae659281075cedc6": "Brak podłączonego komputera",
-  "3ad17519c118edf8": "Włącz go ponownie lub podłącz inny komputer.",
   "1fa714c0c7855545": "Twoi agenci działają na Twoim komputerze.",
   "5ba39b13f1bfe4f5": "Twoi agenci działają na Twoim komputerze. Najpierw uruchom T3 Code tam.",
   "0e2f68b7c6915c72": "Otwórz Środowiska",
@@ -17289,7 +17287,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -19089,16 +19092,6 @@
   "7cbf6648fc51999c": "Automatycznie balansuj obciążenie",
   "0437f14dc850d81d": ["Preferencje obciążenia: ", ["environment"]],
   "a49a651079f9664d": "Nowe wątki we współdzielonych projektach uruchamiają się na komputerze z największą ilością wolnego CPU i pamięci, ważonym zgodnie z preferencjami każdego komputera.",
-  "eee9cceb562f819c": "Nie udało się zmienić tego ustawienia.",
-  "d05c902c7595fac6": "Uruchamiaj agentów na tym komputerze. Wyłącz, aby używać T3 Code tylko ze zdalnymi środowiskami.",
-  "6dae9abc78e31699": "Wyłączono. Agenci uruchamiają się tylko w zdalnych środowiskach.",
-  "c876a52d35e9bda6": "Środowisko lokalne",
-  "98f22d2462790e6b": "Wyłączyć środowisko lokalne?",
-  "b0923967c1b81c03": "Włączyć środowisko lokalne?",
-  "7df5338e0ff40aa1": "T3 Code uruchomi się ponownie bez serwera na tym komputerze. Wszyscy agenci i terminale działające tutaj się zatrzymają, a inne urządzenia nie będą już mogły łączyć się z tym komputerem. Twoje projekty, historia i zdalne środowiska pozostają bez zmian.",
-  "e23483a27292247a": "T3 Code uruchomi się ponownie i zacznie znowu prowadzić serwer na tym komputerze.",
-  "ad4c0dc7cb149010": "Uruchom ponownie i wyłącz",
-  "6cf55bab5d92fa90": "Uruchom ponownie i włącz",
   "46d479d1b152442f": ["Zapisano ", ["server"]],
   "d4a54e392cc7b9aa": ["Dodano ", ["server"]],
   "f59c4eab59b5c8dd": "Dodaj serwer MCP",
@@ -22768,7 +22761,6 @@
   "fa837fdbe5649031": "śledzone foldery multi repo obszar roboczy code-workspace przeskanuj ponownie dodaj folder",
   "56530cce23d87a06": "Ikona środowiska",
   "1101a5eddb2993e3": "maszyna glif panel boczny mac mini studio laptop pulpit serwer chmura vm",
-  "5c848638dd4603b3": "wyłącz włącz wyłącz włącz lokalny serwer agenci tylko zdalnie restart",
   "58a065da212cdd50": "Dostęp sieciowy",
   "9664d6196205ab00": "eksponuj backend zdalne parowanie lokalna maszyna interfejsy host restart",
   "e40a92cba662a890": "serve magicdns punkt końcowy zdalny bezpieczna sieć",
@@ -25027,5 +25019,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

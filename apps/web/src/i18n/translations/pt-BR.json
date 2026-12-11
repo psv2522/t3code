@@ -6802,7 +6802,6 @@
   "26561a1523aa23d3": "Mudar aparência",
   "5e351fc3c9f2c301": "Alternar editor de temas",
   "02c340f8d0bb7649": "Atual",
-  "2f385da7651ca4b1": ["Permissões: ", ["label"]],
   "f0d4573b2e03e2a7": "Permissões",
   "6443f220f6574402": ["Pré-visualizar ", ["path"]],
   "32fc3d65c651252d": "Confirmar ação",
@@ -7336,7 +7335,6 @@
   "a9c009ddc444e832": "Dispensar",
   "6df5a5badc04a75a": "Este computador está desligado",
   "ae659281075cedc6": "Nenhum computador conectado",
-  "3ad17519c118edf8": "Ligue-o novamente ou conecte outro computador.",
   "1fa714c0c7855545": "Seus agentes rodam no seu computador.",
   "5ba39b13f1bfe4f5": "Seus agentes rodam no seu computador. Inicie o T3 Code nele primeiro.",
   "0e2f68b7c6915c72": "Abrir Ambientes",
@@ -15975,7 +15973,16 @@
   "e05df18a60c4310e": "Política compartilhada",
   "1a242d5421628927": "Controla se o trabalho em segundo plano pode rodar depois que um intervalo inscrito dispara.",
   "77fdf9a4e5c0285d": "Atualiza o status dos branches remotos em segundo plano.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "segundo",
+        "other": "segundos"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalo de saúde dos provedores",
   "bae66b38e31db722": "Atualiza a disponibilidade, as versões e o estado de autenticação dos provedores. As atualizações do catálogo de modelos seguem as verificações de atualização dos provedores.",
   "4105164e21ea3baf": "Monitor de energia do host",
@@ -17689,16 +17696,6 @@
   "7cbf6648fc51999c": "Balancear carga automaticamente",
   "0437f14dc850d81d": ["Preferência de carga de ", ["environment"]],
   "a49a651079f9664d": "Novas threads em projetos compartilhados começam na máquina com mais CPU e memória livres, ponderado pela preferência de cada máquina.",
-  "eee9cceb562f819c": "Não foi possível alterar esta configuração.",
-  "d05c902c7595fac6": "Executa agentes neste computador. Desative para usar o T3 Code só com ambientes remotos.",
-  "6dae9abc78e31699": "Desativado. Os agentes só rodam em ambientes remotos.",
-  "c876a52d35e9bda6": "Ambiente local",
-  "98f22d2462790e6b": "Desativar o ambiente local?",
-  "b0923967c1b81c03": "Ativar o ambiente local?",
-  "7df5338e0ff40aa1": "O T3 Code vai reiniciar sem executar um servidor neste computador. Agentes e terminais em execução aqui vão parar, e outros dispositivos não poderão mais se conectar a este computador. Seus projetos, histórico e ambientes remotos não são afetados.",
-  "e23483a27292247a": "O T3 Code vai reiniciar e voltar a executar um servidor neste computador.",
-  "ad4c0dc7cb149010": "Reiniciar e desativar",
-  "6cf55bab5d92fa90": "Reiniciar e ativar",
   "46d479d1b152442f": [["server"], " salvo"],
   "d4a54e392cc7b9aa": [["server"], " adicionado"],
   "f59c4eab59b5c8dd": "Adicionar um servidor MCP",
@@ -21282,7 +21279,6 @@
   "fa837fdbe5649031": "pastas rastreadas multi repo workspace code-workspace reescanear adicionar pasta",
   "56530cce23d87a06": "Ícone do ambiente",
   "1101a5eddb2993e3": "máquina glifo barra lateral mac mini studio notebook desktop servidor nuvem vm",
-  "5c848638dd4603b3": "desligar ligar desativar ativar servidor local agentes só remoto reiniciar",
   "58a065da212cdd50": "Acesso à rede",
   "9664d6196205ab00": "expor backend remoto pareamento máquina local interfaces host reiniciar",
   "e40a92cba662a890": "serve magicdns endpoint remoto seguro rede",
@@ -23393,5 +23389,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

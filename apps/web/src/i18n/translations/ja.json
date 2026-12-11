@@ -6446,7 +6446,6 @@
   "26561a1523aa23d3": "外観を変更",
   "5e351fc3c9f2c301": "テーマエディターの切り替え",
   "02c340f8d0bb7649": "使用中",
-  "2f385da7651ca4b1": ["権限: ", ["label"]],
   "f0d4573b2e03e2a7": "権限",
   "6443f220f6574402": [["path"], " をプレビュー"],
   "32fc3d65c651252d": "操作の確認",
@@ -6980,7 +6979,6 @@
   "a9c009ddc444e832": "閉じる",
   "6df5a5badc04a75a": "このコンピューターは電源がオフです",
   "ae659281075cedc6": "コンピューターが接続されていません",
-  "3ad17519c118edf8": "電源を入れ直すか、別のコンピューターを接続してください。",
   "1fa714c0c7855545": "エージェントはあなたのコンピューターで実行されます。",
   "5ba39b13f1bfe4f5": "エージェントはあなたのコンピューターで実行されます。まずそのコンピューターで T3 Code を起動してください。",
   "0e2f68b7c6915c72": "環境を開く",
@@ -15135,7 +15133,15 @@
   "e05df18a60c4310e": "共有ポリシー",
   "1a242d5421628927": "購読した間隔が経過した後に、バックグラウンド作業を実行してよいかを制御します。",
   "77fdf9a4e5c0285d": "リモートブランチの状態をバックグラウンドで更新します。",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "秒" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "秒"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "プロバイダーの状態確認の間隔",
   "bae66b38e31db722": "プロバイダーの利用可否、バージョン、認証状態を更新します。モデルカタログの更新はプロバイダーの更新確認に従います。",
   "4105164e21ea3baf": "ホストの電源モニター",
@@ -16808,16 +16814,6 @@
   "7cbf6648fc51999c": "負荷を自動的に分散",
   "0437f14dc850d81d": [["environment"], " の負荷の優先度"],
   "a49a651079f9664d": "共有プロジェクトの新しいスレッドは、各マシンの優先度で重み付けしたうえで、CPU とメモリの空きが最も多いマシンで開始されます。",
-  "eee9cceb562f819c": "この設定を変更できませんでした。",
-  "d05c902c7595fac6": "このコンピューターでエージェントを実行します。オフにすると、T3 Code はリモート環境でのみ使用します。",
-  "6dae9abc78e31699": "オフになっています。エージェントはリモート環境でのみ実行されます。",
-  "c876a52d35e9bda6": "ローカル環境",
-  "98f22d2462790e6b": "ローカル環境をオフにしますか？",
-  "b0923967c1b81c03": "ローカル環境をオンにしますか？",
-  "7df5338e0ff40aa1": "T3 Code はこのコンピューターでサーバーを実行せずに再起動します。ここで実行中のエージェントとターミナルは停止し、他のデバイスはこのコンピューターに接続できなくなります。プロジェクト、履歴、リモート環境には影響しません。",
-  "e23483a27292247a": "T3 Code が再起動し、このコンピューターで再びサーバーを実行します。",
-  "ad4c0dc7cb149010": "再起動してオフにする",
-  "6cf55bab5d92fa90": "再起動してオンにする",
   "46d479d1b152442f": [["server"], " を保存しました"],
   "d4a54e392cc7b9aa": [["server"], " を追加しました"],
   "f59c4eab59b5c8dd": "MCP サーバーを追加",
@@ -20361,7 +20357,6 @@
   "fa837fdbe5649031": "追跡フォルダー マルチリポジトリ ワークスペース code-workspace 再スキャン フォルダーを追加 tracked folders multi repo",
   "56530cce23d87a06": "環境のアイコン",
   "1101a5eddb2993e3": "マシン グリフ サイドバー Mac mini Studio ノートパソコン デスクトップ サーバー クラウド VM machine",
-  "5c848638dd4603b3": "オフ オン 無効 有効 ローカルサーバー エージェント リモートのみ 再起動 local server",
   "58a065da212cdd50": "ネットワークアクセス",
   "9664d6196205ab00": "公開 バックエンド リモート ペアリング ローカルマシン インターフェイス ホスト 再起動 expose",
   "e40a92cba662a890": "serve MagicDNS エンドポイント リモート 安全 ネットワーク tailscale",
@@ -22328,7 +22323,13 @@
   "aefb74928bd5de6a": "対応済みにする",
   "4412f47232ce48f8": "引き継ぐ",
   "079c938b15263152": [
-    ["count", "plural", { "other": ["プルリクエストのあるスレッド ", ["shown"], " 件"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["プルリクエストのあるスレッド ", ["shown"], " 件"]
+      }
+    ]
   ],
   "41c31c6ea26aba37": "整理",
   "cdba86ce40c29852": "引き継ぐ",
@@ -22348,5 +22349,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

@@ -6739,7 +6739,6 @@
   "26561a1523aa23d3": "Ändra utseende",
   "5e351fc3c9f2c301": "Växla temaredigerare",
   "02c340f8d0bb7649": "Aktuellt",
-  "2f385da7651ca4b1": ["Behörigheter: ", ["label"]],
   "f0d4573b2e03e2a7": "Behörigheter",
   "6443f220f6574402": ["Förhandsvisa ", ["path"]],
   "32fc3d65c651252d": "Bekräfta åtgärd",
@@ -7275,7 +7274,6 @@
   "a9c009ddc444e832": "Stäng",
   "6df5a5badc04a75a": "Den här datorn är avstängd",
   "ae659281075cedc6": "Ingen dator ansluten",
-  "3ad17519c118edf8": "Slå på den igen eller anslut en annan dator.",
   "1fa714c0c7855545": "Dina agenter körs på din dator.",
   "5ba39b13f1bfe4f5": "Dina agenter körs på din dator. Starta T3 Code där först.",
   "0e2f68b7c6915c72": "Öppna Miljöer",
@@ -15861,7 +15859,16 @@
   "e05df18a60c4310e": "Delad policy",
   "1a242d5421628927": "Styr om bakgrundsarbete får köras efter att ett prenumererat intervall har utlösts.",
   "77fdf9a4e5c0285d": "Uppdatera status för fjärrgrenar i bakgrunden.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "sekund", "other": "sekunder" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "sekund",
+        "other": "sekunder"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall för leverantörshälsa",
   "bae66b38e31db722": "Uppdatera leverantörernas tillgänglighet, versioner och autentiseringsstatus. Uppdateringar av modellkatalogen följer leverantörens uppdateringskontroller.",
   "4105164e21ea3baf": "Strömövervakning av värd",
@@ -17556,16 +17563,6 @@
   "7cbf6648fc51999c": "Balansera belastningen automatiskt",
   "0437f14dc850d81d": ["Belastningsinställning för ", ["environment"]],
   "a49a651079f9664d": "Nya trådar i delade projekt startar på den dator som har mest ledig CPU och minne, viktat efter varje dators inställning.",
-  "eee9cceb562f819c": "Det gick inte att ändra inställningen.",
-  "d05c902c7595fac6": "Kör agenter på den här datorn. Stäng av för att bara använda T3 Code med fjärrmiljöer.",
-  "6dae9abc78e31699": "Avstängd. Agenter körs bara i fjärrmiljöer.",
-  "c876a52d35e9bda6": "Lokal miljö",
-  "98f22d2462790e6b": "Stänga av den lokala miljön?",
-  "b0923967c1b81c03": "Aktivera den lokala miljön?",
-  "7df5338e0ff40aa1": "T3 Code startar om utan att köra en server på den här datorn. Agenter och terminaler som körs här stoppas, och andra enheter kan inte längre ansluta till den här datorn. Dina projekt, din historik och dina fjärrmiljöer påverkas inte.",
-  "e23483a27292247a": "T3 Code startar om och börjar köra en server på den här datorn igen.",
-  "ad4c0dc7cb149010": "Starta om och stäng av",
-  "6cf55bab5d92fa90": "Starta om och aktivera",
   "46d479d1b152442f": [["server"], " sparades"],
   "d4a54e392cc7b9aa": [["server"], " lades till"],
   "f59c4eab59b5c8dd": "Lägg till en MCP-server",
@@ -21149,7 +21146,6 @@
   "fa837fdbe5649031": "spårade mappar multi repo arbetsyta code-workspace skanna om lägg till mapp",
   "56530cce23d87a06": "Miljöns ikon",
   "1101a5eddb2993e3": "dator symbol sidofält mac mini studio laptop skrivbord server moln vm",
-  "5c848638dd4603b3": "stäng av slå på inaktivera aktivera lokal server agenter bara fjärr starta om",
   "58a065da212cdd50": "Nätverksåtkomst",
   "9664d6196205ab00": "exponera backend fjärr parkoppling lokal dator gränssnitt värd starta om",
   "e40a92cba662a890": "serve magicdns slutpunkt fjärr säkert nätverk",
@@ -23226,5 +23222,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

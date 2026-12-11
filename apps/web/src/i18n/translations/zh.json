@@ -6174,7 +6174,6 @@
   "26561a1523aa23d3": "切换外观",
   "5e351fc3c9f2c301": "开关主题编辑器",
   "02c340f8d0bb7649": "当前",
-  "2f385da7651ca4b1": ["权限：", ["label"]],
   "f0d4573b2e03e2a7": "权限",
   "6443f220f6574402": ["预览 ", ["path"]],
   "32fc3d65c651252d": "确认操作",
@@ -6704,7 +6703,6 @@
   "a9c009ddc444e832": "忽略",
   "6df5a5badc04a75a": "此电脑已停用",
   "ae659281075cedc6": "尚未连接电脑",
-  "3ad17519c118edf8": "重新启用此电脑，或连接另一台电脑。",
   "1fa714c0c7855545": "智能体在你的电脑上运行。",
   "5ba39b13f1bfe4f5": "智能体在你的电脑上运行。请先在电脑上启动 T3 Code。",
   "0e2f68b7c6915c72": "打开环境设置",
@@ -14780,7 +14778,15 @@
   "e05df18a60c4310e": "共享策略",
   "1a242d5421628927": "控制后台任务达到设定间隔后是否允许运行。",
   "77fdf9a4e5c0285d": "在后台刷新远程分支状态。",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "秒" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "秒"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "提供方状态检查间隔",
   "bae66b38e31db722": "刷新提供方的可用状态、版本和认证状态。模型目录是否更新取决于“提供方更新检查”设置。",
   "4105164e21ea3baf": "主机电源监测",
@@ -16410,16 +16416,6 @@
   "7cbf6648fc51999c": "自动均衡负载",
   "0437f14dc850d81d": [["environment"], " 的负载偏好"],
   "a49a651079f9664d": "共享项目的新会话会根据各机器的偏好权重，在空闲 CPU 和内存最多的机器上启动。",
-  "eee9cceb562f819c": "无法更改此设置。",
-  "d05c902c7595fac6": "在本机上运行智能体。关闭后，T3 Code 将仅使用远程环境。",
-  "6dae9abc78e31699": "已关闭。智能体仅在远程环境中运行。",
-  "c876a52d35e9bda6": "本地环境",
-  "98f22d2462790e6b": "关闭本地环境？",
-  "b0923967c1b81c03": "开启本地环境？",
-  "7df5338e0ff40aa1": "T3 Code 将重启，不再在本机上运行服务器。本机上运行的智能体和终端将停止，其他设备也将无法连接本机。你的项目、历史记录和远程环境不受影响。",
-  "e23483a27292247a": "T3 Code 将重启，并重新在本机上运行服务器。",
-  "ad4c0dc7cb149010": "重启并关闭",
-  "6cf55bab5d92fa90": "重启并开启",
   "46d479d1b152442f": ["已保存 ", ["server"]],
   "d4a54e392cc7b9aa": ["已添加 ", ["server"]],
   "f59c4eab59b5c8dd": "添加 MCP 服务器",
@@ -19881,7 +19877,6 @@
   "fa837fdbe5649031": "跟踪的文件夹 多仓库 工作区 code-workspace 重新扫描 添加文件夹",
   "56530cce23d87a06": "环境图标",
   "1101a5eddb2993e3": "机器 图标 侧边栏 mac mini studio 笔记本 台式机 服务器 云 vm",
-  "5c848638dd4603b3": "关闭 开启 禁用 启用 本地服务器 智能体 仅远程 重启",
   "58a065da212cdd50": "网络访问",
   "9664d6196205ab00": "公开 后端 远程 配对 本地机器 网络接口 主机 重启",
   "e40a92cba662a890": "serve magicdns 端点 远程 安全 网络",
@@ -21784,7 +21779,15 @@
   "1d0c0c1419decff5": "置顶",
   "aefb74928bd5de6a": "搞定",
   "4412f47232ce48f8": "移交",
-  "079c938b15263152": [["count", "plural", { "other": [["shown"], "个包含拉取请求的线程"] }]],
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["shown"], "个包含拉取请求的线程"]
+      }
+    ]
+  ],
   "41c31c6ea26aba37": "整理",
   "cdba86ce40c29852": "交接",
   "1957ad8996a70911": [
@@ -21803,5 +21806,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }

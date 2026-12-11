@@ -6338,7 +6338,6 @@
   "26561a1523aa23d3": "모양 변경",
   "5e351fc3c9f2c301": "테마 편집기 전환",
   "02c340f8d0bb7649": "현재",
-  "2f385da7651ca4b1": ["권한: ", ["label"]],
   "f0d4573b2e03e2a7": "권한",
   "6443f220f6574402": [["path"], " 미리 보기"],
   "32fc3d65c651252d": "작업 확인",
@@ -6873,7 +6872,6 @@
   "a9c009ddc444e832": "닫기",
   "6df5a5badc04a75a": "이 컴퓨터가 꺼져 있습니다",
   "ae659281075cedc6": "연결된 컴퓨터 없음",
-  "3ad17519c118edf8": "다시 켜거나 다른 컴퓨터를 연결하세요.",
   "1fa714c0c7855545": "에이전트는 내 컴퓨터에서 실행됩니다.",
   "5ba39b13f1bfe4f5": "에이전트는 내 컴퓨터에서 실행됩니다. 먼저 그 컴퓨터에서 T3 Code를 시작하세요.",
   "0e2f68b7c6915c72": "환경 열기",
@@ -15053,7 +15051,15 @@
   "e05df18a60c4310e": "공유 정책",
   "1a242d5421628927": "구독한 간격이 도래한 후 백그라운드 작업 실행 여부를 제어합니다.",
   "77fdf9a4e5c0285d": "백그라운드에서 원격 브랜치 상태를 새로 고칩니다.",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "초" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "초"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "제공자 상태 확인 간격",
   "bae66b38e31db722": "제공자 사용 가능 여부, 버전, 인증 상태를 새로 고칩니다. 모델 카탈로그 업데이트는 제공자 업데이트 확인을 따릅니다.",
   "4105164e21ea3baf": "호스트 전원 모니터",
@@ -16706,16 +16712,6 @@
   "7cbf6648fc51999c": "부하 자동 분산",
   "0437f14dc850d81d": [["environment"], " 부하 기본 설정"],
   "a49a651079f9664d": "공유 프로젝트의 새 스레드는 각 머신의 기본 설정을 반영해 CPU와 메모리 여유가 가장 많은 머신에서 시작됩니다.",
-  "eee9cceb562f819c": "이 설정을 변경할 수 없습니다.",
-  "d05c902c7595fac6": "이 컴퓨터에서 에이전트를 실행합니다. 끄면 원격 환경에서만 T3 Code를 사용합니다.",
-  "6dae9abc78e31699": "꺼져 있습니다. 에이전트는 원격 환경에서만 실행됩니다.",
-  "c876a52d35e9bda6": "로컬 환경",
-  "98f22d2462790e6b": "로컬 환경을 끌까요?",
-  "b0923967c1b81c03": "로컬 환경을 켤까요?",
-  "7df5338e0ff40aa1": "T3 Code가 이 컴퓨터에서 서버를 실행하지 않은 상태로 다시 시작됩니다. 여기서 실행 중인 에이전트와 터미널은 중지되고, 다른 기기는 더 이상 이 컴퓨터에 연결할 수 없습니다. 프로젝트, 기록, 원격 환경에는 영향이 없습니다.",
-  "e23483a27292247a": "T3 Code가 다시 시작되고 이 컴퓨터에서 서버를 다시 실행합니다.",
-  "ad4c0dc7cb149010": "다시 시작하고 끄기",
-  "6cf55bab5d92fa90": "다시 시작하고 켜기",
   "46d479d1b152442f": [["server"], " 저장됨"],
   "d4a54e392cc7b9aa": [["server"], " 추가됨"],
   "f59c4eab59b5c8dd": "MCP 서버 추가",
@@ -20219,7 +20215,6 @@
   "fa837fdbe5649031": "추적 폴더 멀티 저장소 작업 영역 code-workspace 다시 스캔 폴더 추가",
   "56530cce23d87a06": "환경 아이콘",
   "1101a5eddb2993e3": "머신 아이콘 사이드바 mac mini studio 노트북 데스크톱 서버 클라우드 vm",
-  "5c848638dd4603b3": "끄기 켜기 사용 안 함 사용 로컬 서버 에이전트 원격 전용 다시 시작",
   "58a065da212cdd50": "네트워크 액세스",
   "9664d6196205ab00": "노출 백엔드 원격 페어링 로컬 머신 인터페이스 호스트 다시 시작",
   "e40a92cba662a890": "serve magicdns 엔드포인트 원격 보안 네트워크",
@@ -22161,7 +22156,13 @@
   "aefb74928bd5de6a": "정리",
   "4412f47232ce48f8": "넘기기",
   "079c938b15263152": [
-    ["count", "plural", { "other": ["풀 리퀘스트가 있는 스레드 ", ["shown"], "개"] }]
+    [
+      "count",
+      "plural",
+      {
+        "other": ["풀 리퀘스트가 있는 스레드 ", ["shown"], "개"]
+      }
+    ]
   ],
   "41c31c6ea26aba37": "분류",
   "cdba86ce40c29852": "전달",
@@ -22181,5 +22182,30 @@
       }
     ],
     ")"
-  ]
+  ],
+  "b68e98097c21b27f": "Sync tool call visibility, highest reasoning levels, follow-up behavior, language, math rendering, the working section, and project grouping. The newest change wins.",
+  "d7c2500eea49518d": "Voice input",
+  "8a19b0a024c7d39f": "Reset settings sync to default",
+  "a584cea78420f8d0": [
+    "Delegated from ",
+    ["label"],
+    ". Turn it on in Settings to open the parent thread."
+  ],
+  "c54b83eb63c61427": "Change the Tailscale HTTPS port?",
+  "599e3c9f631e929d": "Sync settings across devices",
+  "f7b0851b675121c9": "Manage server",
+  "e4e212c63fe636ae": "Change port",
+  "d15777797f74bb1a": [
+    "After you stop, ",
+    ["environment"],
+    " sends your recording and vocabulary hints, including project names, to the speech server set up on it."
+  ],
+  "8eb4ca762b646d59": "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+  "3e38a1728bc3bed7": "Reasoning",
+  "59d4f73a397c68a0": "Show highest reasoning levels",
+  "138a76e0fe70d7b6": "Show the microphone button and allow the dictation shortcut.",
+  "20c92c603af02e09": "Reset highest reasoning levels to default",
+  "ac65c43f1318aea6": "Settings sync",
+  "78ab5539ba6d6170": "Connect a different computer.",
+  "1edd7a61116d7d6f": "No connected environment supports settings sync."
 }
