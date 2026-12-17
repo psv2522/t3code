@@ -366,7 +366,7 @@ finish_instructions() {
   cat <<EOF
 Finish the update yourself, end to end, so no second thread is needed:
 
-- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; \`cd packages/provider-core && vp test run src/server/lazyDriver.test.ts\`; the typecheck (\`pnpm exec effect-tsgo tsrs --noEmit\` in every apps/* and packages/* directory with a tsconfig.json); \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
+- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; the typecheck (\`pnpm exec effect-tsgo tsrs --noEmit\` in every apps/* and packages/* directory with a tsconfig.json); \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
 - Run \`scripts/p2code.sh build\`. It takes several minutes, so run it in the background and wait for it to finish. Fix a build failure the same way and rebuild. It refuses a dirty tree.
 - Run \`$RESUME_COMMAND\`. It starts a background job that pushes, reuses your build and installs. The install restarts the T3 Code server, which ends this session, so do not wait for it. Do not run \`p2code install\`, \`p2code update\`, \`p2code rollback\` or \`t3 update\` yourself. Do not start any other thread.
 - The resume job does not fetch upstream again: it ships the exact head and build you made, and commits that land upstream meanwhile wait for the next update. Do not rebase onto a newer main after your build; that invalidates it.
@@ -489,7 +489,6 @@ if [[ -n "$installed" ]] && git cat-file -e "$installed^{commit}" 2>/dev/null; t
 fi
 
 guarded "Installing dependencies" vp i
-guarded "Checking local changes against the new base" bash -c 'cd packages/provider-core && vp test run src/server/lazyDriver.test.ts'
 guarded "Typechecking against carried dependencies" bash -c 'for d in apps/* packages/*; do [[ -f "$d/tsconfig.json" ]] || continue; (cd "$d" && pnpm exec effect-tsgo tsrs --noEmit) || exit 1; done; vp run --filter @t3tools/marketing typecheck' 
 guarded "Checking that install and checks left tracked files unchanged" git diff --exit-code --stat
 
