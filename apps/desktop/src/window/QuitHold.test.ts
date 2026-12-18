@@ -118,33 +118,8 @@ describe("makeQuitShortcutHandler", () => {
     expect(harness.notifications).toEqual([]);
   });
 
-  it("does not quit on a quick second press in hold mode", async () => {
-    const harness = makeHarness({ mode: "hold" });
-    await harness.send(makeInput({}));
-    await harness.send(makeInput({ type: "keyUp" }));
-    vi.advanceTimersByTime(QUIT_DOUBLE_PRESS_MS - 100);
-    await harness.send(makeInput({}));
-    await harness.send(makeInput({ type: "keyUp" }));
-
-    expect(harness.quit).not.toHaveBeenCalled();
-  });
-
-  it("quits immediately on a quick second press in double-click mode", async () => {
-    const harness = makeHarness({ mode: "double-click" });
-    await harness.send(makeInput({}));
-    await harness.send(makeInput({ type: "keyUp" }));
-    vi.advanceTimersByTime(QUIT_DOUBLE_PRESS_MS - 100);
-    await harness.send(makeInput({}));
-
-    expect(harness.quit).toHaveBeenCalledTimes(1);
-    expect(harness.notifications).toEqual([
-      { state: "down", mode: "double-click" },
-      { state: "up" },
-    ]);
-  });
-
-  it.each(["direct", "double-click"] as const)(
-    "quits on a quick second press once a pending %s mode read resolves",
+  it.each(["direct"] as const)(
+    "quits on a quick second press without waiting for a pending %s mode read",
     async (mode) => {
       const resolvers: Array<(mode: QuitConfirmationMode) => void> = [];
       const harness = makeHarness({
@@ -154,16 +129,13 @@ describe("makeQuitShortcutHandler", () => {
       await harness.send(makeInput({ type: "keyUp" }));
       vi.advanceTimersByTime(QUIT_DOUBLE_PRESS_MS - 100);
       await harness.send(makeInput({}));
+
+      expect(harness.quit).toHaveBeenCalledTimes(1);
+      expect(harness.notifications).toEqual([]);
+
       await harness.send(makeInput({ type: "keyUp" }));
 
-      expect(harness.quit).not.toHaveBeenCalled();
-
       resolvers[0]?.(mode);
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(harness.quit).not.toHaveBeenCalled();
-
-      resolvers[1]?.(mode);
       await Promise.resolve();
       await Promise.resolve();
 

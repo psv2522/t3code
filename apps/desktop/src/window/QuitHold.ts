@@ -159,14 +159,11 @@ export function makeQuitShortcutHandler(
 
     const now = performance.now();
     const previousPressAt = lastPressAt;
-    const previousMode = mode;
-    const isDoublePress =
-      previousPressAt !== undefined && now - previousPressAt <= QUIT_DOUBLE_PRESS_MS;
     lastPressAt = now;
     if (holding || notified) release();
 
     generation += 1;
-    if (isDoublePress && previousMode === "double-click") {
+    if (previousPressAt !== undefined && now - previousPressAt <= QUIT_DOUBLE_PRESS_MS) {
       quitNow();
       return;
     }
@@ -182,10 +179,6 @@ export function makeQuitShortcutHandler(
           return;
         }
         if (resolvedMode === "double-click") {
-          if (isDoublePress) {
-            quitNow();
-            return;
-          }
           const remainingMs = QUIT_DOUBLE_PRESS_MS - (performance.now() - now);
           if (remainingMs <= 0) {
             release();
