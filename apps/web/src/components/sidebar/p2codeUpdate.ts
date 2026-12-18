@@ -3,7 +3,10 @@ import {
   createP2codeUpdater,
   describeP2codeUpdate,
   makeP2codeUpdateCall,
+  p2codeChangelog,
+  type P2codeChangelogSection,
   type P2codeUpdater,
+  type P2codeUpdaterSnapshot,
   type P2codeUpdaterStorage,
 } from "@t3tools/client-runtime/p2codeUpdate";
 import {
@@ -24,10 +27,12 @@ import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { serverEnvironment } from "../../state/server";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
-const p2codeUpdateProgressAtom = Atom.family((environmentId: EnvironmentId | null) =>
-  Atom.make<P2codeUpdateResult | null>(null).pipe(
+const IDLE_SNAPSHOT: P2codeUpdaterSnapshot = { progress: null, checked: null, checking: false };
+
+const p2codeUpdaterSnapshotAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make(IDLE_SNAPSHOT).pipe(
     Atom.keepAlive,
-    Atom.withLabel(`web-p2code-update-progress:${environmentId}`),
+    Atom.withLabel(`web-p2code-updater-snapshot:${environmentId}`),
   ),
 );
 
@@ -86,10 +91,11 @@ function updaterFor(environmentId: EnvironmentId): P2codeUpdater {
     ),
     storage: localStorageFor(environmentId),
     active: isVisible(),
+    autoCheck: isElectron,
     onComplete: reportOutcome,
   });
   updater.subscribe(() =>
-    appAtomRegistry.set(p2codeUpdateProgressAtom(environmentId), updater.getSnapshot().progress),
+    appAtomRegistry.set(p2codeUpdaterSnapshotAtom(environmentId), updater.getSnapshot()),
   );
   updaters.set(environmentId, updater);
   return updater;
@@ -108,8 +114,20 @@ export function useP2codeUpdateProgress(): P2codeUpdateResult | null {
     if (existing) existing.refresh();
     else updaterFor(environmentId);
   }, [environmentId, connectionPhase]);
-  const progress = useAtomValue(p2codeUpdateProgressAtom(environmentId));
+  const { progress } = useAtomValue(p2codeUpdaterSnapshotAtom(environmentId));
   return progress !== null && isP2codeUpdateRunning(progress.phase) ? progress : null;
+}
+
+/** What the next update brings in, once a check found something. Only the desktop sidebar offers it. */
+export function useP2codeChangelog(): ReadonlyArray<P2codeChangelogSection> | null {
+  const primaryId = usePrimaryEnvironmentId();
+  const configs = useServerConfigs();
+  const { checked } = useAtomValue(
+    p2codeUpdaterSnapshotAtom(resolveP2codeEnvironmentId(configs, primaryId)),
+  );
+  if (!isElectron || checked === null) return null;
+  const sections = p2codeChangelog(checked);
+  return sections.length === 0 ? null : sections;
 }
 
 function resolveP2codeEnvironmentId(

@@ -223,8 +223,23 @@ if [[ "$CHECK" -eq 1 ]]; then
   [[ "$(git rev-parse "$WORK_BRANCH")" == "$check_installed" ]] || check_local=true
   check_dirty=false
   tree_clean || check_dirty=true
-  printf '{"upstreamCommits":%s,"localChanges":%s,"dirty":%s}\n' \
-    "$(git rev-list --count main..$UPSTREAM_REMOTE/main)" "$check_local" "$check_dirty"
+  check_local_log=""
+  if [[ -n "$check_installed" ]] && git merge-base --is-ancestor "$check_installed" "$WORK_BRANCH" 2>/dev/null; then
+    check_local_log="$(git log --format=%s -n 20 "$check_installed..$WORK_BRANCH")"
+  fi
+  python3 -I -c '
+import json, sys
+count, local, dirty, upstream_log, local_log = sys.argv[1:]
+lines = lambda text: [line for line in text.split("\n") if line]
+print(json.dumps({
+    "upstreamCommits": int(count),
+    "localChanges": local == "true",
+    "dirty": dirty == "true",
+    "upstreamSubjects": lines(upstream_log),
+    "localSubjects": lines(local_log),
+}))' \
+    "$(git rev-list --count main..$UPSTREAM_REMOTE/main)" "$check_local" "$check_dirty" \
+    "$(git log --format=%s -n 8 main..$UPSTREAM_REMOTE/main)" "$check_local_log"
   exit 0
 fi
 

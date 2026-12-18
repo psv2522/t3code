@@ -33,6 +33,10 @@ export const P2codeUpdateResult = Schema.Struct({
   upstreamCommits: Schema.NullOr(NonNegativeInt),
   localChanges: Schema.NullOr(Schema.Boolean),
   dirty: Schema.NullOr(Schema.Boolean),
+  /** Newest-first commit subjects behind `upstreamCommits`, capped by the script. */
+  upstreamSubjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Newest-first commit subjects made since the last install, when that install is an ancestor. */
+  localSubjects: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type P2codeUpdateResult = typeof P2codeUpdateResult.Type;
 

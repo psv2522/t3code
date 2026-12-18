@@ -14,7 +14,7 @@ import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
 
 type DesktopUpdateShell = Pick<DesktopBridge, "openExternal">;
 
-function keyReleaseNoteItems(items: ReadonlyArray<string>) {
+export function keyReleaseNoteItems(items: ReadonlyArray<string>) {
   const occurrences = new Map<string, number>();
   return items.map((item) => {
     const occurrence = occurrences.get(item) ?? 0;

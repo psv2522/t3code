@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- p2code is the owner's English-only build */
-// @effect-diagnostics globalTimers:off - Client polling runs outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- Client polling runs outside an Effect runtime.
 import {
   isP2codeUpdateRunning,
   type EnvironmentId,
@@ -15,9 +15,11 @@ export type P2codeUpdateCall = (action: P2codeUpdateAction) => Promise<P2codeUpd
 
 const WATCH_INTERVAL_MS = 2_000;
 const DISCOVERY_INTERVAL_MS = 30_000;
+const AUTO_CHECK_INTERVAL_MS = 30 * 60_000;
 const REPORTED_FAILURE_KEY = "p2code-update-reported-failure";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+const LOCAL_CHANGES_LABEL = "p2code changes made since the last install";
 
 export type P2codeCheckOutcome =
   | { readonly kind: "up-to-date" }
@@ -30,10 +32,39 @@ export function resolveP2codeCheck(result: P2codeUpdateResult): P2codeCheckOutco
   if (result.dirty === true) return { kind: "dirty" };
   const upstreamCommits = result.upstreamCommits ?? 0;
   const changes = [
-    ...(upstreamCommits > 0 ? [`${plural(upstreamCommits, "new upstream commit")}`] : []),
-    ...(result.localChanges === true ? ["p2code changes made since the last install"] : []),
+    ...(upstreamCommits > 0 ? [plural(upstreamCommits, "new upstream commit")] : []),
+    ...(result.localChanges === true ? [LOCAL_CHANGES_LABEL] : []),
   ];
   return changes.length === 0 ? { kind: "up-to-date" } : { kind: "available", changes };
+}
+
+export interface P2codeChangelogSection {
+  readonly title: string;
+  readonly items: ReadonlyArray<string>;
+  readonly omitted: number;
+}
+
+/** What an update would bring in, for a hover summary. Unlike the check outcome, it ignores uncommitted changes. */
+export function p2codeChangelog(result: P2codeUpdateResult): ReadonlyArray<P2codeChangelogSection> {
+  if (isP2codeUpdateRunning(result.phase)) return [];
+  const upstreamCommits = result.upstreamCommits ?? 0;
+  const upstream = (result.upstreamSubjects ?? []).map((subject) =>
+    subject.replace(/\s*\(#\d+\)$/, ""),
+  );
+  return [
+    ...(upstreamCommits > 0
+      ? [
+          {
+            title: plural(upstreamCommits, "new upstream commit"),
+            items: upstream,
+            omitted: Math.max(0, upstreamCommits - upstream.length),
+          },
+        ]
+      : []),
+    ...(result.localChanges === true
+      ? [{ title: LOCAL_CHANGES_LABEL, items: result.localSubjects ?? [], omitted: 0 }]
+      : []),
+  ];
 }
 
 export function describeP2codeUpdate(result: P2codeUpdateResult): string | null {
@@ -121,6 +152,8 @@ export function createP2codeUpdater(input: {
   readonly call: P2codeUpdateCall;
   readonly storage?: P2codeUpdaterStorage;
   readonly active?: boolean;
+  /** Checks for an update on the first poll and every half hour after, so `checked` stays current. */
+  readonly autoCheck?: boolean;
   readonly onComplete?: (result: P2codeUpdateResult) => void;
 }): P2codeUpdater {
   const storage = input.storage ?? memoryStorage();
@@ -134,6 +167,8 @@ export function createP2codeUpdater(input: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<P2codeCheckOutcome> | null = null;
   let starting: Promise<P2codeUpdateResult> | null = null;
+  let checkDue = input.autoCheck === true;
+  let checkDueTimer: ReturnType<typeof setTimeout> | undefined;
 
   const setSnapshot = (next: Partial<P2codeUpdaterSnapshot>) => {
     if (disposed) return;
@@ -172,13 +207,11 @@ export function createP2codeUpdater(input: {
     polling = false;
     if (disposed || !active) return;
     if (result !== null && started === revision) publish(result);
+    const running = snapshot.progress !== null && isP2codeUpdateRunning(snapshot.progress.phase);
+    if (checkDue && !running) check().catch(() => {});
     timer = setTimeout(
       () => void poll(),
-      refreshRequested
-        ? 0
-        : snapshot.progress !== null && isP2codeUpdateRunning(snapshot.progress.phase)
-          ? WATCH_INTERVAL_MS
-          : DISCOVERY_INTERVAL_MS,
+      refreshRequested ? 0 : running ? WATCH_INTERVAL_MS : DISCOVERY_INTERVAL_MS,
     );
   };
 
@@ -199,6 +232,7 @@ export function createP2codeUpdater(input: {
     starting ??= input
       .call("start")
       .then((result) => {
+        checkDue = input.autoCheck === true;
         setSnapshot({ checked: null });
         adopt(result);
         return result;
@@ -211,6 +245,13 @@ export function createP2codeUpdater(input: {
 
   const check: P2codeUpdater["check"] = (options) => {
     if (checking !== null) return checking;
+    checkDue = false;
+    if (input.autoCheck === true) {
+      clearTimeout(checkDueTimer);
+      checkDueTimer = setTimeout(() => {
+        checkDue = true;
+      }, AUTO_CHECK_INTERVAL_MS);
+    }
     setSnapshot({ checking: true });
     checking = (async () => {
       try {
@@ -255,6 +296,7 @@ export function createP2codeUpdater(input: {
     dispose() {
       disposed = true;
       clearTimer();
+      clearTimeout(checkDueTimer);
       listeners.clear();
     },
   };

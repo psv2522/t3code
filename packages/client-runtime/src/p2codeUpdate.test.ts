@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   createP2codeUpdater,
+  p2codeChangelog,
   resolveP2codeCheck,
   type P2codeUpdaterStorage,
 } from "./p2codeUpdate.ts";
@@ -206,6 +207,49 @@ describe("createP2codeUpdater", () => {
     expect(call).toHaveBeenCalledTimes(1);
   });
 
+  it("checks on the first poll and then every half hour", async () => {
+    const server = fakeServer({
+      check: [result({ upstreamCommits: 2 }), result({ upstreamCommits: 3 })],
+    });
+    const updater = createP2codeUpdater({ call: server.call, autoCheck: true });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.calls).toEqual(["status", "check"]);
+      expect(updater.getSnapshot().checked?.upstreamCommits).toBe(2);
+      await vi.advanceTimersByTimeAsync(29 * 60_000);
+      expect(server.calls.filter((call) => call === "check")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(server.calls.filter((call) => call === "check")).toHaveLength(2);
+      expect(updater.getSnapshot().checked?.upstreamCommits).toBe(3);
+    } finally {
+      updater.dispose();
+    }
+  });
+
+  it("does not check on its own during an update", async () => {
+    const call = vi.fn(async (action: P2codeUpdateAction) =>
+      result(action === "status" ? { phase: "building" } : { upstreamCommits: 1 }),
+    );
+    const updater = createP2codeUpdater({ call, autoCheck: true });
+    try {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(call).not.toHaveBeenCalledWith("check");
+    } finally {
+      updater.dispose();
+    }
+  });
+
+  it("does not check on its own unless asked to", async () => {
+    const server = fakeServer({});
+    const updater = createP2codeUpdater({ call: server.call });
+    try {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(server.calls).not.toContain("check");
+    } finally {
+      updater.dispose();
+    }
+  });
+
   it("keeps a late status reply from overwriting a newly started update", async () => {
     const pending = Promise.withResolvers<P2codeUpdateResult>();
     const call = vi
@@ -253,5 +297,29 @@ describe("resolveP2codeCheck", () => {
         kind: "running",
       });
     }
+  });
+});
+
+describe("p2codeChangelog", () => {
+  it("lists upstream and local changes for the hover card, ignoring dirty trees and running updates", () => {
+    expect(
+      p2codeChangelog(
+        result({
+          upstreamCommits: 19,
+          upstreamSubjects: ["fix(web): spike (#59083)", "perf(server): skip detection"],
+          localChanges: true,
+          dirty: true,
+        }),
+      ),
+    ).toEqual([
+      {
+        title: "19 new upstream commits",
+        items: ["fix(web): spike", "perf(server): skip detection"],
+        omitted: 17,
+      },
+      { title: "p2code changes made since the last install", items: [], omitted: 0 },
+    ]);
+    expect(p2codeChangelog(result({}))).toEqual([]);
+    expect(p2codeChangelog(result({ phase: "building", upstreamCommits: 2 }))).toEqual([]);
   });
 });

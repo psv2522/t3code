@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The owner's p2code home defaults to ~/.p2code.
 import {
   P2codeUpdateError,
   P2codeUpdatePhase,
@@ -32,6 +31,8 @@ const CheckJson = Schema.Struct({
   upstreamCommits: Schema.Int,
   localChanges: Schema.Boolean,
   dirty: Schema.Boolean,
+  upstreamSubjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  localSubjects: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 const decodeStatus = Schema.decodeUnknownEffect(Schema.fromJsonString(StatusJson));
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(CheckJson));

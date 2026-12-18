@@ -60,7 +60,7 @@ it.effect("check merges the check result with the running job status", () =>
       {
         "--check": {
           code: 0,
-          stdout: `noise\n${JSON.stringify({ upstreamCommits: 3, localChanges: true, dirty: false })}\n`,
+          stdout: `noise\n${JSON.stringify({ upstreamCommits: 3, localChanges: true, dirty: false, upstreamSubjects: ["fix: a"], localSubjects: ["feat: b"] })}\n`,
         },
         "--status": { code: 0, stdout: statusJson("idle") },
       },
@@ -76,6 +76,8 @@ it.effect("check merges the check result with the running job status", () =>
         upstreamCommits: 3,
         localChanges: true,
         dirty: false,
+        upstreamSubjects: ["fix: a"],
+        localSubjects: ["feat: b"],
       });
     }
   }),
