@@ -14533,5 +14533,9 @@
   "1200e62a6d540c14": [["hop"], " · Não verificado"],
   "35191466396e93e0": ["+", ["percent"], "% agora"],
   "eb1790e015a8b351": ["+", ["percent"], "% Renova em instantes"],
-  "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]]
+  "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]],
+  "c9dc1114f9e17ab7": "Use an existing model",
+  "73714876b5122746": ["Path to a model file or folder on ", ["environment"], "."],
+  "708c19253b9ae220": "Use model",
+  "fcd0d677469f083a": "Could not use a model from that path"
 }

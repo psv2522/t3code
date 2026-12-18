@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -389,6 +391,68 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
             expect(reports).toHaveLength(mark);
           },
         ),
+      );
+    },
+  );
+
+  it.effect(
+    "schedules zero renewal timers while backgrounded and resumes 75s foreground cadence",
+    () => {
+      const hostA = Rpc.box("activity-bg-pause");
+
+      return Story.make({ name: "background-activity-zero-bg-timers", hosts: [hostA] })(
+        Activity.mount({ clientKind: "mobile", clientId: "mobile-bg-pause" }),
+        Story.advance("15 seconds"),
+        Story.do("foreground renewal timer is scheduled", () =>
+          TestClock.testClockWith((clock) =>
+            Effect.sync(() => {
+              expect(clock.stateUnsafe().sleeps).toHaveLength(1);
+            }),
+          ),
+        ),
+
+        Activity.setAppState("background"),
+        Story.advance("1 second"),
+        Story.do("backgrounding clears all renewal timers", () =>
+          TestClock.testClockWith((clock) =>
+            Effect.sync(() => {
+              expect(clock.stateUnsafe().sleeps).toHaveLength(0);
+            }),
+          ),
+        ),
+
+        Story.Client.registerBearer(hostA, { bearerToken: "tok-bg-pause" }),
+        Story.Client.awaitConnected(hostA, { minGeneration: 1 }),
+        Story.advance("1 second"),
+        Activity.markReports(hostA),
+        Story.advance("300 seconds"),
+        Activity.expectReports(
+          hostA,
+          "zero renewal reports while backgrounded",
+          (_reports, { sinceMark }) => {
+            expect(sinceMark).toHaveLength(0);
+          },
+        ),
+
+        Activity.setAppState("active"),
+        Story.advance("1 second"),
+        Activity.expectReports(
+          hostA,
+          "immediate foreground report on return",
+          (_reports, { visibleSinceMark }) => {
+            expect(visibleSinceMark).toEqual([true]);
+          },
+        ),
+        Activity.markReports(hostA),
+        Story.advance("150 seconds"),
+        Activity.expectReports(
+          hostA,
+          "resumes 75s foreground renewal cadence",
+          (_reports, { visibleSinceMark }) => {
+            expect(visibleSinceMark).toEqual([true, true]);
+          },
+        ),
+        Activity.close(),
       );
     },
   );

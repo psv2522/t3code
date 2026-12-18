@@ -18,6 +18,7 @@ import {
   buildLocalActivityPayload,
   collectLocalActivityRows,
   INITIAL_LOCAL_ACTIVITY_WATCH_STATE,
+  isRoutineLocalActivityChange,
   type LocalActivityRow,
   localActivityPayloadSignature,
 } from "./localAgentActivity";
@@ -30,7 +31,9 @@ import { threadModelResolverFor } from "./threadModelDisplay";
 const REPOST_AFTER_MS = 30 * 60_000;
 // On screen the app shows the same state, so the card catches up at this pace instead of per update.
 const FOREGROUND_PROCESS_DELAY_MS = 5_000;
-const EMPTY_SIGNATURE = localActivityPayloadSignature(buildLocalActivityPayload([], 0));
+// Skipped routine updates are not timed for later: screen-off timers stall. The next update posts.
+const MIN_BACKGROUND_NON_ALERT_UPDATE_MS = 3_000;
+const EMPTY_PAYLOAD = buildLocalActivityPayload([], 0);
 
 const shellSnapshotsAtom = Atom.make((get) => {
   const snapshots = new Map<EnvironmentId, OrchestrationV2ShellSnapshot>();
@@ -53,7 +56,9 @@ function hasDisconnectedEnvironment(): boolean {
 function startWatching(): () => void {
   setAndroidLocalUpdatesEnabled(true);
   let state = INITIAL_LOCAL_ACTIVITY_WATCH_STATE;
-  let lastSignature = EMPTY_SIGNATURE;
+  let lastPayload = EMPTY_PAYLOAD;
+  let lastSignature = localActivityPayloadSignature(EMPTY_PAYLOAD);
+  let lastCoveredByPush = false;
   let lastPostedAt = 0;
   let scheduled = false;
   let foregroundTimer: ReturnType<typeof setTimeout> | undefined;
@@ -102,7 +107,14 @@ function startWatching(): () => void {
     const changed =
       signature !== lastSignature || (next.activeCount > 0 && now - lastPostedAt > REPOST_AFTER_MS);
     if (alerts.length === 0) {
-      if (changed) showAndroidLocalActivity(payload);
+      if (!changed) return;
+      const routine =
+        AppState.currentState === "background" &&
+        coveredByPush === lastCoveredByPush &&
+        now - lastPostedAt < MIN_BACKGROUND_NON_ALERT_UPDATE_MS &&
+        isRoutineLocalActivityChange(lastPayload, payload);
+      if (routine) return;
+      showAndroidLocalActivity(payload);
     } else {
       for (const alert of alerts) {
         showAndroidLocalActivity({
@@ -115,10 +127,10 @@ function startWatching(): () => void {
         });
       }
     }
-    if (changed || alerts.length > 0) {
-      lastSignature = signature;
-      lastPostedAt = now;
-    }
+    lastPayload = payload;
+    lastSignature = signature;
+    lastCoveredByPush = coveredByPush;
+    lastPostedAt = now;
   };
 
   const schedule = () => {

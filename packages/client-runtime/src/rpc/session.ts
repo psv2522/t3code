@@ -44,6 +44,7 @@ import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
+import { ClientForeground } from "./foreground.ts";
 import { makeWsRpcProtocolClient, PING_TIMEOUT, type WsRpcProtocolClient } from "./protocol.ts";
 import { NETWORK_BLOCKING_HINT, UNRESPONSIVE_HOST_HINT } from "../errors/network.ts";
 import type {
@@ -83,6 +84,8 @@ function withIdleOnlyClientPings(
   clock: Clock.Clock,
   options: {
     readonly pingInterval: Duration.Duration;
+    readonly backgroundPingInterval?: Duration.Duration;
+    readonly foreground?: Stream.Stream<boolean>;
     readonly pingTimeout: Duration.Duration;
     readonly onPingTimeout: () => void;
   },
@@ -94,6 +97,21 @@ function withIdleOnlyClientPings(
   }
   const intervalNanos = Duration.toNanosUnsafe(options.pingInterval);
   const timeoutNanos = Duration.toNanosUnsafe(options.pingTimeout);
+  const bgMillis =
+    options.backgroundPingInterval === undefined
+      ? undefined
+      : Duration.toMillis(options.backgroundPingInterval);
+  const disableInBackground = bgMillis === Number.POSITIVE_INFINITY;
+  const backgroundIntervalNanos =
+    options.backgroundPingInterval !== undefined &&
+    bgMillis !== undefined &&
+    Number.isFinite(bgMillis) &&
+    bgMillis > 0
+      ? Duration.toNanosUnsafe(options.backgroundPingInterval)
+      : undefined;
+  const watchForeground =
+    options.foreground !== undefined &&
+    (disableInBackground || backgroundIntervalNanos !== undefined);
   // A delayed first tick still needs time for a reply, but a longer idle interval
   // must not extend the 15s silence deadline by another full interval after sleep.
   const probeReplyWindowNanos = minBigInt(intervalNanos, MAX_PING_REPLY_GRACE_NANOS);
@@ -107,10 +125,13 @@ function withIdleOnlyClientPings(
       let firstPingSentNanos: bigint | undefined;
       let lastPingSentNanos: bigint | undefined;
       let closed = false;
+      let foreground = true;
+      let foregroundEpoch = 0;
       let readyBatch: PullResult | undefined;
       let terminalEffect: Effect.Effect<never, PullError> | undefined;
       let consumerWaiter: ((effect: Effect.Effect<PullResult, PullError>) => void) | undefined;
       let demandWaiter: ((effect: Effect.Effect<void>) => void) | undefined;
+      let foregroundWaiter: ((effect: Effect.Effect<void>) => void) | undefined;
 
       const wakeDemand = () => {
         if (demandWaiter === undefined) return;
@@ -118,6 +139,27 @@ function withIdleOnlyClientPings(
         demandWaiter = undefined;
         wake(Effect.void);
       };
+
+      const wakeForeground = () => {
+        if (foregroundWaiter === undefined) return;
+        const wake = foregroundWaiter;
+        foregroundWaiter = undefined;
+        wake(Effect.void);
+      };
+
+      const waitForForegroundChange = (epoch: number) =>
+        Effect.callback<void>((resume) => {
+          if (closed || foregroundEpoch !== epoch) return resume(Effect.void);
+          foregroundWaiter = resume;
+          return Effect.sync(() => {
+            if (foregroundWaiter === resume) foregroundWaiter = undefined;
+          });
+        });
+
+      const sleepOrWake = (delay: Duration.Duration, epoch: number) =>
+        watchForeground
+          ? waitForForegroundChange(epoch).pipe(Effect.timeoutOption(delay), Effect.asVoid)
+          : Effect.sleep(delay);
 
       const failPull = (effect: Effect.Effect<never, PullError>) => {
         terminalEffect ??= effect;
@@ -165,11 +207,32 @@ function withIdleOnlyClientPings(
 
       const pumpFiber = yield* Effect.forkScoped(readerPump);
 
+      if (watchForeground && options.foreground !== undefined) {
+        yield* options.foreground.pipe(
+          Stream.changes,
+          Stream.runForEach((next) =>
+            Effect.sync(() => {
+              if (next === foreground) return;
+              foreground = next;
+              foregroundEpoch += 1;
+              wakeForeground();
+            }),
+          ),
+          Effect.forkScoped,
+        );
+      }
+
       // Only arm ping timeout once a Ping frame is actually sent, so suppressed
       // ticks or background-tab timer throttling never time out an unprobed socket.
       const pingLoop = Effect.gen(function* () {
         while (!closed) {
+          const epoch = foregroundEpoch;
           const now = clock.monotonicTimeNanosUnsafe();
+          const activeIntervalNanos = foreground
+            ? intervalNanos
+            : disableInBackground
+              ? undefined
+              : (backgroundIntervalNanos ?? intervalNanos);
           if (firstPingSentNanos !== undefined) {
             const timeoutAt = maxBigInt(
               lastInboundNanos + timeoutNanos,
@@ -192,19 +255,27 @@ function withIdleOnlyClientPings(
               yield* Fiber.interrupt(pumpFiber);
               return;
             }
-            const nextPingAt = (lastPingSentNanos ?? firstPingSentNanos) + intervalNanos;
+            if (activeIntervalNanos === undefined) {
+              yield* sleepOrWake(Duration.nanos(timeoutAt - now), epoch);
+              continue;
+            }
+            const nextPingAt = (lastPingSentNanos ?? firstPingSentNanos) + activeIntervalNanos;
             if (now >= nextPingAt) {
               lastPingSentNanos = now;
               yield* writer.write(CLIENT_PING_FRAME).pipe(Effect.ignore);
               continue;
             }
-            yield* Effect.sleep(Duration.nanos(minBigInt(timeoutAt, nextPingAt) - now));
+            yield* sleepOrWake(Duration.nanos(minBigInt(timeoutAt, nextPingAt) - now), epoch);
             continue;
           }
 
-          const nextPingAt = lastInboundNanos + intervalNanos;
+          if (activeIntervalNanos === undefined) {
+            yield* waitForForegroundChange(epoch);
+            continue;
+          }
+          const nextPingAt = lastInboundNanos + activeIntervalNanos;
           if (now < nextPingAt) {
-            yield* Effect.sleep(Duration.nanos(nextPingAt - now));
+            yield* sleepOrWake(Duration.nanos(nextPingAt - now), epoch);
             continue;
           }
           firstPingSentNanos = now;
@@ -218,6 +289,7 @@ function withIdleOnlyClientPings(
         Effect.sync(() => {
           closed = true;
           wakeDemand();
+          wakeForeground();
         }),
       );
 
@@ -274,12 +346,14 @@ export interface RpcSessionOptions {
   readonly providerStatusDeltas?: boolean;
   readonly modelCapabilityProfiles?: boolean;
   readonly pingInterval?: Duration.Input;
+  readonly backgroundPingInterval?: Duration.Input;
+  readonly directBackgroundPingInterval?: Duration.Input;
   readonly onInitialConfig?: () => void;
 }
 
 export type ServerConfigSubscriptionDefaults = Omit<
   RpcSessionOptions,
-  "pingInterval" | "onInitialConfig"
+  "pingInterval" | "backgroundPingInterval" | "directBackgroundPingInterval" | "onInitialConfig"
 >;
 
 /** Config subscription options the connection's sessions were opened with. */
@@ -403,6 +477,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
   options: RpcSessionOptions = {},
 ) {
   const webSocketConstructor = yield* Socket.WebSocketConstructor;
+  const factoryClientForeground = Context.getOrUndefined(
+    yield* Effect.context<never>(),
+    ClientForeground,
+  );
   const keybindingsOverridesOnly =
     options.omitKeybindings !== true && options.keybindingsOverridesOnly === true;
   const serverConfigInputFor = (target: ConnectionTarget): ServerConfigSubscriptionInput => {
@@ -462,6 +540,16 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const serverConfigInput = serverConfigInputFor(connection.target);
     const sessionWireSubscriptionInput = normalizedSubscriptionInput(serverConfigInput);
     const via = connection.target._tag === "RelayConnectionTarget" ? "relay" : "direct";
+    const clientForeground =
+      Context.getOrUndefined(yield* Effect.context<never>(), ClientForeground) ??
+      factoryClientForeground ??
+      (yield* ClientForeground);
+    const backgroundPingInput =
+      via === "direct"
+        ? (options.directBackgroundPingInterval ?? options.backgroundPingInterval)
+        : options.backgroundPingInterval;
+    const backgroundPingInterval =
+      backgroundPingInput === undefined ? undefined : Duration.fromInputUnsafe(backgroundPingInput);
     yield* Effect.annotateCurrentSpan({
       "connection.environment.id": connection.environmentId,
     });
@@ -523,6 +611,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
         const socket = joinSocketFrameParts(yield* Effect.service(Socket.Socket));
         return withIdleOnlyClientPings(socket, clock, {
           pingInterval,
+          ...(backgroundPingInterval === undefined ? {} : { backgroundPingInterval }),
+          foreground: clientForeground,
           pingTimeout: PING_TIMEOUT_DURATION,
           onPingTimeout: () => {
             pingTimedOut = true;

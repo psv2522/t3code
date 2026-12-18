@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useLocale, useMessages } from "gt-react-native";
 import * as Linking from "expo-linking";
@@ -6,6 +5,8 @@ import { useEffect, useEffectEvent } from "react";
 import { Platform } from "react-native";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { environmentCatalog } from "../connection/catalog";
+import { useAtomValueWhileVisible } from "../features/home/home-route-visibility";
+import { useAppForeground } from "../lib/appState";
 import { environmentPresentations } from "../state/presentation";
 import { republishAgentActivityWidget } from "./publishAgentActivityWidget";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage";
@@ -51,8 +52,10 @@ function SubscriptionUsagePublisher({
     themeVariablesByAppearance,
     isReady: appearanceReady,
   } = useAppearancePreferences();
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const snapshot = useAtomValue(snapshotAtom(locale, resolve));
+  // Backgrounded, the widget keeps its last snapshot; the return publishes the current one.
+  const foreground = useAppForeground();
+  const catalog = useAtomValueWhileVisible(environmentCatalog.catalogValueAtom, foreground);
+  const snapshot = useAtomValueWhileVisible(snapshotAtom(locale, resolve), foreground);
   const androidAppearance = Platform.OS === "android" ? themeAppearance : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes subscription usage and theme to the native home screen widget
   useEffect(() => {

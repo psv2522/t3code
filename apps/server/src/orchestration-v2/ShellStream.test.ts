@@ -26,6 +26,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   applyShellStreamWireOptions,
+  BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS,
+  BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS,
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
@@ -883,6 +885,61 @@ describe("skipUnchangedThreadShells", () => {
       expect(sent).toEqual([1, 2, 4, 5]);
     }),
   );
+
+  it.effect(
+    "throttles unchanged shells to 60s while backgrounded while still forwarding status changes immediately",
+    () =>
+      Effect.gen(function* () {
+        let background = true;
+        const steps: ReadonlyArray<Step> = [
+          updated(1, shell("a", { updatedAt: at(0) })),
+          { advanceMs: 10_000 },
+          updated(2, shell("a", { updatedAt: at(10_000) })),
+          { advanceMs: BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS - 10_001 },
+          updated(3, shell("a", { updatedAt: at(59_999) })),
+          { advanceMs: 1 },
+          updated(4, shell("a", { updatedAt: at(60_000) })),
+          { advanceMs: 1_000 },
+          // Phase/status changes still emit immediately while backgrounded.
+          updated(5, shell("a", { updatedAt: at(61_000), runningSubagentCount: 1 })),
+        ];
+        const sent = yield* Stream.fromIterable(steps).pipe(
+          Stream.mapEffect((step) =>
+            "advanceMs" in step
+              ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+              : Effect.succeed(step),
+          ),
+          Stream.filter((item) => item !== null),
+          (stream) => skipUnchangedThreadShells(stream, { isBackground: () => background }),
+          Stream.runCollect,
+          Effect.map((items) =>
+            Array.from(items, (item) => ("sequence" in item ? item.sequence : -1)),
+          ),
+        );
+        expect(sent).toEqual([1, 4, 5]);
+
+        // Returning to foreground restores the 5s resend window.
+        background = false;
+        const fgSent = yield* Stream.fromIterable<Step>([
+          updated(1, shell("a", { updatedAt: at(0) })),
+          { advanceMs: 5_000 },
+          updated(2, shell("a", { updatedAt: at(5_000) })),
+        ]).pipe(
+          Stream.mapEffect((step) =>
+            "advanceMs" in step
+              ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+              : Effect.succeed(step),
+          ),
+          Stream.filter((item) => item !== null),
+          (stream) => skipUnchangedThreadShells(stream, { isBackground: () => background }),
+          Stream.runCollect,
+          Effect.map((items) =>
+            Array.from(items, (item) => ("sequence" in item ? item.sequence : -1)),
+          ),
+        );
+        expect(fgSent).toEqual([1, 2]);
+      }),
+  );
 });
 
 describe("diffThreadShell and applyShellStreamWireOptions", () => {
@@ -996,6 +1053,7 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
       readonly compactShell?: boolean;
       readonly compactIds?: boolean;
       readonly acceptShellDeltas?: boolean;
+      readonly isBackground?: () => boolean;
     },
   ) =>
     applyShellStreamWireOptions(
@@ -1365,6 +1423,67 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "throttles unchanged/updatedAt-only deltas to 60s while backgrounded but emits status changes and acks immediately",
+    () =>
+      Effect.gen(function* () {
+        const base = fullShell("bg");
+        const updatedAtOnly1 = fullShell("bg", { updatedAt: at(10_000) });
+        const updatedAtOnly2 = fullShell("bg", { updatedAt: at(59_999) });
+        const updatedAtFloor = fullShell("bg", { updatedAt: at(60_000) });
+        const statusChanged = fullShell("bg", {
+          updatedAt: at(61_000),
+          status: "completed",
+        });
+        const emitted = yield* runWithOptions(
+          [
+            {
+              kind: "snapshot",
+              snapshot: { ...emptyShellSnapshot, snapshotSequence: 1, threads: [base] },
+            },
+            { advanceMs: 10_000 },
+            { kind: "thread.updated", sequence: 2, location: "active", thread: updatedAtOnly1 },
+            { advanceMs: BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS - 10_001 },
+            { kind: "thread.updated", sequence: 3, location: "active", thread: updatedAtOnly2 },
+            { advanceMs: 1 },
+            { kind: "thread.updated", sequence: 4, location: "active", thread: updatedAtFloor },
+            { advanceMs: 1_000 },
+            { kind: "thread.updated", sequence: 5, location: "active", thread: statusChanged },
+            {
+              kind: "thread.updated",
+              sequence: 6,
+              location: "active",
+              thread: statusChanged,
+              acknowledgesCommand: true,
+            } as OrchestrationV2ShellStreamItem,
+          ],
+          { acceptShellDeltas: true, isBackground: () => true },
+        );
+
+        expect(emitted).toEqual([
+          {
+            kind: "snapshot",
+            snapshot: { ...emptyShellSnapshot, snapshotSequence: 1, threads: [base] },
+          },
+          {
+            kind: "thread.patched",
+            sequence: 4,
+            location: "active",
+            threadId: base.id,
+            patch: { updatedAt: at(60_000) },
+          },
+          {
+            kind: "thread.patched",
+            sequence: 5,
+            location: "active",
+            threadId: base.id,
+            patch: { updatedAt: at(61_000), status: "completed" },
+          },
+          { kind: "cursor", sequence: 6 },
+        ]);
+      }),
+  );
 });
 
 describe("token stream gate", () => {
@@ -1442,6 +1561,31 @@ describe("token stream gate", () => {
     expect(gate.shellFor(tool(3), COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
     gate.record(tool(3), { ...shell, blockedOnThreadWait: true }, COUNTER_ONLY_SHELL_REFRESH_MS);
     expect(gate.shellFor(tool(4), COUNTER_ONLY_SHELL_REFRESH_MS + 1)).toBeUndefined();
+  });
+
+  it("extends counter-only tool throttling to 60s while backgrounded without delaying wait/status changes", () => {
+    let background = true;
+    const gate = makeTokenStreamGate({ isBackground: () => background });
+    const tool = (sequence: number) =>
+      coalesced([
+        stored(sequence, "turn-item.updated", { id: `c${sequence}`, type: "file_change" }),
+      ])[0]!;
+    const shell = threadShell();
+    gate.record(tool(1), shell, 0);
+    // Past foreground 3s window but within 60s background window: still gated.
+    expect(gate.shellFor(tool(2), COUNTER_ONLY_SHELL_REFRESH_MS + 1_000)).toBe(shell);
+    expect(gate.shellFor(tool(3), BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS - 1)).toBe(shell);
+    // At 60s background window: refreshes.
+    expect(gate.shellFor(tool(4), BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
+    // Non-counter-only status/phase changes always bypass the gate immediately.
+    expect(gate.shellFor(coalesced([stored(5, "run.updated", {})])[0]!, 1_000)).toBeUndefined();
+    // Blocking thread waits always bypass the gate immediately even while backgrounded.
+    gate.record(tool(6), { ...shell, blockedOnThreadWait: true }, 0);
+    expect(gate.shellFor(tool(7), 1_000)).toBeUndefined();
+    // Returning to foreground restores the 3s window immediately.
+    gate.record(tool(8), shell, 0);
+    background = false;
+    expect(gate.shellFor(tool(9), COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
   });
 
   it("forgets an archived or removed thread's shell", () => {

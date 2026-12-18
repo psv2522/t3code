@@ -31,13 +31,16 @@ import { Pressable, ScrollView, View, useWindowDimensions } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Toast } from "../../components/ui/Toast";
+import { useAppForeground } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
-import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { useQuietThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentPresentations } from "../../state/presentation";
 import { useCanMoveThreads } from "../../state/threadHandoff";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAtomValueWhileVisible } from "./home-route-visibility";
 import { hostPressureAgentUsage } from "./hostPressureAgentUsage";
 
 export type OpenThread = (target: {
@@ -66,11 +69,15 @@ export function HostPressurePill(props: {
   readonly onCollapsedHeightChange: (height: number) => void;
 }) {
   const m = useMessages();
-  const configs = useServerConfigs();
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const preferences = useAtomValue(mobilePreferencesAtom);
+  const foreground = useAppForeground();
+  const configs = useAtomValueWhileVisible(environmentServerConfigsAtom, foreground);
+  const presentations = useAtomValueWhileVisible(
+    environmentPresentations.presentationsAtom,
+    foreground,
+  );
+  const preferences = useAtomValueWhileVisible(mobilePreferencesAtom, foreground);
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const now = useNowMinuteMs();
+  const now = useNowMinuteMs(foreground);
   const [expanded, setExpanded] = useState(false);
   // Until preferences load it is unknown what was hidden, so nothing shows rather than flashing.
   const dismissals = AsyncResult.isSuccess(preferences)

@@ -46,12 +46,14 @@ class T3FoldPostureView(
     }
   private var scope: CoroutineScope? = null
   private var fold: FoldingFeature? = null
+  private var windowVisible = false
   private var listening = false
   private var bent = false
   private var reported: Map<String, Any>? = null
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    windowVisible = windowVisibility == VISIBLE
     observeFold()
   }
 
@@ -65,14 +67,21 @@ class T3FoldPostureView(
           fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull {
             it.orientation == FoldingFeature.Orientation.VERTICAL
           }
-          listen(fold != null)
+          listen(fold != null && windowVisible)
           report()
         }
       }
     }
   }
 
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    windowVisible = visibility == VISIBLE
+    listen(isAttachedToWindow && fold != null && windowVisible)
+  }
+
   override fun onDetachedFromWindow() {
+    windowVisible = false
     scope?.cancel()
     scope = null
     listen(false)

@@ -42,6 +42,7 @@ export function createDeviceEnvironmentAtoms<R, E>(
       label: "environment-data:device:state",
       tag: WS_METHODS.subscribeDeviceState,
       idleTtlMs: 30_000,
+      pauseInBackground: true,
     }),
     configure: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:device:configure",

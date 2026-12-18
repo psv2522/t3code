@@ -41,6 +41,29 @@ class AgentActivityExpiryReceiver : BroadcastReceiver() {
   }
 }
 
+private class PrefsBatch(val prefs: SharedPreferences) {
+  private var editor: SharedPreferences.Editor? = null
+
+  private fun edit(): SharedPreferences.Editor = editor ?: prefs.edit().also { editor = it }
+
+  fun putLongIfChanged(key: String, current: Long, value: Long) {
+    if (current != value) edit().putLong(key, value)
+  }
+
+  fun putStringIfChanged(key: String, current: String?, value: String?) {
+    if (current != value) edit().putString(key, value)
+  }
+
+  fun putBooleanIfChanged(key: String, current: Boolean, value: Boolean) {
+    if (current != value) edit().putBoolean(key, value)
+  }
+
+  fun apply() {
+    editor?.apply()
+    editor = null
+  }
+}
+
 /** Handles data pushes natively so delivery does not depend on a running JS bridge. */
 object AgentNotifications {
   private const val STORE = "t3-agent-notifications"
@@ -314,17 +337,22 @@ object AgentNotifications {
     alerted: Boolean,
     ongoing: Boolean = prefs.getBoolean("ongoing", false)
   ) {
+    val batch = PrefsBatch(prefs)
+    val prevLastUpdate = prefs.getLong("lastUpdate", 0)
+    val prevLastTerminal = prefs.getString("lastTerminal", null)
     val terminal = singleTerminal(data)
     // Only a one-row card on the alert's own thread is known to show nothing more
     // than the alert. Grouped alerts and cards with other rows stay visible.
     val covered = terminal?.takeIf { alerted && data["alert_path"] == data["activity_path"] }
-    if (covered != null) coverTerminal(prefs, covered, updatedAt)
-    if (updatedAt < prefs.getLong("lastUpdate", 0)) {
+    val coveredTerminal = coverTerminal(batch, covered, updatedAt, prevLastUpdate, prevLastTerminal)
+    if (updatedAt < prevLastUpdate) {
+      batch.apply()
       // A newer replay of this same finish may already show the card.
-      if (isCovered(prefs, prefs.getString("lastTerminal", null))) cancelActivity(context)
+      if (isCovered(coveredTerminal, prevLastTerminal)) cancelActivity(context)
       return
     }
-    prefs.edit().putLong("lastUpdate", updatedAt).putString("lastTerminal", terminal).apply()
+    batch.putLongIfChanged("lastUpdate", prevLastUpdate, updatedAt)
+    batch.putStringIfChanged("lastTerminal", prevLastTerminal, terminal)
     val active = data["active"] == "true"
     // Use absolute state expiry: a replay must not extend a finished card or
     // make an abandoned host look active indefinitely. Older relays omit it.
@@ -332,16 +360,22 @@ object AgentNotifications {
       ?: if (active) updatedAt + RUNNING_LIFETIME_MS else 0L
     val remainingMs = (expiresAt - System.currentTimeMillis()).coerceAtMost(MAX_LIFETIME_MS)
     val wasActive = prefs.getBoolean("lastActive", false)
-    prefs.edit().putBoolean("lastActive", active).apply()
+    batch.putBooleanIfChanged("lastActive", wasActive, active)
+    var dismissed = prefs.getBoolean("dismissed", false)
     if (remainingMs <= 0 || !ongoing) {
+      batch.putBooleanIfChanged("dismissed", dismissed, false)
+      batch.apply()
       cancelActivity(context)
-      prefs.edit().putBoolean("dismissed", false).apply()
       return
     }
     // Dismissing a run includes its finished card. A new run, or toggling
     // activity off/on, arms it again; terminal replays stay dismissed.
-    if (active && !wasActive) prefs.edit().putBoolean("dismissed", false).apply()
-    if (prefs.getBoolean("dismissed", false) || isCovered(prefs, terminal)) {
+    if (active && !wasActive) {
+      batch.putBooleanIfChanged("dismissed", dismissed, false)
+      dismissed = false
+    }
+    batch.apply()
+    if (dismissed || isCovered(coveredTerminal, terminal)) {
       cancelActivity(context)
     } else {
       val scheme = prefs.getString("scheme", null) ?: prefs.getString("localScheme", null) ?: "t3code"
@@ -359,14 +393,23 @@ object AgentNotifications {
       .takeIf { finished && single && expiresAt != null }
   }
 
-  private fun isCovered(prefs: SharedPreferences, terminal: String?) =
-    terminal != null && terminal == prefs.getString("coveredTerminal", null)
+  private fun isCovered(coveredTerminal: String?, terminal: String?) =
+    terminal != null && terminal == coveredTerminal
 
-  private fun coverTerminal(prefs: SharedPreferences, terminal: String?, updatedAt: Long) {
-    if (updatedAt >= prefs.getLong("lastUpdate", 0) ||
-      prefs.getString("lastTerminal", null) == terminal
-    ) {
-      prefs.edit().putString("coveredTerminal", terminal).apply()
+  private fun coverTerminal(
+    batch: PrefsBatch,
+    terminal: String?,
+    updatedAt: Long,
+    prevLastUpdate: Long,
+    prevLastTerminal: String?
+  ): String? {
+    val prevCovered = batch.prefs.getString("coveredTerminal", null)
+    if (terminal == null) return prevCovered
+    return if (updatedAt >= prevLastUpdate || prevLastTerminal == terminal) {
+      batch.putStringIfChanged("coveredTerminal", prevCovered, terminal)
+      terminal
+    } else {
+      prevCovered
     }
   }
 

@@ -96,6 +96,13 @@ internal class SocksListener(private val requestAccess: () -> String?) {
     for (socket in open) runCatching { socket.close() }
   }
 
+  fun closeActiveTunnels() {
+    val open = synchronized(sockets) {
+      sockets.toList().also { sockets.clear() }
+    }
+    for (socket in open) runCatching { socket.close() }
+  }
+
   private sealed interface Handshake {
     data class Connect(val port: Int, val reply: (Boolean) -> ByteArray) : Handshake
 

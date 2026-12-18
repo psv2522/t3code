@@ -115,6 +115,7 @@ import {
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
+import { useAtomValueWhileVisible } from "./home-route-visibility";
 import {
   buildHomeProjectScopes,
   homeProjectIconFallbacksByKey,
@@ -512,7 +513,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const inSidebar = usePaneRole() === "sidebar";
   const appActive = useAppActive();
   const now = useThreadListNow(props.threads, props.visible && (focused || inSidebar) && appActive);
-  const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
+  const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, props.visible);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -525,7 +526,10 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
-  const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
+  const rowPermissionsByEnvironmentId = useAtomValueWhileVisible(
+    threadRowPermissionsAtom,
+    props.visible,
+  );
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);

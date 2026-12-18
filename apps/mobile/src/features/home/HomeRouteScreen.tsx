@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
@@ -6,6 +5,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
+import { Atom } from "effect/reactivity";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
@@ -17,7 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-selection";
 import { useRememberThreadSearch } from "./useThreadSearchHistory";
 
-import { useProjects } from "../../state/entities";
+import { environmentProjects } from "../../state/projects";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   searchThreadShellsAtom,
@@ -55,6 +55,11 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
+const machineByEnvironmentIdAtom = Atom.map(
+  threadListEnvironmentsAtom,
+  (state) => state.machineByEnvironmentId,
+);
+
 export function HomeRouteScreen() {
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
@@ -78,9 +83,9 @@ function HomeRouteList() {
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
-  const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
+  const projects = useAtomValueWhileVisible(environmentProjects.projectsAtom, visible);
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [androidSearchActive, setAndroidSearchActive] = useState(false);
@@ -151,10 +156,7 @@ function HomeRouteList() {
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
-  const machines = useAtomValue(
-    threadListEnvironmentsAtom,
-    (state) => state.machineByEnvironmentId,
-  );
+  const machines = useAtomValueWhileVisible(machineByEnvironmentIdAtom, visible);
   const environments = homeListFilterEnvironments(workspaceEnvironments, machines);
   const availableEnvironmentIds = useMemo(
     () => new Set(environments.map((environment) => environment.environmentId)),

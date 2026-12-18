@@ -21,6 +21,7 @@ import { TestClock } from "effect/testing";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
+import { ClientForeground } from "../rpc/foreground.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
@@ -149,6 +150,86 @@ it.effect(
       const refreshed = yield* Queue.take(views);
       expect(visibleMessages(refreshed)).toEqual([recent.sourceItemId]);
       expect(refreshed.thread.historyCursor).toBe("new-window");
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "pauses linked thread subscription in background and drops ifSnapshotMatches on resume",
+  () =>
+    Effect.gen(function* () {
+      const recent = v2MessageRow("Recent message", 2);
+      const snapshot: OrchestrationV2ThreadStreamItem = {
+        kind: "snapshot",
+        snapshotSequence: 7,
+        snapshotHash: "b".repeat(64),
+        projection: { ...v2Projection, turnItems: [recent.item], visibleTurnItems: [recent] },
+        historyCursor: null,
+        hasMoreHistory: false,
+      };
+      const foreground = yield* SubscriptionRef.make(true);
+      const subscriptions = yield* Queue.unbounded<{
+        ifSnapshotMatches: string | null | undefined;
+        items: Queue.Queue<OrchestrationV2ThreadStreamItem, PeerLinkThreadReadError>;
+        stopped: Deferred.Deferred<void>;
+      }>();
+      const client = {
+        [WS_METHODS.peerLinksSubscribeThread]: ({
+          ifSnapshotMatches,
+        }: PeerLinkSubscribeThreadInput) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const items = yield* Queue.unbounded<
+                OrchestrationV2ThreadStreamItem,
+                PeerLinkThreadReadError
+              >();
+              const stopped = yield* Deferred.make<void>();
+              yield* Effect.addFinalizer(() => Deferred.succeed(stopped, undefined));
+              yield* Queue.offer(subscriptions, { ifSnapshotMatches, items, stopped });
+              return Stream.fromQueue(items);
+            }),
+          ),
+      } as unknown as RpcSession["client"];
+      const target = {
+        environmentId: EnvironmentId.make("via-bg"),
+        input: { environmentId: EnvironmentId.make("linked-bg"), threadId: v2ThreadId },
+      };
+      const supervisor = EnvironmentSupervisor.of({
+        target: { environmentId: target.environmentId, label: "Via" },
+        session: yield* SubscriptionRef.make(Option.some({ client })),
+      } as unknown as EnvironmentSupervisor["Service"]);
+      const environment = EnvironmentRegistry.of({
+        followStream: (_id, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+      } as Pick<EnvironmentRegistry["Service"], "followStream"> as EnvironmentRegistry["Service"]);
+      const links = createPeerLinkEnvironmentAtoms(
+        Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry, environment),
+            Layer.succeed(ClientForeground, SubscriptionRef.changes(foreground)),
+          ),
+        ),
+      );
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() => AtomRegistry.make()),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+      const views = yield* Queue.unbounded<LinkedThreadView>();
+      const unmount = registry.subscribe(links.threadView(target), (result) => {
+        if (AsyncResult.isSuccess(result)) Queue.offerUnsafe(views, result.value);
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unmount));
+
+      const first = yield* Queue.take(subscriptions);
+      expect(first.ifSnapshotMatches).toBeNull();
+      yield* Queue.offer(first.items, snapshot);
+      yield* Queue.take(views);
+
+      yield* SubscriptionRef.set(foreground, false);
+      yield* Deferred.await(first.stopped);
+
+      yield* SubscriptionRef.set(foreground, true);
+      const resumed = yield* Queue.take(subscriptions);
+      expect(resumed.ifSnapshotMatches).toBeNull();
     }).pipe(Effect.scoped),
 );
 

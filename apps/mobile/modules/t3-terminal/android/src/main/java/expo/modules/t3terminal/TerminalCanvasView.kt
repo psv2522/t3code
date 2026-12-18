@@ -63,6 +63,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     private const val MENU_COPY = 1
     private const val MENU_SELECT_ALL = 2
     private const val HANDLE_COLOR = 0xFF7AA2F7.toInt()
+    private const val CURSOR_BLINK_INTERVAL_MS = 500L
   }
 
   private val density = resources.displayMetrics.density
@@ -78,6 +79,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private var flingLastY = 0
   private val flingRunnable = object : Runnable {
     override fun run() {
+      if (!windowVisible || !isAttachedToWindow) return
       if (!scroller.computeScrollOffset()) return
       val currentY = scroller.currY
       val deltaPx = (currentY - flingLastY).toFloat()
@@ -91,14 +93,14 @@ internal class TerminalCanvasView(context: Context) : View(context) {
       postOnAnimation(this)
     }
   }
+  private var windowVisible = false
   private var cursorOn = true
   private val cursorBlink = object : Runnable {
     override fun run() {
-      val currentFrame = frame ?: return
-      if (!currentFrame.cursorBlinking || !currentFrame.cursorVisible) return
+      if (!shouldBlinkCursor()) return
       cursorOn = !cursorOn
       invalidate()
-      postDelayed(this, 500)
+      postDelayed(this, CURSOR_BLINK_INTERVAL_MS)
     }
   }
 
@@ -179,7 +181,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     cursorOn = true
     updateSelectionEndpoints()
     removeCallbacks(cursorBlink)
-    if (value.cursorBlinking && value.cursorVisible) postDelayed(cursorBlink, 500)
+    if (shouldBlinkCursor()) postDelayed(cursorBlink, CURSOR_BLINK_INTERVAL_MS)
     invalidate()
   }
 
@@ -405,7 +407,49 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     }
   }
 
+  private fun isWindowVisibleAndShown(): Boolean =
+    isAttachedToWindow && windowVisible && isShown
+
+  private fun shouldBlinkCursor(): Boolean {
+    val currentFrame = frame ?: return false
+    return currentFrame.cursorBlinking && currentFrame.cursorVisible && isWindowVisibleAndShown()
+  }
+
+  private fun syncCursorBlink() {
+    removeCallbacks(cursorBlink)
+    if (shouldBlinkCursor()) {
+      cursorOn = true
+      invalidate()
+      postDelayed(cursorBlink, CURSOR_BLINK_INTERVAL_MS)
+    }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    windowVisible = windowVisibility == VISIBLE
+    syncCursorBlink()
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    windowVisible = visibility == VISIBLE
+    if (!windowVisible) {
+      removeCallbacks(cursorBlink)
+      removeCallbacks(flingRunnable)
+    } else {
+      syncCursorBlink()
+    }
+  }
+
+  override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    super.onVisibilityChanged(changedView, visibility)
+    if (!isAttachedToWindow) return
+    if (!isShown) removeCallbacks(flingRunnable)
+    syncCursorBlink()
+  }
+
   override fun onDetachedFromWindow() {
+    windowVisible = false
     removeCallbacks(cursorBlink)
     removeCallbacks(flingRunnable)
     actionMode?.finish()

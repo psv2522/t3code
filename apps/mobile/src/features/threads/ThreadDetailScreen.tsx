@@ -772,12 +772,14 @@ function ThreadDetailBody(
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
+  const lifecycleClockActive = useAppActive();
   useFocusEffect(
     useCallback(() => {
+      if (!lifecycleClockActive) return;
       setLifecycleNow(new Date().toISOString());
       const timer = setInterval(() => setLifecycleNow(new Date().toISOString()), 60_000);
       return () => clearInterval(timer);
-    }, []),
+    }, [lifecycleClockActive]),
   );
   const configLoaded = props.serverConfig !== null;
   const snoozed = configLoaded && effectiveSnoozed(props.selectedThread, { now: lifecycleNow });

@@ -15,6 +15,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -25,7 +26,9 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { resolveMediaSource } from "../mediaSource.ts";
+import { ClientForeground } from "../rpc/foreground.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
 import * as Story from "../../testkit/story/Story.ts";
 import { type HostRef, makeAtomRuntime } from "../../testkit/story/Runner.ts";
 import {
@@ -115,6 +118,116 @@ describe("project favicon URLs", () => {
       ),
     );
   });
+
+  it.effect("pauses favicon renewals in background and sleeps remaining time on quick return", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("favicon-bg");
+      const foreground = yield* SubscriptionRef.make(true);
+      let mintCount = 0;
+      const fakeSession = {
+        client: {
+          [WS_METHODS.assetsCreateUrl]: () =>
+            Effect.sync(() => {
+              mintCount += 1;
+              return {
+                relativeUrl: `/api/assets/favicon-${mintCount}`,
+                expiresAt: 4_000_000_000_000,
+              };
+            }),
+        },
+      } as unknown as RpcSession.RpcSession;
+      const session = yield* SubscriptionRef.make(Option.some(fakeSession));
+      const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+        Option.some({
+          environmentId,
+          label: "Favicon host",
+          target: new PrimaryConnectionTarget({
+            environmentId,
+            label: "Favicon host",
+            httpBaseUrl: "https://favicon.example.test",
+            wsBaseUrl: "wss://favicon.example.test",
+          }),
+          httpBaseUrl: "https://favicon.example.test",
+          socketUrl: "wss://favicon.example.test/ws",
+          httpAuthorization: null,
+        }),
+      );
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: new PrimaryConnectionTarget({
+          environmentId,
+          label: "Favicon host",
+          httpBaseUrl: "https://favicon.example.test",
+          wsBaseUrl: "wss://favicon.example.test",
+        }),
+        state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          attempt: 1,
+          generation: 1,
+        }),
+        session,
+        prepared,
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+        _id,
+        stream,
+      ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+      const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+        run,
+        followStream,
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const serviceLayer = ProjectFaviconUrls.layer.pipe(
+        Layer.provide(AssetUrlMinter.layer),
+        Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry)),
+        Layer.provide(Layer.succeed(ClientForeground, SubscriptionRef.changes(foreground))),
+      );
+      yield* Effect.gen(function* () {
+        const favicons = yield* ProjectFaviconUrls.ProjectFaviconUrls;
+        const target = { environmentId, cwd: "/workspace" };
+        const urls = yield* Queue.unbounded<string>();
+        yield* favicons.changes(target).pipe(
+          Stream.runForEach((url) => (url === null ? Effect.void : Queue.offer(urls, url))),
+          Effect.forkScoped,
+        );
+
+        // Initial mint runs immediately in foreground.
+        expect(yield* Queue.take(urls)).toBe("https://favicon.example.test/api/assets/favicon-1");
+        expect(mintCount).toBe(1);
+
+        // Quick app switch (5m -> 7m): zero re-mint storm on return, sleeps remaining 23m.
+        yield* TestClock.adjust("5 minutes");
+        yield* SubscriptionRef.set(foreground, false);
+        yield* TestClock.adjust("2 minutes");
+        expect(mintCount).toBe(1);
+        yield* SubscriptionRef.set(foreground, true);
+        yield* TestClock.adjust(0);
+        expect(mintCount).toBe(1);
+
+        yield* TestClock.adjust("22 minutes");
+        expect(mintCount).toBe(1);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* Queue.take(urls)).toBe("https://favicon.example.test/api/assets/favicon-2");
+        expect(mintCount).toBe(2);
+
+        // Stay backgrounded beyond the 30m renewal interval: zero background mints, then
+        // immediate renewal upon returning to foreground.
+        yield* TestClock.adjust("5 minutes");
+        yield* SubscriptionRef.set(foreground, false);
+        yield* TestClock.adjust("40 minutes");
+        expect(mintCount).toBe(2);
+        yield* SubscriptionRef.set(foreground, true);
+        expect(yield* Queue.take(urls)).toBe("https://favicon.example.test/api/assets/favicon-3");
+        expect(mintCount).toBe(3);
+      }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+    }),
+  );
 });
 
 /**

@@ -280,3 +280,17 @@ export function localActivityPayloadSignature(payload: Record<string, string>): 
   const { activity_expires_at: _expiresAt, ...visible } = payload;
   return JSON.stringify(visible);
 }
+
+/** Running rows' text moving on, with nothing the user would act on: no phase or count change. */
+export function isRoutineLocalActivityChange(
+  previous: Record<string, string>,
+  next: Record<string, string>,
+): boolean {
+  return (
+    previous.active === "true" &&
+    next.active === "true" &&
+    previous.activity_active_count === next.activity_active_count &&
+    previous.activity_attention_count === next.activity_attention_count &&
+    previous.activity_phase === next.activity_phase
+  );
+}

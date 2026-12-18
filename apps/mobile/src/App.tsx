@@ -21,6 +21,7 @@ import {
   type NavigationState,
 } from "@react-navigation/native";
 import { pipe } from "effect/Function";
+import { setClockPaused } from "@t3tools/client-runtime/clock";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -240,9 +241,22 @@ function installForegroundReturns(): () => void {
   return () => subscription.remove();
 }
 
+// Android stalls JS timers with the screen off anyway; pausing frees the shared clocks' wakeups.
+function installBackgroundClockPause(): () => void {
+  setClockPaused(AppState.currentState === "background");
+  const subscription = AppState.addEventListener("change", (state) => {
+    setClockPaused(state === "background");
+  });
+  return () => {
+    subscription.remove();
+    setClockPaused(false);
+  };
+}
+
 const appServiceDisposers = [
   installUiRuntimeMemoryWarningGc(),
   installForegroundReturns(),
+  installBackgroundClockPause(),
   subscribeComposerDraftModelReconciliation({
     registry: appAtomRegistry,
     threadShellAtom: environmentThreadShells.threadShellAtom,

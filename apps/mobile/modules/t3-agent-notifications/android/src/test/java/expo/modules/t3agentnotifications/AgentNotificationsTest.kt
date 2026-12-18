@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
@@ -889,5 +891,94 @@ class AgentNotificationsCompletionTest : AgentNotificationsFixture() {
     shadowOf(manager).setNotificationsEnabled(false)
     AgentNotifications.receive(context, update("revoked-permission", true))
     assertEquals(1, manager.activeNotifications.size)
+  }
+
+  @Test
+  fun activityUpdatesCoalescePreferenceEditsAndSkipNoOpWrites() {
+    val commits = mutableListOf<Set<String>>()
+    val countingContext = object : ContextWrapper(context) {
+      override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        val delegate = super.getSharedPreferences(name, mode)
+        return if (name == "t3-agent-notifications") {
+          CountingSharedPreferences(delegate, commits)
+        } else {
+          delegate
+        }
+      }
+    }
+    fun activityCommits() = commits.filter { it != setOf("expiresAt") }
+
+    val now = System.currentTimeMillis()
+    val running = update("run", true).filterKeys { !it.startsWith("alert_") } +
+      ("updated_at" to now.toString())
+    commits.clear()
+    AgentNotifications.receive(countingContext, running)
+    assertEquals(listOf(setOf("lastUpdate", "lastActive")), activityCommits())
+    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-activity" })
+
+    // Duplicate replay with identical state should perform zero preference writes.
+    commits.clear()
+    AgentNotifications.receive(countingContext, running)
+    assertTrue(activityCommits().isEmpty())
+
+    // Dismissing then finishing commits lastUpdate, lastTerminal and lastActive in one batch.
+    AgentNotifications.dismiss(context)
+    val done = finished("done", now + 960_000).filterKeys { !it.startsWith("alert_") } +
+      ("updated_at" to (now + 1000).toString())
+    commits.clear()
+    AgentNotifications.receive(countingContext, done)
+    assertEquals(listOf(setOf("lastUpdate", "lastTerminal", "lastActive")), activityCommits())
+    assertTrue(manager.activeNotifications.none { it.tag == "t3-agent-activity" })
+
+    // Stale replay with no new coverage skips all preference writes.
+    commits.clear()
+    AgentNotifications.receive(countingContext, running)
+    assertTrue(activityCommits().isEmpty())
+
+    // A new active run updates lastUpdate, lastTerminal, lastActive and dismissed in one edit.
+    val nextRun = running + ("updated_at" to (now + 2000).toString())
+    commits.clear()
+    AgentNotifications.receive(countingContext, nextRun)
+    assertEquals(
+      listOf(setOf("lastUpdate", "lastTerminal", "lastActive", "dismissed")),
+      activityCommits()
+    )
+    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-activity" })
+  }
+}
+
+private class CountingSharedPreferences(
+  private val delegate: SharedPreferences,
+  private val commits: MutableList<Set<String>>
+) : SharedPreferences by delegate {
+  override fun edit(): SharedPreferences.Editor {
+    val editor = delegate.edit()
+    val keys = mutableSetOf<String>()
+    return object : SharedPreferences.Editor by editor {
+      override fun putLong(key: String, value: Long) = apply {
+        keys += key
+        editor.putLong(key, value)
+      }
+
+      override fun putString(key: String, value: String?) = apply {
+        keys += key
+        editor.putString(key, value)
+      }
+
+      override fun putBoolean(key: String, value: Boolean) = apply {
+        keys += key
+        editor.putBoolean(key, value)
+      }
+
+      override fun remove(key: String) = apply {
+        keys += key
+        editor.remove(key)
+      }
+
+      override fun apply() {
+        commits += keys.toSet()
+        editor.apply()
+      }
+    }
   }
 }

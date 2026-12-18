@@ -6,10 +6,10 @@ import { useFocusEffect } from "@react-navigation/native";
 import { AuthAccessReadScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { useCallback, useContext, useState } from "react";
-import { AppState, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { subscribeAppActiveDeferred } from "../../lib/appState";
+import { subscribeAppActiveDeferred, useAppActive } from "../../lib/appState";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
@@ -43,20 +43,15 @@ export function LinkedEnvironmentsSection(props: {
   );
   const [nowMs, setNowMs] = useState(Date.now);
   const hasLinks = supported && (links.data?.links.length ?? 0) > 0;
+  const appActive = useAppActive();
   useFocusEffect(
     useCallback(() => {
-      if (!hasLinks) return;
+      if (!hasLinks || !appActive) return;
       const updateNow = () => setNowMs(Date.now());
       updateNow();
       const timer = setInterval(updateNow, 60_000);
-      const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") updateNow();
-      });
-      return () => {
-        clearInterval(timer);
-        subscription.remove();
-      };
-    }, [hasLinks]),
+      return () => clearInterval(timer);
+    }, [hasLinks, appActive]),
   );
   if (!supported || links.error || !links.data || links.data.links.length === 0) return null;
   const now = DateTime.makeUnsafe(nowMs);

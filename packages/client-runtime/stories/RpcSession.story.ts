@@ -15,6 +15,8 @@ import {
   compileResolvedKeybindingsConfig,
 } from "@t3tools/shared/keybindings";
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -325,6 +327,96 @@ describe("Spec: RPC Session, Wire Protocol, and Server Config Stream", () => {
         Rpc.closeDirect(host),
       );
     },
+  );
+
+  it.effect(
+    "relaxes idle client pings while backgrounded and resumes cleanly without false timeout",
+    () =>
+      Effect.gen(function* () {
+        const directHost = Rpc.box("rpc-bg-direct-host");
+        const relayHost = Rpc.box("rpc-bg-relay-host");
+        const foreground = yield* SubscriptionRef.make(true);
+
+        yield* Story.make({ name: "rpc-background-pings", hosts: [directHost, relayHost] })(
+          Story.Host.configure(directHost, "suppress automatic Pong", (h) => {
+            h.endpointBehavior(h.httpBaseUrl).suppressPong = true;
+          }),
+          Story.Host.configure(relayHost, "suppress automatic Pong", (h) => {
+            h.endpointBehavior(h.httpBaseUrl).suppressPong = true;
+          }),
+          Rpc.openDirect(directHost, {
+            target: "bearer",
+            foreground: SubscriptionRef.changes(foreground),
+            sessionOptions: {
+              pingInterval: "5 seconds",
+              backgroundPingInterval: "60 seconds",
+              directBackgroundPingInterval: "120 seconds",
+            },
+          }),
+          Rpc.openDirect(relayHost, {
+            target: "relay",
+            foreground: SubscriptionRef.changes(foreground),
+            sessionOptions: {
+              pingInterval: "5 seconds",
+              backgroundPingInterval: "60 seconds",
+              directBackgroundPingInterval: "120 seconds",
+            },
+          }),
+
+          // Foreground cadence uses pingInterval (5s) on both targets.
+          Story.advance("5 seconds"),
+          Rpc.expectPings(directHost, 1),
+          Rpc.expectPings(relayHost, 1),
+          Rpc.sendPong(directHost),
+          Rpc.sendPong(relayHost),
+
+          // Backgrounding cancels the 5s timer and relaxes relay to 60s, direct to 120s.
+          Story.do("background client", () => SubscriptionRef.set(foreground, false)),
+          Story.advance("59 seconds"),
+          Rpc.expectPings(directHost, 1),
+          Rpc.expectPings(relayHost, 1),
+          Story.advance("1 second"),
+          Rpc.expectPings(relayHost, 2),
+          Rpc.expectPings(directHost, 1),
+          Rpc.sendPong(relayHost),
+
+          // Direct target stays quiet until 120s, while relay pings again at 120s (60s cadence).
+          Story.advance("59 seconds"),
+          Rpc.expectPings(directHost, 1),
+          Rpc.expectPings(relayHost, 2),
+          Story.advance("1 second"),
+          Rpc.expectPings(directHost, 2),
+          Rpc.expectPings(relayHost, 3),
+          Rpc.sendPong(directHost),
+          Rpc.sendPong(relayHost),
+
+          // Returning to foreground after a 40s quiet stretch (> 15s ping timeout) immediately
+          // probes without false-timing out, giving the full 5s reply window.
+          Story.advance("40 seconds"),
+          Rpc.expectPings(directHost, 2),
+          Rpc.expectPings(relayHost, 3),
+          Story.do("foreground client", () => SubscriptionRef.set(foreground, true)),
+          Story.advance("0 millis"),
+          Rpc.expectPings(directHost, 3),
+          Rpc.expectPings(relayHost, 4),
+          Rpc.expectDirectOpen(directHost),
+          Rpc.expectDirectOpen(relayHost),
+
+          // Direct answers within the 5s probe window and stays open; silent relay times out at 5s.
+          Story.advance("4999 millis"),
+          Rpc.sendPong(directHost),
+          Rpc.expectDirectOpen(directHost),
+          Rpc.expectDirectOpen(relayHost),
+          Story.advance("1 millis"),
+          Rpc.expectDirectOpen(directHost),
+          Rpc.expectDirectClosed(relayHost, {
+            tag: "ConnectionTransientError",
+            reason: "transport",
+          }),
+          Rpc.closeDirect(directHost),
+          Rpc.closeDirect(relayHost),
+        );
+      }),
   );
 
   it.effect("closes the underlying WebSocket cleanly when the direct session scope closes", () => {

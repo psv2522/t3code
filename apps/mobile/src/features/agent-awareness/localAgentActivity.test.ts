@@ -6,6 +6,7 @@ import {
   advanceLocalActivityWatch,
   buildLocalActivityPayload,
   INITIAL_LOCAL_ACTIVITY_WATCH_STATE,
+  isRoutineLocalActivityChange,
   type LocalActivityRow,
   localActivityPayloadSignature,
 } from "./localAgentActivity";
@@ -130,5 +131,34 @@ describe("buildLocalActivityPayload", () => {
     const first = buildLocalActivityPayload([row("a", "running")], 1);
     const second = { ...first, activity_expires_at: "999" };
     expect(localActivityPayloadSignature(second)).toBe(localActivityPayloadSignature(first));
+  });
+});
+
+describe("isRoutineLocalActivityChange", () => {
+  const payload = (...rows: LocalActivityRow[]) =>
+    buildLocalActivityPayload(
+      rows,
+      rows.filter((r) => r.phase !== "completed" && r.phase !== "failed").length,
+    );
+
+  it("treats running text churn as routine", () => {
+    expect(
+      isRoutineLocalActivityChange(
+        payload(row("a", "running", "Old title")),
+        payload(row("a", "running", "New title")),
+      ),
+    ).toBe(true);
+  });
+
+  it("treats activity starting, clearing, count and attention changes as transitions", () => {
+    const running = payload(row("a", "running"));
+    expect(isRoutineLocalActivityChange(buildLocalActivityPayload([], 0), running)).toBe(false);
+    expect(isRoutineLocalActivityChange(running, buildLocalActivityPayload([], 0))).toBe(false);
+    expect(
+      isRoutineLocalActivityChange(running, payload(row("a", "running"), row("b", "running"))),
+    ).toBe(false);
+    expect(isRoutineLocalActivityChange(running, payload(row("a", "waiting_for_input")))).toBe(
+      false,
+    );
   });
 });

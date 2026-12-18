@@ -46,6 +46,7 @@ function makeFakeNetworkAdapter() {
   const appStateListeners = new Set<(state: AppStateStatus) => void>();
   let appStateSubscriptionsAdded = 0;
   let appStateSubscriptionsRemoved = 0;
+  let holdPathWakeups = false;
 
   const adapter: MobileNetworkAdapter = {
     getNetworkState: () => {
@@ -85,6 +86,7 @@ function makeFakeNetworkAdapter() {
         },
       };
     },
+    holdPathWakeups: () => holdPathWakeups,
   };
 
   return {
@@ -110,6 +112,9 @@ function makeFakeNetworkAdapter() {
     },
     get appStateSubscriptionsRemoved() {
       return appStateSubscriptionsRemoved;
+    },
+    setHoldPathWakeups(next: boolean) {
+      holdPathWakeups = next;
     },
     throwSynchronouslyOnNextRead(error: Error) {
       nextSyncError = error;
@@ -547,6 +552,92 @@ describe("createMobileNetworkState", () => {
       expect(fake.activeAppStateListeners).toBe(0);
       expect(fake.networkSubscriptionsRemoved).toBe(1);
       expect(fake.appStateSubscriptionsRemoved).toBe(2);
+    }),
+  );
+
+  it.effect("holds background path moves and sends one wakeup on return when the path moved", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+      const subscriber = yield* collectStream(mobileNetwork.networkPathChanges);
+      fake.reads[0]!.resolve({ isConnected: true, type: WIFI });
+      yield* Effect.promise(() => fake.reads[0]!.promise.then(() => undefined));
+      expect(fake.activeAppStateListeners).toBe(0);
+
+      fake.setHoldPathWakeups(true);
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      fake.emitNetworkState({ isConnected: false, type: NONE });
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+      expect(fake.activeAppStateListeners).toBe(1);
+
+      fake.emitAppState("background");
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+
+      fake.setHoldPathWakeups(false);
+      fake.emitAppState("active");
+      expect(yield* Queue.take(subscriber.queue)).toBe("network-changed");
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+      expect(fake.activeAppStateListeners).toBe(0);
+
+      fake.emitNetworkState({ isConnected: true, type: WIFI });
+      expect(yield* Queue.take(subscriber.queue)).toBe("network-changed");
+
+      yield* subscriber.close;
+      expect(fake.activeNetworkListeners).toBe(0);
+    }),
+  );
+
+  it.effect("sends no wakeup on return when the held path came back to where it started", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+      const subscriber = yield* collectStream(mobileNetwork.networkPathChanges);
+      fake.reads[0]!.resolve({ isConnected: true, type: WIFI });
+      yield* Effect.promise(() => fake.reads[0]!.promise.then(() => undefined));
+
+      fake.setHoldPathWakeups(true);
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      fake.emitNetworkState({ isConnected: true, type: WIFI });
+
+      fake.setHoldPathWakeups(false);
+      fake.emitAppState("active");
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+      expect(fake.activeAppStateListeners).toBe(0);
+
+      fake.setHoldPathWakeups(true);
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      expect(fake.activeAppStateListeners).toBe(1);
+      yield* subscriber.close;
+      expect(fake.activeAppStateListeners).toBe(0);
+      expect(fake.activeNetworkListeners).toBe(0);
+    }),
+  );
+
+  it.effect("wakes at once for background path moves while path wakeups are not held", () =>
+    Effect.gen(function* () {
+      const fake = makeFakeNetworkAdapter();
+      const mobileNetwork = createMobileNetworkState(fake.adapter);
+
+      const subscriber = yield* collectStream(mobileNetwork.networkPathChanges);
+      fake.reads[0]!.resolve({ isConnected: true, type: WIFI });
+      yield* Effect.promise(() => fake.reads[0]!.promise.then(() => undefined));
+
+      fake.setHoldPathWakeups(true);
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+
+      fake.setHoldPathWakeups(false);
+      fake.emitNetworkState({ isConnected: true, type: WIFI });
+      expect(yield* Queue.size(subscriber.queue)).toBe(0);
+      expect(fake.activeAppStateListeners).toBe(0);
+
+      fake.emitNetworkState({ isConnected: true, type: CELLULAR });
+      expect(yield* Queue.take(subscriber.queue)).toBe("network-changed");
+
+      yield* subscriber.close;
     }),
   );
 });

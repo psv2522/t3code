@@ -17,6 +17,8 @@ export interface MobileNetworkAdapter {
   readonly addAppStateListener: (
     listener: (state: AppStateStatus) => void,
   ) => RemovableSubscription;
+  /** True while path moves should wait for the foreground instead of waking connections. */
+  readonly holdPathWakeups: () => boolean;
 }
 
 interface PendingRead {
@@ -260,12 +262,35 @@ export function createMobileNetworkState(adapter: MobileNetworkAdapter) {
       Effect.sync(() => {
         let active = true;
         let previous: Network.NetworkStateType | undefined;
-        const record = (state: Network.NetworkState) => {
-          const type = state.isConnected === true ? state.type : undefined;
-          if (previous !== undefined && type !== undefined && type !== previous) {
+        let held: Network.NetworkStateType | undefined;
+        let foregroundSubscription: RemovableSubscription | null = null;
+        const releaseForeground = () => {
+          foregroundSubscription?.remove();
+          foregroundSubscription = null;
+        };
+        const advance = (type: Network.NetworkStateType) => {
+          if (previous !== undefined && type !== previous) {
             Queue.offerUnsafe(queue, "network-changed");
           }
-          previous = type ?? previous;
+          previous = type;
+        };
+        const record = (state: Network.NetworkState) => {
+          const type = state.isConnected === true ? state.type : undefined;
+          if (type === undefined) return;
+          if (adapter.holdPathWakeups()) {
+            held = type;
+            foregroundSubscription ??= adapter.addAppStateListener((appState) => {
+              if (appState === "background") return;
+              releaseForeground();
+              const moved = held;
+              held = undefined;
+              if (moved !== undefined) advance(moved);
+            });
+            return;
+          }
+          held = undefined;
+          releaseForeground();
+          advance(type);
         };
         const unsubscribe = subscribeState(record);
         // Seed the current type: the listener reports only changes and would miss the first move.
@@ -278,6 +303,7 @@ export function createMobileNetworkState(adapter: MobileNetworkAdapter) {
           .catch(() => undefined);
         return () => {
           active = false;
+          releaseForeground();
           unsubscribe();
         };
       }),

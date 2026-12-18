@@ -9,6 +9,29 @@ import {
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
 
+const appState = vi.hoisted(() => ({
+  foreground: true,
+  listeners: new Set<() => void>(),
+  setForeground(next: boolean) {
+    this.foreground = next;
+    for (const listener of this.listeners) listener();
+  },
+}));
+
+vi.mock("../../lib/appState", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useAppForeground: () =>
+      useSyncExternalStore(
+        (listener) => {
+          appState.listeners.add(listener);
+          return () => appState.listeners.delete(listener);
+        },
+        () => appState.foreground,
+      ),
+  };
+});
+
 // The Thread in the detail column is the focused route on iPad split view.
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ isFocused: () => false }),
@@ -136,3 +159,20 @@ it.each([
     expect(home.latest, "the list under a Thread holds its rows").toBe(3);
   },
 );
+
+it("holds the list while the app is backgrounded and catches up on return", () => {
+  using home = setup();
+  recordHomeFocus();
+  home.showHomeInTabSlot(true);
+  act(() => home.registry.set(shellsAtom, 1));
+  expect(home.latest).toBe(1);
+
+  act(() => appState.setForeground(false));
+  act(() => home.registry.set(shellsAtom, 2));
+  expect(home.latest, "a backgrounded list holds its rows").toBe(1);
+
+  act(() => appState.setForeground(true));
+  expect(home.latest, "the return reads the current rows").toBe(2);
+  act(() => home.registry.set(shellsAtom, 3));
+  expect(home.latest).toBe(3);
+});

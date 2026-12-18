@@ -45,6 +45,7 @@ class T3TunnelWebView(context: Context, appContext: AppContext) : ExpoView(conte
   private var loading = false
   private var environmentId: String? = null
   private var reportedScrollY = 0f
+  private var windowVisible = false
 
   fun setEnvironment(environmentId: String) {
     if (environmentId == this.environmentId) return
@@ -85,6 +86,7 @@ class T3TunnelWebView(context: Context, appContext: AppContext) : ExpoView(conte
     }
     webView.setOnScrollChangeListener { _, _, scrollY, _, _ -> reportScroll(scrollY) }
     addView(webView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    if (!windowVisible) webView.onPause()
     this.webView = webView
     pendingUrl?.let { loadUrl(it) }
   }
@@ -125,6 +127,8 @@ class T3TunnelWebView(context: Context, appContext: AppContext) : ExpoView(conte
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    windowVisible = windowVisibility == VISIBLE
+    if (windowVisible) webView?.onResume()
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
       fail("This WebView cannot route localhost.")
       return
@@ -160,8 +164,25 @@ class T3TunnelWebView(context: Context, appContext: AppContext) : ExpoView(conte
     fail("This WebView cannot route localhost.")
   }
 
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    val visible = isAttachedToWindow && visibility == VISIBLE
+    if (visible == windowVisible) return
+    windowVisible = visible
+    if (visible) {
+      webView?.onResume()
+    } else {
+      webView?.onPause()
+      listener?.closeActiveTunnels()
+    }
+  }
+
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
+    if (windowVisible) {
+      windowVisible = false
+      webView?.onPause()
+    }
     // Cleared even when the override has not applied yet, so it never outlives this view.
     if (listener != null) {
       ProxyController.getInstance().clearProxyOverride({ it.run() }) {}

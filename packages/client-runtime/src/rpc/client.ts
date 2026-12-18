@@ -28,6 +28,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { RpcClientError } from "effect/rpc";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { ClientForeground } from "./foreground.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
@@ -120,11 +121,7 @@ export class EnvironmentRpcSubscriptionObserver extends Context.Reference<{
   }),
 }) {}
 
-/** Whether the client is on screen. Subscriptions with `pauseInBackground` close while it is not. */
-export class ClientForeground extends Context.Reference<Stream.Stream<boolean>>(
-  "@t3tools/client-runtime/rpc/ClientForeground",
-  { defaultValue: () => Stream.make(true) },
-) {}
+export { ClientForeground };
 
 export const isRpcClientError = Schema.is(RpcClientError.RpcClientError);
 
@@ -631,6 +628,7 @@ export function subscribe<TTag extends EnvironmentSubscriptionRpcTag>(
 
 export const subscribeVcsBranch = (
   input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsBranch>,
+  options?: SubscriptionOptions<typeof WS_METHODS.subscribeVcsBranch>,
 ) =>
   subscribeDynamicMapped(
     WS_METHODS.subscribeVcsBranch,
@@ -660,6 +658,7 @@ export const subscribeVcsBranch = (
           ),
         ),
       ),
+    options,
   );
 
 export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(function* (

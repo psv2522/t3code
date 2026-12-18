@@ -29,6 +29,7 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Progress } from "../../components/ui/Progress";
+import { useAppActive } from "../../lib/appState";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -59,13 +60,15 @@ export function useVoiceModels(environmentId: EnvironmentId, label: string) {
 
   const models = AsyncResult.getOrElse(modelsResult, () => null)?.models ?? [];
   const downloading = requested !== null || models.some(isDownloading);
+  const appActive = useAppActive();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the environment's download progress while one runs
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the environment's download progress while one runs on screen
   useEffect(() => {
-    if (!downloading) return;
+    if (!downloading || !appActive) return;
+    refreshModels();
     const timer = setInterval(refreshModels, 1_000);
     return () => clearInterval(timer);
-  }, [downloading, refreshModels]);
+  }, [downloading, appActive, refreshModels]);
 
   const run = async (title: string, work: () => Promise<unknown>, downloadId?: string) => {
     if (downloadId) setRequested(downloadId);
@@ -128,15 +131,15 @@ export function useVoiceModels(environmentId: EnvironmentId, label: string) {
     link: () => {
       if (!ready) return;
       Dialog.prompt({
-        title: "Use an existing model",
-        message: `Path to a model file or folder on ${label}.`,
+        title: gt`Use an existing model`,
+        message: gt`Path to a model file or folder on ${{ environment: label }}.`,
         placeholder: "/Users/you/models/model.bin",
         initialValue: "",
-        confirmText: "Use model",
+        confirmText: gt`Use model`,
         onConfirm: (value) => {
           const path = value.trim();
           if (!path) return;
-          void run("Could not use a model from that path", () =>
+          void run(gt`Could not use a model from that path`, () =>
             runSpeech(linkEnvironmentSpeechModels(connection, path)),
           );
         },

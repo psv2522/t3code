@@ -197,7 +197,7 @@ export function createTerminalEnvironmentAtoms<R, E>(
   const metadataFeed = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:terminal:metadata",
     subscribe: (_input: null) =>
-      subscribe(WS_METHODS.subscribeTerminalMetadata, {}).pipe(
+      subscribe(WS_METHODS.subscribeTerminalMetadata, {}, { pauseInBackground: true }).pipe(
         Stream.scan(
           (): TerminalMetadataFeed => ({ terminals: [], snapshotId: Symbol() }),
           (feed, event): TerminalMetadataFeed => ({
@@ -235,7 +235,10 @@ export function createTerminalEnvironmentAtoms<R, E>(
             ...incrementalCursor(latest),
             supportsSnapshotSequenceState: true,
           }),
-          (makeInput) => subscribeDynamicWithInput(WS_METHODS.terminalObserve, makeInput),
+          (makeInput) =>
+            subscribeDynamicWithInput(WS_METHODS.terminalObserve, makeInput, {
+              pauseInBackground: true,
+            }),
         );
       },
     }),
@@ -277,8 +280,10 @@ export function createTerminalEnvironmentAtoms<R, E>(
             supportsSnapshotSequenceState: true,
           }),
           (makeInput) =>
-            subscribeDynamicWithInput(WS_METHODS.terminalAttach, () =>
-              Effect.andThen(awaitPendingOpens(cacheKey), makeInput()),
+            subscribeDynamicWithInput(
+              WS_METHODS.terminalAttach,
+              () => Effect.andThen(awaitPendingOpens(cacheKey), makeInput()),
+              { pauseInBackground: true },
             ),
           {
             attachSignature: launchSignature,

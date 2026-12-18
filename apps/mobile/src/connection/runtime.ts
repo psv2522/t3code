@@ -40,7 +40,6 @@ const layerSnapshotLoader = Layer.mergeAll(
     Layer.mergeAll(
       Layer.succeed(InlineWorkItemLimit, MOBILE_INLINE_WORK_ITEM_LIMIT),
       Layer.succeed(MountedThreadRowLimit, MOBILE_MOUNTED_THREAD_ROW_LIMIT),
-      Layer.succeed(ClientForeground, clientForegroundChanges),
     ),
   ),
 );
@@ -60,6 +59,8 @@ const serverConfigOptions = {
 
 const layerClientState = ClientState.layer();
 
+const layerClientForeground = Layer.succeed(ClientForeground, clientForegroundChanges);
+
 type ConnectionLayerSource =
   | typeof layerClientState
   | typeof Connection.layer
@@ -67,7 +68,8 @@ type ConnectionLayerSource =
   | typeof Runtime.layer
   | typeof ConnectionPlatform.layer
   | typeof BackgroundActivity.layerObserver
-  | typeof BackgroundActivity.layerReporter;
+  | typeof BackgroundActivity.layerReporter
+  | typeof layerClientForeground;
 
 const layerProvidedClientConnection = layerClientState.pipe(
   Layer.provideMerge(layerSnapshotLoader),
@@ -79,6 +81,9 @@ const layerProvidedClientConnection = layerClientState.pipe(
       // a live idle socket never pings, so the modem is not woken for uplink every few seconds.
       // A dead socket is noticed after an unanswered ping and 15 s with no frame: within 40 s.
       pingInterval: "25 seconds",
+      // Above the server's background heartbeat (45 s proxied, 180 s direct) for the same reason.
+      backgroundPingInterval: "55 seconds",
+      directBackgroundPingInterval: "195 seconds",
     }),
   ),
   Layer.provideMerge(
@@ -86,6 +91,7 @@ const layerProvidedClientConnection = layerClientState.pipe(
       Runtime.layer,
       layerProvidedConnectionPlatform,
       BackgroundActivity.layerObserver,
+      layerClientForeground,
     ),
   ),
 );

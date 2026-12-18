@@ -1,5 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,6 +14,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { ProjectFaviconTarget } from "../projectFaviconCache.ts";
+import { ClientForeground } from "../rpc/foreground.ts";
 import * as AssetUrlMinter from "./assetUrlMinter.ts";
 import { resolveAssetUrl } from "./assetUrlMinter.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
@@ -25,7 +28,7 @@ function projectFaviconResource(cwd: string, path: string | null | undefined) {
 }
 
 /** Each mint signs a new URL, so the shown one is renewed before it expires. */
-const REFRESH_INTERVAL = "30 minutes";
+const REFRESH_INTERVAL_MS = 30 * 60_000;
 const IDLE_TIME_TO_LIVE = "60 minutes";
 
 /**
@@ -40,17 +43,46 @@ const makeProjectFaviconUrlChanges = (
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       const minter = yield* AssetUrlMinter.AssetUrlMinter;
+      const clientForeground = yield* ClientForeground;
       const resource = projectFaviconResource(target.cwd, target.faviconPath);
-      const mint = Stream.fromEffect(Effect.option(minter.mint({ resource }))).pipe(
-        Stream.repeat(Schedule.spaced(REFRESH_INTERVAL)),
-      );
+      const mintWhileForeground = () =>
+        Stream.suspend(() => {
+          let lastMintedAtMs: number | null = null;
+          const mintOnce = Effect.gen(function* () {
+            const asset = yield* Effect.option(minter.mint({ resource }));
+            lastMintedAtMs = yield* Clock.currentTimeMillis;
+            return asset;
+          });
+          const renewal = Stream.fromEffect(mintOnce).pipe(
+            Stream.repeat(Schedule.spaced(Duration.millis(REFRESH_INTERVAL_MS))),
+          );
+          return clientForeground.pipe(
+            Stream.changes,
+            Stream.switchMap((foreground) => {
+              if (!foreground) return Stream.empty;
+              return Stream.unwrap(
+                Effect.gen(function* () {
+                  if (lastMintedAtMs === null) return renewal;
+                  const elapsedMs = Math.max(0, (yield* Clock.currentTimeMillis) - lastMintedAtMs);
+                  const remainingMs = REFRESH_INTERVAL_MS - elapsedMs;
+                  return remainingMs > 0
+                    ? Stream.fromEffect(Effect.sleep(Duration.millis(remainingMs))).pipe(
+                        Stream.drain,
+                        Stream.concat(renewal),
+                      )
+                    : renewal;
+                }),
+              );
+            }),
+          );
+        });
       const minted = SubscriptionRef.changes(supervisor.session).pipe(
         Stream.map(Option.getOrNull),
         Stream.changes,
         Stream.switchMap((session) =>
           session === null
             ? Stream.empty
-            : SubscriptionRef.changes(refreshes).pipe(Stream.switchMap(() => mint)),
+            : SubscriptionRef.changes(refreshes).pipe(Stream.switchMap(mintWhileForeground)),
         ),
         Stream.filterMap(Option.match({ onNone: () => Result.failVoid, onSome: Result.succeed })),
       );

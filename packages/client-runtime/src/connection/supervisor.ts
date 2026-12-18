@@ -33,6 +33,7 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "./model.ts";
+import { ClientForeground } from "../rpc/foreground.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -382,6 +383,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
   const routeOrder = yield* ConnectionDriver.ConnectionRouteOrder;
+  const clientForeground = yield* ClientForeground;
+  const foregroundRef = yield* Ref.make(true);
+  yield* clientForeground.pipe(
+    Stream.changes,
+    Stream.runForEach((foreground) => Ref.set(foregroundRef, foreground)),
+    Effect.forkScoped,
+  );
   // The primary environment served this client or runs beside it on loopback,
   // so the device reporting offline (often wrongly) never parks it. The report
   // still probes its live session, like any other network change.
@@ -685,6 +693,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   });
 
   const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
+    if (!(yield* Ref.get(foregroundRef))) return;
     const latest = yield* Ref.get(currentEntry);
     const current = yield* routeIndex(lease);
     if (current <= 0) return;
@@ -1297,8 +1306,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
     // Ticks always run: the check skips the preferred route itself, and the
     // route list can grow while connected (learned routes).
-    yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
-      Stream.drop(1),
+    yield* clientForeground.pipe(
+      Stream.changes,
+      Stream.switchMap((foreground) =>
+        foreground
+          ? Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(Stream.drop(1))
+          : Stream.empty,
+      ),
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );

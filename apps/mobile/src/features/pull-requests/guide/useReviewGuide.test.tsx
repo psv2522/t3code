@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
     isPending: false,
     refresh: vi.fn<() => void>(),
   },
+  appActive: true,
+  appListeners: new Set<() => void>(),
 }));
 
 vi.mock("@react-navigation/native", async () => {
@@ -61,6 +63,19 @@ vi.mock("../../../state/query", () => ({
   useEnvironmentQuery: (number: number) => ({ ...(number === 1 ? mocks.query : mocks.otherQuery) }),
 }));
 vi.mock("../../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.generate }));
+vi.mock("../../../lib/appState", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useAppActive: () =>
+      useSyncExternalStore(
+        (listener) => {
+          mocks.appListeners.add(listener);
+          return () => mocks.appListeners.delete(listener);
+        },
+        () => mocks.appActive,
+      ),
+  };
+});
 vi.mock("../usePullRequestConnected", () => ({ usePullRequestConnected: () => true }));
 vi.mock("../usePullRequestDiff", () => ({
   pullRequestTarget: (params: unknown) => params,
@@ -94,6 +109,7 @@ function setup() {
   mocks.generate = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
   mocks.query = { data: null, isPending: false, error: null, refresh: vi.fn() };
   mocks.otherQuery = { data: null, isPending: false, refresh: vi.fn() };
+  mocks.appActive = true;
   const root = createRoot(document.createElement("div"));
   const navigation = createNavigation();
   const params = {
@@ -132,6 +148,12 @@ function setup() {
       return current;
     },
     focus: navigation.focus,
+    setAppActive(next: boolean) {
+      mocks.appActive = next;
+      act(() => {
+        for (const listener of mocks.appListeners) listener();
+      });
+    },
     [Symbol.dispose]() {
       act(() => root.unmount());
     },
@@ -200,4 +222,23 @@ it("keeps disabled, completed and failed guides idle and refreshes once on revea
   act(() => vi.advanceTimersByTime(10_000));
   expect(mocks.query.refresh).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("stops polling while the app is in the background and refreshes on return", () => {
+  vi.useFakeTimers();
+  using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+  using screen = setup();
+  mocks.query.data = { run: { _tag: "Running" } };
+  screen.render();
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(1);
+
+  screen.setAppActive(false);
+  act(() => vi.advanceTimersByTime(20_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+
+  screen.setAppActive(true);
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(2);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(mocks.query.refresh).toHaveBeenCalledTimes(3);
 });

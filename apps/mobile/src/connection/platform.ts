@@ -35,6 +35,8 @@ const mobileNetworkState = createMobileNetworkState({
   getNetworkState: () => Network.getNetworkStateAsync(),
   addNetworkStateListener: (listener) => Network.addNetworkStateListener(listener),
   addAppStateListener: (listener) => AppState.addEventListener("change", listener),
+  // Only the watch service keeps sockets alive in the background; otherwise a path move can wait.
+  holdPathWakeups: () => AppState.currentState === "background" && !backgroundWatch.isActive(),
 });
 
 const layerConnectivity = mobileNetworkState.layerConnectivity;

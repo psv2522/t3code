@@ -745,6 +745,7 @@ export function coalesceShellApplicationEvents(
 
 const MAX_TRACKED_TOKEN_STREAMS = 512;
 export const COUNTER_ONLY_SHELL_REFRESH_MS = 3_000;
+export const BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS = 60_000;
 const MAX_CACHED_SHELLS = 128;
 
 function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): void {
@@ -759,7 +760,9 @@ function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): voi
  * `skipUnchangedThreadShells` decide whether the update is worth sending. Any other event for the
  * thread reads the shell and refreshes what the gate holds.
  */
-export function makeTokenStreamGate() {
+export function makeTokenStreamGate(options?: {
+  readonly isBackground?: (() => boolean) | undefined;
+}) {
   const known = new Map<string, true>();
   const shells = new Map<
     OrchestrationV2ThreadShell["id"],
@@ -774,10 +777,14 @@ export function makeTokenStreamGate() {
       }
       const held = shells.get(stored.event.threadId);
       if (held === undefined) return undefined;
+      const refreshMs =
+        options?.isBackground?.() === true
+          ? BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS
+          : COUNTER_ONLY_SHELL_REFRESH_MS;
       // A tool call can end a blocking thread wait, so only throttle counters outside one.
       if (
         counterOnly === true &&
-        (now - held.readAt >= COUNTER_ONLY_SHELL_REFRESH_MS || held.shell.blockedOnThreadWait)
+        (now - held.readAt >= refreshMs || held.shell.blockedOnThreadWait)
       ) {
         return undefined;
       }
@@ -990,6 +997,7 @@ export function shellStreamItemsFromResumeSnapshot(input: {
 }
 
 const UNCHANGED_THREAD_SHELL_RESEND_MS = 5_000;
+export const BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS = 60_000;
 const MAX_SHELL_PATCH_FIELDS = 12;
 const MAX_TRACKED_SHELL_THREADS = 2_048;
 
@@ -1076,6 +1084,7 @@ interface ShellStreamWireOptions {
   readonly compactShell?: boolean;
   readonly compactIds?: boolean;
   readonly acceptShellDeltas?: boolean;
+  readonly isBackground?: (() => boolean) | undefined;
 }
 
 /**
@@ -1141,6 +1150,10 @@ export function applyShellStreamWireOptions<E, R>(
                   sent.push(fullItem);
                   break;
                 }
+                const resendMs =
+                  options.isBackground?.() === true
+                    ? BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS
+                    : UNCHANGED_THREAD_SHELL_RESEND_MS;
                 const previous = lastSent.get(item.thread.id);
                 if (previous !== undefined) {
                   const patch = diffThreadShell(previous.thread, item.thread);
@@ -1148,7 +1161,7 @@ export function applyShellStreamWireOptions<E, R>(
                     const patchKeys = Object.keys(patch);
                     if (
                       !acknowledgesCommand &&
-                      now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
+                      now - previous.sentAt < resendMs &&
                       (patchKeys.length === 0 ||
                         (patchKeys.length === 1 && patchKeys[0] === "updatedAt"))
                     ) {
@@ -1210,6 +1223,7 @@ function sameThreadShellIgnoringUpdatedAt(
 /** Resend unchanged shells after UNCHANGED_THREAD_SHELL_RESEND_MS so skipped deltas cannot leave resume cursors behind. */
 export function skipUnchangedThreadShells<E, R>(
   stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
+  options?: { readonly isBackground?: (() => boolean) | undefined },
 ): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
   return Stream.suspend(() => {
     const lastSent = new Map<
@@ -1229,11 +1243,15 @@ export function skipUnchangedThreadShells<E, R>(
             return true;
           }
           if (item.kind !== "thread.updated") return true;
+          const resendMs =
+            options?.isBackground?.() === true
+              ? BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS
+              : UNCHANGED_THREAD_SHELL_RESEND_MS;
           const previous = lastSent.get(item.thread.id);
           if (
             previous !== undefined &&
             !("acknowledgesCommand" in item) &&
-            now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
+            now - previous.sentAt < resendMs &&
             sameThreadShellIgnoringUpdatedAt(item.thread, previous.thread)
           ) {
             return false;
