@@ -18,8 +18,10 @@ disabled so a custom build never pulls upstream JavaScript.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
+import filecmp
 import fcntl
 import hashlib
 import json
@@ -120,11 +122,50 @@ def native_environment(env):
 
 
 def native_fingerprint(mobile, env):
-    script = """const f = require('expo/fingerprint'); f.createFingerprintAsync(process.cwd(), { platforms: ['android'], silent: true, ignorePaths: ['android/**', 'ios/**'], sourceSkips: f.DEFAULT_SOURCE_SKIPS | f.SourceSkips.ExpoConfigExtraSection }).then(fp => console.log('T3_NATIVE_FINGERPRINT=' + fp.hash)).catch(e => { console.error(e); process.exitCode = 1; });"""
+    # Gradle compiles local modules' Kotlin/C++ directly; iOS plugins/sources never affect Android prebuild.
+    ignore = (
+        "['android/**', 'ios/**', 'modules/*/ios/**', 'modules/*/android/src/**', "
+        "'modules/*/tests/**', 'plugins/withIos*', 'plugins/withShareExtension*', "
+        "'plugins/withWidgetLogo*', 'plugins/lib/**']"
+    )
+    script = (
+        "const f = require('expo/fingerprint'); "
+        f"f.createFingerprintAsync(process.cwd(), {{ platforms: ['android'], silent: true, ignorePaths: {ignore}, "
+        "sourceSkips: f.DEFAULT_SOURCE_SKIPS | f.SourceSkips.ExpoConfigExtraSection })"
+        ".then(fp => console.log('T3_NATIVE_FINGERPRINT=' + fp.hash))"
+        ".catch(e => { console.error(e); process.exitCode = 1; });"
+    )
     output = run(['node', '--eval', script], cwd=mobile, env=env, capture=True)
     match = re.search(r'^T3_NATIVE_FINGERPRINT=([a-f0-9]{40,64})$', output, re.MULTILINE)
     require(match, 'Expo did not return a native fingerprint')
     return match.group(1)
+
+
+def install_fingerprint(checkout, versions):
+    mobile = checkout / 'apps/mobile'
+    files = {}
+    candidates = [
+        checkout / 'pnpm-lock.yaml',
+        checkout / 'pnpm-workspace.yaml',
+        checkout / 'package.json',
+        mobile / 'package.json',
+        *sorted((checkout / 'packages').glob('*/package.json')),
+    ]
+    deps_dir = mobile / 'deps'
+    if deps_dir.is_dir():
+        candidates.extend(sorted(p for p in deps_dir.iterdir() if p.is_file()))
+    # Local file: modules are copied into pnpm's virtual store on install; re-install when their JS/TS or manifests change.
+    modules_dir = mobile / 'modules'
+    if modules_dir.is_dir():
+        for root, dirnames, filenames in os.walk(modules_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in ('android', 'ios', 'build', '.cxx', 'node_modules', 'tests'))
+            for filename in sorted(filenames):
+                if filename.endswith(('.json', '.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs')):
+                    candidates.append(Path(root) / filename)
+    for path in candidates:
+        if path.is_file():
+            files[str(path.relative_to(checkout))] = file_sha(path)
+    return digest({'files': files, 'node': versions['node'], 'pnpm': versions['pnpm']})
 
 
 def file_sha(path):
@@ -136,6 +177,15 @@ def write_json(path, data):
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(data, indent=2) + '\n')
     temporary.replace(path)
+
+
+def write_if_changed(path, content):
+    if path.exists() and path.read_text() == content:
+        return False
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(content)
+    temporary.replace(path)
+    return True
 
 
 def version_key(tag):
@@ -247,32 +297,89 @@ def fill_public_env(checkout):
     os.chmod(path, 0o600)
 
 
-@contextlib.contextmanager
-def native_cache_backup(android, state):
+def _is_preserved_cache_rel(rel_parts):
+    if not rel_parts:
+        return False
+    if rel_parts[0] in ('.gradle', 'build'):
+        return True
+    return len(rel_parts) >= 2 and rel_parts[0] == 'app' and rel_parts[1] in ('.cxx', 'build')
+
+
+def _recover_legacy_cache_backup(android, state):
     backup = state / 'native-cache-backup'
-    backup.mkdir(exist_ok=True)
-    pairs = [('gradle', android / '.gradle'), ('cxx', android / 'app/.cxx')]
-    # Also recover caches left by a killed previous prebuild.
-    for name, destination in pairs:
+    if not backup.exists():
+        return
+    for name, destination in (('gradle', android / '.gradle'), ('cxx', android / 'app/.cxx')):
         source = backup / name
         if source.exists():
             require(not destination.exists(), f'Ambiguous cache recovery: {source} and {destination}')
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), destination)
-    for name, source in pairs:
-        if source.exists():
-            shutil.move(str(source), backup / name)
-    try:
-        yield
-    finally:
-        for name, destination in pairs:
-            source = backup / name
-            if source.exists():
-                if destination.exists():
-                    shutil.rmtree(destination)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source), destination)
+    if not any(backup.iterdir()):
         backup.rmdir()
+
+
+@contextlib.contextmanager
+def native_cache_backup(android, state, preserve_build_outputs=True):
+    """Preserve Gradle/.cxx/build outputs across Expo prebuild and keep mtimes of unchanged files."""
+    _recover_legacy_cache_backup(android, state)
+    prev = state / 'android-prev'
+    # Recover an interrupted previous prebuild before moving the current android dir aside.
+    if prev.exists():
+        if android.exists():
+            shutil.rmtree(android)
+    elif android.exists():
+        shutil.move(str(android), str(prev))
+    status = {'changed': []}
+    try:
+        yield status
+    except BaseException:
+        if prev.exists():
+            if android.exists():
+                shutil.rmtree(android)
+            shutil.move(str(prev), str(android))
+        raise
+    if not prev.exists():
+        status['changed'] = ['<initial>']
+        return
+    preserved = [Path('.gradle'), Path('app/.cxx')]
+    if preserve_build_outputs:
+        preserved.extend([Path('build'), Path('app/build')])
+    for rel in preserved:
+        source = prev / rel
+        destination = android / rel
+        if source.exists():
+            if destination.exists():
+                shutil.rmtree(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+    new_files = set()
+    for root, dirnames, filenames in os.walk(android):
+        rel_dir = Path(root).relative_to(android)
+        if _is_preserved_cache_rel(rel_dir.parts):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if not _is_preserved_cache_rel((*rel_dir.parts, d))]
+        for filename in filenames:
+            rel = rel_dir / filename
+            new_files.add(rel)
+            new_path = android / rel
+            old_path = prev / rel
+            if old_path.is_file() and not old_path.is_symlink() and not new_path.is_symlink() and filecmp.cmp(new_path, old_path, shallow=False):
+                shutil.move(str(old_path), str(new_path))
+            else:
+                status['changed'].append(str(rel))
+    for root, dirnames, filenames in os.walk(prev):
+        rel_dir = Path(root).relative_to(prev)
+        if _is_preserved_cache_rel(rel_dir.parts):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if not _is_preserved_cache_rel((*rel_dir.parts, d))]
+        for filename in filenames:
+            rel = rel_dir / filename
+            if rel not in new_files:
+                status['changed'].append(str(rel))
+    shutil.rmtree(prev)
 
 
 def validate_config(config):
@@ -351,14 +458,79 @@ def build_parallelism():
     return os.cpu_count() or 10
 
 
-def gradle_arguments(abi, properties, workers):
-    return ['./gradlew', ':app:assembleRelease', f'-PreactNativeArchitectures={abi}',
-            '--build-cache', '--parallel', f'--max-workers={workers}', '--daemon',
-            '--no-configuration-cache',
-            '-Dorg.gradle.daemon.idletimeout=300000',
-            '-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m',
-            '-Pkotlin.compiler.execution.strategy=in-process',
-            *[f'-P{k}={v}' for k, v in properties.items()], '--console=plain']
+def _groovy_string(value):
+    return "'" + str(value).replace('\\', '\\\\').replace("'", "\\'") + "'"
+
+
+def prepare_gradle_init_script(state, full_r8=False, ccache_bin=None):
+    lines = [
+        'gradle.projectsLoaded {',
+        "    def appProject = rootProject.findProject(':app')",
+        '    if (appProject != null) {',
+        '        appProject.afterEvaluate {',
+        "            def reactExt = appProject.extensions.findByName('react')",
+        '            if (reactExt != null) {',
+        "                reactExt.hermesFlags.set(['-O', '-g0'])",
+        '            }',
+    ]
+    if not full_r8:
+        proguard = state / 'r8-dontoptimize.pro'
+        write_if_changed(proguard, '-dontoptimize\n')
+        lines.extend([
+            "            def androidExt = appProject.extensions.findByName('android')",
+            '            if (androidExt != null) {',
+            f'                androidExt.buildTypes.release.proguardFile(new File({_groovy_string(proguard)}))',
+            '            }',
+        ])
+    lines.extend([
+        '        }',
+        '    }',
+    ])
+    if ccache_bin:
+        ccache_arg = _groovy_string(ccache_bin)
+        lines.extend([
+            '    rootProject.allprojects { proj ->',
+            '        proj.afterEvaluate {',
+            "            def androidExt = proj.extensions.findByName('android')",
+            '            if (androidExt != null) {',
+            '                androidExt.defaultConfig.externalNativeBuild.cmake.arguments(',
+            f'                    "-DCMAKE_C_COMPILER_LAUNCHER=" + {ccache_arg},',
+            f'                    "-DCMAKE_CXX_COMPILER_LAUNCHER=" + {ccache_arg}',
+            '                )',
+            '            }',
+            '        }',
+            '    }',
+        ])
+    lines.append('}')
+    init_script = state / 'gradle-build-speed.init.gradle'
+    write_if_changed(init_script, '\n'.join(lines) + '\n')
+    return init_script
+
+
+def gradle_arguments(abi, properties, workers, init_script=None, configuration_cache=True):
+    args = ['./gradlew', ':app:assembleRelease', '-x', ':app:lintVitalRelease',
+            f'-PreactNativeArchitectures={abi}',
+            '--build-cache', '--parallel', f'--max-workers={workers}', '--daemon']
+    if configuration_cache:
+        args.extend(['--configuration-cache', '--configuration-cache-problems=warn'])
+    else:
+        args.append('--no-configuration-cache')
+    args.extend([
+        '-Dorg.gradle.daemon.idletimeout=300000',
+        '-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m',
+        '-Pkotlin.compiler.execution.strategy=in-process',
+        *[f'-P{k}={v}' for k, v in properties.items()],
+        '--console=plain',
+    ])
+    if init_script is not None:
+        args.extend(['--init-script', str(init_script)])
+    return args
+
+
+def invalidate_configuration_cache(android):
+    cc_dir = android / '.gradle/configuration-cache'
+    if cc_dir.exists():
+        shutil.rmtree(cc_dir)
 
 
 def main():
@@ -376,6 +548,8 @@ def main():
     parser.add_argument('--confirm-arm64', help='Phone model / evidence of ARM64 support (required for ARM64-only)')
     parser.add_argument('--sdk', type=Path, help='Android SDK; otherwise ANDROID_HOME/ANDROID_SDK_ROOT')
     parser.add_argument('--java-home', type=Path, help='JDK 17+ location')
+    parser.add_argument('--full-r8', action='store_true',
+                        help='Run full R8 bytecode optimization passes (slower; default keeps shrinking/obfuscation with -dontoptimize)')
     args = parser.parse_args()
     require(platform.system() in ('Darwin', 'Linux'), 'Use native macOS/Linux. WSL requires separate approval.')
     if platform.system() == 'Linux':
@@ -426,11 +600,12 @@ def main():
     android = mobile / 'android'
     stamp = state / 'installed-revision.json'
     installed = json.loads(stamp.read_text()) if stamp.exists() else {}
-    if installed.get('sha') != source['sha'] or not (mobile / 'node_modules').exists():
+    install_key = install_fingerprint(checkout, versions)
+    deps_installed = False
+    if installed.get('installKey') != install_key or not (mobile / 'node_modules').exists():
         run([pnpm, 'install', '--filter=@t3tools/mobile...', '--frozen-lockfile'], cwd=checkout, env=env)
-        write_json(stamp, {'sha': source['sha'], **versions})
-    print('Typechecking mobile', flush=True)
-    run([pnpm, 'exec', 'effect-tsgo', 'tsc', '--noEmit', '-p', 'apps/mobile/tsconfig.json'], cwd=checkout, env=env)
+        write_json(stamp, {'sha': source['sha'], 'installKey': install_key, **versions})
+        deps_installed = True
     requirements = tomllib.loads((mobile / 'node_modules/react-native/gradle/libs.versions.toml').read_text())['versions']
     requirements = {k: requirements[k] for k in ['compileSdk', 'buildTools', 'ndkVersion', 'agp']}
     requirements['cmake'] = env.get('CMAKE_VERSION', '3.22.1')
@@ -446,56 +621,81 @@ def main():
     tools = sdk / 'build-tools' / requirements['buildTools']
     instructions = {str(p.relative_to(checkout)): file_sha(p) for p in
                     [mobile / 'README.md', checkout / 'docs/operations/development.md'] if p.exists()}
+    metro_cache = state / 'metro-tmp'
+    metro_cache.mkdir(parents=True, exist_ok=True)
+    env['TMPDIR'] = env['TMP'] = env['TEMP'] = str(metro_cache)
+    signing_env = env.copy()
+    print('Typechecking mobile', flush=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        typecheck_future = pool.submit(
+            run, [pnpm, 'exec', 'effect-tsgo', 'tsc', '--noEmit', '-p', 'apps/mobile/tsconfig.json'], checkout, env)
+        fingerprint_future = pool.submit(native_fingerprint, mobile, env)
+        config_future = pool.submit(
+            run, [pnpm, 'exec', 'expo', 'config', '--type', 'public', '--json'], mobile, env, True)
+        signing_future = pool.submit(signing_identity, state, signing_env)
+        typecheck_future.result()
+        native_fp = fingerprint_future.result()
+        config = json.loads(config_future.result())
+        key, certificate = signing_future.result()
+    cloud = validate_config(config)
+    require(config.get('updates', {}).get('enabled') is False, 'Over-the-air updates are still enabled')
     native_stamp = state / 'native-fingerprint.json'
     previous = json.loads(native_stamp.read_text()) if native_stamp.exists() else {}
     env_files = {str(p.relative_to(checkout)): file_sha(p) for root in [checkout, mobile]
                  for p in root.glob('.env*') if p.is_file()}
-    fingerprint = digest({'native': native_fingerprint(mobile, env), 'env': native_environment(env),
-                          'envFiles': env_files, 'tools': versions, 'sdk': str(sdk),
-                          'sdkIdentity': sdk_identity, 'script': builder_sha, 'abi': args.abi})
-    native_valid = (android / 'app/build.gradle').exists() and re.search(
-        r'applicationId\s+[\'"]' + re.escape(PACKAGE) + r'[\'"]', (android / 'app/build.gradle').read_text())
+    build_outputs_key = digest({'requirements': requirements, 'sdkIdentity': sdk_identity, 'abi': args.abi})
+    fingerprint = digest({'native': native_fp, 'env': native_environment(env),
+                          'envFiles': env_files, 'sdk': str(sdk),
+                          'sdkIdentity': sdk_identity, 'abi': args.abi})
+    native_valid = (android / 'app/build.gradle').exists() and bool(re.search(
+        r'applicationId\s+[\'"]' + re.escape(PACKAGE) + r'[\'"]', (android / 'app/build.gradle').read_text()))
     regenerate = previous.get('fingerprint') != fingerprint or not native_valid
+    preserve_build_outputs = native_valid and previous.get('buildOutputsKey') in (None, build_outputs_key)
     cache_state = 'warm caches present' if (state / 'gradle/caches').exists() else 'cold Gradle compilation caches'
-    with tempfile.TemporaryDirectory(prefix='metro-', dir=state) as metro_tmp:
-        env['TMPDIR'] = env['TMP'] = env['TEMP'] = metro_tmp
-        if regenerate:
-            print('Regenerating native Android project; preserving .gradle and .cxx only', flush=True)
-            with native_cache_backup(android, state):
-                for output in [android / 'build', android / 'app/build']:
-                    if output.exists():
-                        shutil.rmtree(output)
-                run([pnpm, 'exec', 'expo', 'prebuild', '--clean', '--platform', 'android', '--no-install'], cwd=mobile, env=env)
-            write_json(native_stamp, {'fingerprint': fingerprint})
-        else:
-            print('Unchanged native inputs: skipping prebuild', flush=True)
-        gradle = (android / 'app/build.gradle').read_text()
-        require(re.search(r'applicationId\s+[\'"]' + re.escape(PACKAGE) + r'[\'"]', gradle), 'Wrong generated applicationId')
-        for prop in PROPERTIES:
-            require(prop in gradle, f'Upstream generated app does not honor {prop}')
-        require('enableMinifyInReleaseBuilds' in gradle, 'Upstream release minification wiring changed')
-        require(re.search(r'enableBundleCompression\s*=.*android\.enableBundleCompression', gradle),
-                'Hermes compression wiring changed')
-        config = json.loads(run([pnpm, 'exec', 'expo', 'config', '--type', 'public', '--json'], cwd=mobile, env=env, capture=True))
-        cloud = validate_config(config)
-        require(config.get('updates', {}).get('enabled') is False, 'Over-the-air updates are still enabled')
-        prepare_gradle_distribution(android, state / 'gradle')
-        signing_env = env.copy()
-        key, certificate = signing_identity(state, signing_env)
-        workers = build_parallelism()
-        env['CMAKE_BUILD_PARALLEL_LEVEL'] = str(workers)
-        gradle_args = gradle_arguments(args.abi, PROPERTIES, workers)
-        build_started = time.monotonic()
-        run(gradle_args, cwd=android, env=env)
-        gradle_seconds = time.monotonic() - build_started
-        candidates = list((android / 'app/build/outputs/apk/release').glob('*.apk'))
-        require(len(candidates) == 1, f'Expected one release APK, found {len(candidates)}')
-        output = (args.output or state / 'apks').expanduser().resolve()
-        output.mkdir(parents=True, exist_ok=True)
-        name = f"t3code-nightly-{source['sha'][:12]}-{args.abi.replace(',', '_')}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
-        destination = output / (name + '.apk')
-        apk = Path(metro_tmp) / 'signed.apk'
-        aligned = Path(metro_tmp) / 'aligned.apk'
+    prebuild_changed_files = []
+    if regenerate:
+        mode_note = 'preserving build outputs' if preserve_build_outputs else 'clearing build outputs'
+        print(f'Regenerating native Android project ({mode_note})', flush=True)
+        with native_cache_backup(android, state, preserve_build_outputs=preserve_build_outputs) as sync_status:
+            run([pnpm, 'exec', 'expo', 'prebuild', '--clean', '--platform', 'android', '--no-install'], cwd=mobile, env=env)
+        prebuild_changed_files = sync_status['changed']
+        write_json(native_stamp, {'fingerprint': fingerprint, 'buildOutputsKey': build_outputs_key})
+    else:
+        print('Unchanged native inputs: skipping prebuild', flush=True)
+    if deps_installed or prebuild_changed_files:
+        invalidate_configuration_cache(android)
+    gradle = (android / 'app/build.gradle').read_text()
+    require(re.search(r'applicationId\s+[\'"]' + re.escape(PACKAGE) + r'[\'"]', gradle), 'Wrong generated applicationId')
+    for prop in PROPERTIES:
+        require(prop in gradle, f'Upstream generated app does not honor {prop}')
+    require('enableMinifyInReleaseBuilds' in gradle, 'Upstream release minification wiring changed')
+    require(re.search(r'enableBundleCompression\s*=.*android\.enableBundleCompression', gradle),
+            'Hermes compression wiring changed')
+    prepare_gradle_distribution(android, state / 'gradle')
+    workers = build_parallelism()
+    env['CMAKE_BUILD_PARALLEL_LEVEL'] = str(workers)
+    ccache_bin = shutil.which('ccache')
+    if ccache_bin:
+        ccache_dir = state / 'ccache'
+        ccache_dir.mkdir(parents=True, exist_ok=True)
+        env['CCACHE_DIR'] = str(ccache_dir)
+        env['CCACHE_BASEDIR'] = str(checkout)
+        env['CCACHE_NOHASHDIR'] = 'true'
+        env['CCACHE_SLOPPINESS'] = 'pch_defines,time_macros,include_file_mtime,include_file_ctime'
+    init_script = prepare_gradle_init_script(state, full_r8=args.full_r8, ccache_bin=ccache_bin)
+    gradle_args = gradle_arguments(args.abi, PROPERTIES, workers, init_script=init_script, configuration_cache=True)
+    build_started = time.monotonic()
+    run(gradle_args, cwd=android, env=env)
+    gradle_seconds = time.monotonic() - build_started
+    candidates = list((android / 'app/build/outputs/apk/release').glob('*.apk'))
+    require(len(candidates) == 1, f'Expected one release APK, found {len(candidates)}')
+    output = (args.output or state / 'apks').expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    name = f"t3code-nightly-{source['sha'][:12]}-{args.abi.replace(',', '_')}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    destination = output / (name + '.apk')
+    with tempfile.TemporaryDirectory(prefix='apk-stage-', dir=state) as staging:
+        apk = Path(staging) / 'signed.apk'
+        aligned = Path(staging) / 'aligned.apk'
         run([tools / 'zipalign', '-P', '16', '-f', '4', candidates[0], aligned], env=env)
         run([tools / 'apksigner', 'sign', '--v4-signing-enabled', 'false', '--ks', key, '--ks-key-alias', 'nightly',
              '--ks-pass', 'env:T3_APK_SIGNING_PASSWORD', '--key-pass', 'env:T3_APK_SIGNING_PASSWORD',
@@ -520,8 +720,24 @@ def main():
             require(validate_config(embedded) == cloud, 'Embedded sign-in configuration differs from Expo config')
         version = re.search(r"versionName='([^']+)'", badging)[1]
         version_code = re.search(r"versionCode='([^']+)'", badging)[1]
-        versions['gradle'] = run(['./gradlew', '--version', '--no-daemon'], cwd=android, env=env, capture=True)
-        versions['sdkPackages'] = run([sdkmanager, '--list_installed'], env=env, capture=True)
+        probes_path = state / 'tool-probes.json'
+        probes = json.loads(probes_path.read_text()) if probes_path.exists() else {}
+        gradle_key = digest({'wrapper': file_sha(android / 'gradle/wrapper/gradle-wrapper.properties'),
+                             'java': versions['java']})
+        sdk_key = digest(sdk_identity)
+        probes_dirty = False
+        if probes.get('gradleKey') != gradle_key or 'gradleVersion' not in probes:
+            probes['gradleKey'] = gradle_key
+            probes['gradleVersion'] = run(['./gradlew', '--version', '--no-daemon'], cwd=android, env=env, capture=True)
+            probes_dirty = True
+        if probes.get('sdkKey') != sdk_key or 'sdkPackages' not in probes:
+            probes['sdkKey'] = sdk_key
+            probes['sdkPackages'] = run([sdkmanager, '--list_installed'], env=env, capture=True)
+            probes_dirty = True
+        if probes_dirty:
+            write_json(probes_path, probes)
+        versions['gradle'] = probes['gradleVersion']
+        versions['sdkPackages'] = probes['sdkPackages']
         versions['jdkToolchains'] = {str(p.relative_to(state / 'gradle/jdks')): p.read_text()
                                      for p in (state / 'gradle/jdks').rglob('release')}
         receipt = {'source': source, 'builderSha256': builder_sha,
@@ -531,7 +747,12 @@ def main():
                    'abiEvidence': args.confirm_arm64, 'certificateSha256': certificate,
                    'cloud': cloud, 'bytes': apk.stat().st_size, 'sha256': file_sha(apk),
                    'sizeSettings': PROPERTIES, 'nativeLibraries': len(libraries),
-                   'upstreamMinificationPreserved': True, 'cacheState': cache_state,
+                   'upstreamMinificationPreserved': True,
+                   'r8Mode': 'full' if args.full_r8 else 'shrink-and-obfuscate',
+                   'ccacheEnabled': bool(ccache_bin),
+                   'configurationCache': True,
+                   'prebuildChangedFiles': len(prebuild_changed_files),
+                   'cacheState': cache_state,
                    'hostMemoryBytes': memory_bytes, 'prebuildRegenerated': bool(regenerate), 'gradleSeconds': round(gradle_seconds, 2),
                    'totalSeconds': round(time.monotonic() - started, 2),
                    'validation': {'signature': True, 'certificate': True, 'package': True,

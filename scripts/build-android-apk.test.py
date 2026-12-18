@@ -72,17 +72,36 @@ class BuilderTests(unittest.TestCase):
                 self.assertFalse(signed.exists())
                 self.assertFalse(old.exists())
 
-    def test_gradle_uses_every_core_a_warm_daemon_and_a_larger_heap(self):
-        arguments = builder.gradle_arguments('arm64-v8a', {'expo.example': 'on'}, 10)
-        self.assertIn('--parallel', arguments)
-        self.assertIn('--max-workers=10', arguments)
-        self.assertIn('--daemon', arguments)
-        self.assertNotIn('--no-daemon', arguments)
-        self.assertIn('--no-configuration-cache', arguments)
-        self.assertIn('-Dorg.gradle.daemon.idletimeout=300000', arguments)
-        self.assertIn('-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m', arguments)
-        self.assertIn('-PreactNativeArchitectures=arm64-v8a', arguments)
-        self.assertIn('-Pexpo.example=on', arguments)
+    def test_gradle_uses_every_core_warm_daemon_config_cache_and_skips_lint_vital(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            init_script = builder.prepare_gradle_init_script(state, full_r8=False, ccache_bin='/opt/homebrew/bin/ccache')
+            init_text = init_script.read_text()
+            self.assertIn("reactExt.hermesFlags.set(['-O', '-g0'])", init_text)
+            self.assertIn('r8-dontoptimize.pro', init_text)
+            self.assertEqual((state / 'r8-dontoptimize.pro').read_text(), '-dontoptimize\n')
+            self.assertIn('CMAKE_CXX_COMPILER_LAUNCHER', init_text)
+            self.assertIn('/opt/homebrew/bin/ccache', init_text)
+
+            full_init = builder.prepare_gradle_init_script(state, full_r8=True, ccache_bin=None)
+            full_text = full_init.read_text()
+            self.assertNotIn('r8-dontoptimize.pro', full_text)
+            self.assertNotIn('CMAKE_CXX_COMPILER_LAUNCHER', full_text)
+
+            arguments = builder.gradle_arguments('arm64-v8a', {'expo.example': 'on'}, 10, init_script=init_script)
+            self.assertIn('--parallel', arguments)
+            self.assertIn('--max-workers=10', arguments)
+            self.assertIn('--daemon', arguments)
+            self.assertNotIn('--no-daemon', arguments)
+            self.assertIn('--configuration-cache', arguments)
+            self.assertIn('--configuration-cache-problems=warn', arguments)
+            self.assertNotIn('--no-configuration-cache', arguments)
+            self.assertEqual(arguments[arguments.index('-x') + 1], ':app:lintVitalRelease')
+            self.assertEqual(arguments[arguments.index('--init-script') + 1], str(init_script))
+            self.assertIn('-Dorg.gradle.daemon.idletimeout=300000', arguments)
+            self.assertIn('-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m', arguments)
+            self.assertIn('-PreactNativeArchitectures=arm64-v8a', arguments)
+            self.assertIn('-Pexpo.example=on', arguments)
         with patch.object(builder.os, 'cpu_count', return_value=None):
             self.assertEqual(builder.build_parallelism(), 10)
         with patch.object(builder.os, 'cpu_count', return_value=8):
@@ -104,7 +123,9 @@ class BuilderTests(unittest.TestCase):
             args, kwargs = run.call_args
             self.assertEqual(args[0][:2], ['node', '--eval'])
             self.assertIn("platforms: ['android']", args[0][2])
-            self.assertIn("ignorePaths: ['android/**', 'ios/**']", args[0][2])
+            self.assertIn("'android/**'", args[0][2])
+            self.assertIn("'modules/*/android/src/**'", args[0][2])
+            self.assertIn("'plugins/withIos*'", args[0][2])
             self.assertEqual(kwargs['cwd'], Path('/mobile'))
         with patch.object(builder, 'run', return_value='invalid'):
             with self.assertRaisesRegex(RuntimeError, 'native fingerprint'):
@@ -162,18 +183,21 @@ class BuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             android = root / 'android'
-            for name in ['.gradle/history', 'app/.cxx/ninja']:
+            for name in ['.gradle/history', 'app/.cxx/ninja', 'app/build/dex']:
                 path = android / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('old cache')
             with self.assertRaisesRegex(RuntimeError, 'prebuild failed'):
                 with builder.native_cache_backup(android, root):
-                    self.assertFalse((android / '.gradle').exists())
-                    builder.shutil.rmtree(android)
+                    self.assertFalse(android.exists())
+                    android.mkdir()
+                    (android / 'partial').write_text('half-built')
                     raise RuntimeError('prebuild failed')
             self.assertEqual((android / '.gradle/history').read_text(), 'old cache')
             self.assertEqual((android / 'app/.cxx/ninja').read_text(), 'old cache')
-            self.assertFalse((root / 'native-cache-backup').exists())
+            self.assertEqual((android / 'app/build/dex').read_text(), 'old cache')
+            self.assertFalse((android / 'partial').exists())
+            self.assertFalse((root / 'android-prev').exists())
 
     def test_recovers_caches_from_interrupted_previous_run(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -185,6 +209,59 @@ class BuilderTests(unittest.TestCase):
             with builder.native_cache_backup(android, root):
                 self.assertFalse((android / '.gradle').exists())
             self.assertEqual((android / '.gradle/history').read_text(), 'saved')
+
+    def test_prebuild_sync_preserves_build_outputs_and_unchanged_file_mtimes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            android = root / 'android'
+            for rel, body in [
+                ('.gradle/history', 'gradle-cache'),
+                ('app/.cxx/ninja', 'cxx-cache'),
+                ('app/build/dex', 'compiled-dex'),
+                ('app/build.gradle', 'same-gradle'),
+                ('app/src/main/AndroidManifest.xml', 'old-manifest'),
+            ]:
+                p = android / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body)
+            old_mtime = 1_700_000_000
+            builder.os.utime(android / 'app/build.gradle', (old_mtime, old_mtime))
+
+            with builder.native_cache_backup(android, root, preserve_build_outputs=True) as status:
+                self.assertFalse(android.exists())
+                (android / 'app/src/main').mkdir(parents=True)
+                (android / 'app/build.gradle').write_text('same-gradle')
+                (android / 'app/src/main/AndroidManifest.xml').write_text('new-manifest')
+
+            self.assertEqual((android / '.gradle/history').read_text(), 'gradle-cache')
+            self.assertEqual((android / 'app/.cxx/ninja').read_text(), 'cxx-cache')
+            self.assertEqual((android / 'app/build/dex').read_text(), 'compiled-dex')
+            self.assertEqual(int((android / 'app/build.gradle').stat().st_mtime), old_mtime)
+            self.assertEqual((android / 'app/src/main/AndroidManifest.xml').read_text(), 'new-manifest')
+            self.assertEqual(status['changed'], ['app/src/main/AndroidManifest.xml'])
+            self.assertFalse((root / 'android-prev').exists())
+
+    def test_install_fingerprint_tracks_lockfile_and_local_module_ts_not_app_ts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            (repo / 'pnpm-lock.yaml').write_text('lock: 1')
+            (repo / 'package.json').write_text('{}')
+            (repo / 'apps/mobile/src').mkdir(parents=True)
+            (repo / 'apps/mobile/package.json').write_text('{}')
+            (repo / 'apps/mobile/src/App.tsx').write_text('v1')
+            (repo / 'apps/mobile/modules/demo/src').mkdir(parents=True)
+            (repo / 'apps/mobile/modules/demo/android/src').mkdir(parents=True)
+            (repo / 'apps/mobile/modules/demo/src/index.ts').write_text('mod1')
+            (repo / 'apps/mobile/modules/demo/android/src/Demo.kt').write_text('kt1')
+            versions = {'node': '26.15.0', 'pnpm': '12.26.0'}
+
+            k1 = builder.install_fingerprint(repo, versions)
+            (repo / 'apps/mobile/src/App.tsx').write_text('v2')
+            (repo / 'apps/mobile/modules/demo/android/src/Demo.kt').write_text('kt2')
+            self.assertEqual(builder.install_fingerprint(repo, versions), k1)
+
+            (repo / 'apps/mobile/modules/demo/src/index.ts').write_text('mod2')
+            self.assertNotEqual(builder.install_fingerprint(repo, versions), k1)
 
     def test_env_fill_preserves_existing_values(self):
         with tempfile.TemporaryDirectory() as temp:

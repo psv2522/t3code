@@ -7,8 +7,8 @@ for the tested revision), and Android SDK command-line tools first. Set
 licenses with `sdkmanager --licenses`. Allow at least 16 GiB total memory and
 sufficient free disk space for dependencies and native outputs. The builder runs
 one Gradle worker per CPU core with `--parallel`, a 6 GiB heap, a Gradle daemon that
-exits after five idle minutes, and in-process Kotlin. It does not depend on a
-custom memory-cap helper and does not enable WSL.
+exits after five idle minutes, Gradle configuration caching, and in-process Kotlin. It
+does not depend on a custom memory-cap helper and does not enable WSL.
 
 Build the current custom branch's committed source in place. With a local
 `--source` and `--ref`, the builder works in that checkout, which must have
@@ -60,15 +60,26 @@ into the build checkout's `.env`, preserving existing assignments. Existing
 `.env.local` and environment overrides still apply; disabled or inconsistent
 sign-in configuration fails validation. No private EAS credentials are needed.
 
-Each revision gets a frozen, filtered workspace install with its exact pinned
-pnpm. The mobile typecheck then runs on every build and a failure stops it before
-Expo generation or Gradle. Native inputs, environment, and tool changes trigger clean Expo generation
-while preserving only `android/.gradle` and `android/app/.cxx`. Generated build
-outputs are discarded on regeneration. Unchanged native inputs skip prebuild.
-Each invocation gets a separate disk-backed Metro temp directory, removed on
-exit. Gradle build caching stays enabled; configuration caching stays disabled.
-The build leaves a Gradle daemon running for five minutes so a rebuild starts warm;
-the `--version` probe still uses `--no-daemon`.
+Workspace dependencies are installed with the revision's pinned pnpm only when
+the lockfile, workspace manifests, local `file:` module JS/TS sources, or Node/pnpm
+versions change. The mobile typecheck runs on every build (concurrently with
+read-only Expo config, fingerprint, and signing checks) and a failure stops before
+Expo generation or Gradle. Android-relevant native/config changes trigger Expo
+prebuild and sync only changed files into `apps/mobile/android`, preserving
+unchanged file mtimes, `android/.gradle`, `android/app/.cxx`, and (unless SDK,
+NDK, AGP, CMake, or ABI changed) `android/build` and `android/app/build`.
+Unchanged native inputs skip prebuild.
+
+Metro's transform cache persists under `<state-dir>/metro-tmp`, while transient
+APK staging files use a temporary directory deleted on exit. A Gradle init script
+sets `hermesFlags = ['-O', '-g0']` (skipping unused release sourcemaps and
+sourcemap composition while keeping full Hermes `-O` bytecode), applies
+`-dontoptimize` to R8 by default (keeping tree-shaking, resource shrinking,
+obfuscation, and ART baseline profiles; pass `--full-r8` for full R8 optimization),
+and wires `ccache` into CMake whenever `ccache` is available on `PATH`.
+Gradle runs with `-x :app:lintVitalRelease`, build caching, and configuration
+caching (automatically invalidated when dependencies or prebuild files change).
+The build leaves a Gradle daemon running for five minutes so a rebuild starts warm.
 
 The generated preview app uses `com.t3tools.t3code.preview`. Validation checks
 its signing certificate, launchable activity, ABIs, embedded preview and Connect
