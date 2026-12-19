@@ -737,8 +737,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: temporaryDirectory,
+        userHome,
         auth: {
           authMethod: "agent-platform",
           apiKey: "vertex-secret",
@@ -754,11 +756,44 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
-      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory, userHome });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect(
+    "copies the orchestrator pair from the user's agy settings and drops it when removed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const userSettings = path.join(userHome, ".gemini", "antigravity-cli", "settings.json");
+        yield* fs.makeDirectory(path.dirname(userSettings), { recursive: true });
+        yield* fs.writeFileString(
+          userSettings,
+          JSON.stringify({
+            model: "Orchestrator (Neon)",
+            orchestrator: { planner: "Gemini Neon (XHigh)", executor: "Gemini Helium (Medium)" },
+          }),
+        );
+        const profile = yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        const settingsPath = path.join(profile.acpDirectory, "settings.json");
+        expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+          auth: { type: "oauth-personal" },
+          orchestrator: { planner: "Gemini Neon (XHigh)", executor: "Gemini Helium (Medium)" },
+        });
+
+        yield* fs.writeFileString(userSettings, "{not json");
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+          auth: { type: "oauth-personal" },
+        });
+      }),
   );
 
   it.effect("syncs the global codemode plugin when enabled and removes it when disabled", () =>

@@ -49,7 +49,12 @@ const ProfileSettingsFile = Schema.Struct({
       location: Schema.optional(Schema.String),
     }),
   ),
+  orchestrator: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
+const UserSettingsFile = Schema.Struct({
+  orchestrator: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+const decodeUserSettings = Schema.decodeUnknownOption(Schema.fromJsonString(UserSettingsFile));
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
@@ -144,9 +149,13 @@ export function antigravityAuthConfigIssue(auth: AntigravityAuthConfig): string 
 
 /**
  * `auth.type` names the selected method so a native logout clears only that method's credentials
- * instead of every stored token. Never holds a credential.
+ * instead of every stored token. Never holds a credential. `orchestrator` is the planner and
+ * executor pair from the user's own `agy` settings, so a thread picking Orchestrator matches the CLI.
  */
-function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
+function antigravityProfileSettings(
+  auth: AntigravityAuthConfig,
+  orchestrator: Readonly<Record<string, unknown>> | undefined,
+): string {
   const gcp = {
     ...(auth.gcpProject ? { project: auth.gcpProject } : {}),
     ...(auth.gcpLocation ? { location: auth.gcpLocation } : {}),
@@ -154,6 +163,7 @@ function antigravityProfileSettings(auth: AntigravityAuthConfig): string {
   return `${encodeProfileSettings({
     auth: { type: auth.authMethod },
     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
+    ...(orchestrator === undefined ? {} : { orchestrator }),
   })}\n`;
 }
 
@@ -974,8 +984,17 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
+  const orchestrator = yield* fs
+    .readFileString(path.join(userHome, ".gemini", "antigravity-cli", "settings.json"))
+    .pipe(
+      Effect.map((text) => Option.getOrUndefined(decodeUserSettings(text))?.orchestrator),
+      Effect.orElseSucceed(() => undefined),
+    );
   yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
+    .writeFileString(
+      path.join(acpDirectory, "settings.json"),
+      antigravityProfileSettings(auth, orchestrator),
+    )
     .pipe(
       Effect.mapError(() =>
         authSupportError("The Antigravity profile settings could not be written."),
