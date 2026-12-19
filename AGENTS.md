@@ -177,7 +177,7 @@ This checkout carries `p2code/custom` on the public GitHub fork `psv2522/t3code`
 
 `p2code` is a zsh function in `~/.zshrc` that wraps the scripts. Open a new shell or `source ~/.zshrc` to pick it up.
 
-- `p2code update`: sync, rebase, check, push, build, install. Installs without a confirmation prompt, since the sidebar flow cannot answer one. Flags: `--sync-only`, `--no-install`, `--no-push`, `--force`, `-v/--verbose`.
+- `p2code update`: sync, rebase, check, push, build, install. Installs without a confirmation prompt, since the sidebar flow cannot answer one. Flags: `--sync-only`, `--no-install`, `--no-push`, `--force`, `--android`, `-v/--verbose`.
 - `p2code build` / `p2code install [--yes]` / `p2code rollback [--yes]` / `p2code setup-signing` / `p2code prune [--dry-run]` / `p2code version` / `p2code cd` / `p2code help`.
 - Output is one line per step. Full output goes to `~/.p2code/{sync,build,install,rollback}.log`; failures print the log tail and path. `-v` or `P2CODE_VERBOSE=1` shows everything.
 

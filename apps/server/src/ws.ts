@@ -4419,7 +4419,10 @@ const layerWsRpc = (
           [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
           [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
           [WS_METHODS.serverP2codeUpdate]: (input) =>
-            p2codeUpdate.run(input.action, input.relaunchApp),
+            p2codeUpdate.run(input.action, {
+              relaunchApp: input.relaunchApp,
+              android: input.android,
+            }),
           [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
           [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
             ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),

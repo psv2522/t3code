@@ -4,6 +4,7 @@ import {
   describeP2codeUpdate,
   makeP2codeUpdateCall,
   resolveP2codeCheck,
+  type P2codeStartOptions,
 } from "@t3tools/client-runtime/p2codeUpdate";
 import { isP2codeUpdateRunning, type EnvironmentId } from "@t3tools/contracts";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -69,22 +70,22 @@ export function P2codeUpdateSection({
     });
   }
 
+  function startUpdate(options?: P2codeStartOptions) {
+    setError(null);
+    updater.start(options).catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : "The update could not start.");
+    });
+  }
+
   function requestUpdate() {
     if (disabled || outcome?.kind !== "available") return;
     Dialog.alert(
       `Update ${label}?`,
-      `${outcome.changes.map((change) => `• ${change}`).join("\n")}\n\nIt syncs, builds and installs on that machine. T3 Code restarts and reconnects. Running threads may be interrupted.`,
+      `${outcome.changes.map((change) => `• ${change}`).join("\n")}\n\nIt syncs, builds and installs on that machine. T3 Code restarts and reconnects. Running threads may be interrupted. Update and build Android also builds the phone APK afterwards.`,
       [
         { text: "Cancel", style: "cancel" },
-        {
-          text: "Update",
-          onPress: () => {
-            setError(null);
-            updater.start().catch((cause: unknown) => {
-              setError(cause instanceof Error ? cause.message : "The update could not start.");
-            });
-          },
-        },
+        { text: "Update", onPress: () => startUpdate() },
+        { text: "Update and build Android", onPress: () => startUpdate({ android: true }) },
       ],
     );
   }

@@ -11,7 +11,15 @@ import type { AtomRegistry } from "effect/reactivity";
 
 import { type AtomCommand, runAtomCommand, squashAtomCommandFailure } from "./state/runtime.ts";
 
-export type P2codeUpdateCall = (action: P2codeUpdateAction) => Promise<P2codeUpdateResult>;
+export interface P2codeStartOptions {
+  /** Also build the Android APK and send it to the phone once the install is done. */
+  readonly android?: boolean;
+}
+
+export type P2codeUpdateCall = (
+  action: P2codeUpdateAction,
+  options?: P2codeStartOptions,
+) => Promise<P2codeUpdateResult>;
 
 const WATCH_INTERVAL_MS = 2_000;
 const DISCOVERY_INTERVAL_MS = 30_000;
@@ -72,7 +80,7 @@ export function describeP2codeUpdate(result: P2codeUpdateResult): string | null 
     case "syncing":
       return "Syncing with upstream…";
     case "building":
-      return "Building the update…";
+      return result.message ?? "Building the update…";
     case "installing":
       return "Installing. T3 Code restarts…";
     case "conflict":
@@ -95,11 +103,17 @@ export function makeP2codeUpdateCall(
   environmentId: EnvironmentId,
   startInput?: Omit<P2codeUpdateInput, "action">,
 ): P2codeUpdateCall {
-  return async (action) => {
+  return async (action, options) => {
     const result = await runAtomCommand(
       registry,
       command,
-      { environmentId, input: action === "start" ? { ...startInput, action } : { action } },
+      {
+        environmentId,
+        input:
+          action === "start"
+            ? { ...startInput, ...(options?.android === true ? { android: true } : {}), action }
+            : { action },
+      },
       { reportFailure: false },
     );
     if (result._tag !== "Success") throw squashAtomCommandFailure(result);
@@ -122,10 +136,11 @@ export interface P2codeUpdaterSnapshot {
 export interface P2codeUpdater {
   readonly getSnapshot: () => P2codeUpdaterSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
+  /** `confirm` resolves `false` to cancel, `true` to update, or options to update with extras. */
   readonly check: (options?: {
-    readonly confirm?: (changes: ReadonlyArray<string>) => Promise<boolean>;
+    readonly confirm?: (changes: ReadonlyArray<string>) => Promise<boolean | P2codeStartOptions>;
   }) => Promise<P2codeCheckOutcome>;
-  readonly start: () => Promise<P2codeUpdateResult>;
+  readonly start: (options?: P2codeStartOptions) => Promise<P2codeUpdateResult>;
   readonly refresh: () => void;
   readonly setActive: (active: boolean) => void;
   readonly dispose: () => void;
@@ -228,9 +243,9 @@ export function createP2codeUpdater(input: {
     refresh();
   };
 
-  const start = () => {
+  const start = (options?: P2codeStartOptions) => {
     starting ??= input
-      .call("start")
+      .call("start", options)
       .then((result) => {
         checkDue = input.autoCheck === true;
         setSnapshot({ checked: null });
@@ -259,13 +274,9 @@ export function createP2codeUpdater(input: {
         setSnapshot({ checked: result });
         if (isP2codeUpdateRunning(result.phase)) adopt(result);
         const outcome = resolveP2codeCheck(result);
-        if (
-          outcome.kind === "available" &&
-          options?.confirm !== undefined &&
-          !disposed &&
-          (await options.confirm(outcome.changes))
-        ) {
-          await start();
+        if (outcome.kind === "available" && options?.confirm !== undefined && !disposed) {
+          const choice = await options.confirm(outcome.changes);
+          if (choice !== false) await start(choice === true ? undefined : choice);
         }
         return outcome;
       } finally {

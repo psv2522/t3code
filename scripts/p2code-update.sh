@@ -14,6 +14,10 @@ BUILD_SCRIPT="$REPO/scripts/p2code.sh"
 LOCK_FILE="$OUT_ROOT/update.lock"
 JOB_LABEL="com.p2code.update"
 JOB_LOG="$OUT_ROOT/update.log"
+ANDROID_LOG="$OUT_ROOT/android.log"
+ANDROID_SDK="${P2CODE_ANDROID_SDK:-/opt/homebrew/share/android-commandlinetools}"
+ANDROID_JAVA_HOME="${P2CODE_ANDROID_JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
+ANDROID_PHONE="${P2CODE_ANDROID_PHONE:-realme P3 Ultra 5G; Dimensity 8350 ARM64}"
 CONFLICT_PROVIDER="claudeAgent"
 CONFLICT_MODEL="claude-sonnet-5-5"
 CONFLICT_THREAD_FILE="$OUT_ROOT/run/conflict-thread"
@@ -33,6 +37,7 @@ Sync the fork with pingdotgg/t3code main, rebase local changes, push, then build
   --launch       Start the whole update as a background job that survives the server and app
                  restarting; progress is readable with --status
   --relaunch     With --launch: reopen the desktop app after the install (it is closed otherwise)
+  --android      After the install, build the Android APK and send it to the phone over Taildrop
   --status       Print the background update's state as JSON
   --sync-only    Sync, rebase, push and check; do not build or install
   --no-install   Sync, push, check and build; do not install
@@ -56,6 +61,7 @@ LAUNCH=0
 STATUS=0
 DETACHED=0
 RELAUNCH=0
+ANDROID=0
 RESUME=0
 CARRIED_TESTS=0
 for arg in "$@"; do
@@ -69,6 +75,7 @@ for arg in "$@"; do
     --status) STATUS=1 ;;
     --detached) DETACHED=1 ;;
     --relaunch) RELAUNCH=1 ;;
+    --android) ANDROID=1 ;;
     --resume) RESUME=1 ;;
     --carried-tests) CARRIED_TESTS=1 ;;
     --verbose|-v) VERBOSE=1 ;;
@@ -81,6 +88,7 @@ done
 
 RESUME_COMMAND="scripts/p2code-update.sh --launch --resume"
 [[ "$RELAUNCH" -eq 0 ]] || RESUME_COMMAND="$RESUME_COMMAND --relaunch"
+[[ "$ANDROID" -eq 0 ]] || RESUME_COMMAND="$RESUME_COMMAND --android"
 
 job_alive() {
   if [[ -f "$LOCK_FILE" ]] && kill -0 "$(cat "$LOCK_FILE")" 2>/dev/null; then
@@ -202,6 +210,7 @@ if [[ "$LAUNCH" -eq 1 ]]; then
   : > "$JOB_LOG"
   job_args="--detached"
   [[ "$RELAUNCH" -eq 0 ]] || job_args="$job_args --relaunch"
+  [[ "$ANDROID" -eq 0 ]] || job_args="$job_args --android"
   [[ "$RESUME" -eq 0 ]] || job_args="$job_args --resume"
   launchctl submit -l "$JOB_LABEL" -o "$JOB_LOG" -e "$JOB_LOG" -- \
     /bin/zsh -ilc "exec $(printf '%q' "$REPO/scripts/p2code-update.sh") $job_args" ||
@@ -273,7 +282,7 @@ trap on_exit EXIT
 
 notify_failed() {
   [[ "$DETACHED" -eq 1 ]] || return 0
-  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "p2code update failed"' -e 'end run' "$1" >/dev/null 2>&1 || true
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title (item 2 of argv)' -e 'end run' "$1" "${2:-p2code update failed}" >/dev/null 2>&1 || true
 }
 
 fail_update() {
@@ -560,8 +569,23 @@ install_args=(--yes)
 rm -f "$CONFLICT_THREAD_FILE"
 
 printf '%s' "$head" > "$STATE_FILE"
+
+android_note=""
+if [[ "$ANDROID" -eq 1 ]]; then
+  write_status building "Building the Android APK"
+  log "Building the Android APK"
+  if python3 "$REPO/scripts/build-android-apk.py" --source "$REPO" --ref "$WORK_BRANCH" \
+    --sdk "$ANDROID_SDK" --java-home "$ANDROID_JAVA_HOME" --confirm-arm64 "$ANDROID_PHONE" \
+    >"$ANDROID_LOG" 2>&1; then
+    android_note="; the Android APK was sent to your phone"
+  else
+    android_note=", but the Android APK step failed. See $ANDROID_LOG"
+    notify_failed "Installed, but the Android APK step failed. See $ANDROID_LOG" "p2code Android build failed"
+  fi
+fi
+
 TERMINAL_STATUS_WRITTEN=1
-write_status done "Updated to $(git log --oneline -1)" "" "$(cat "$OUT_ROOT/current" 2>/dev/null || true)"
+write_status done "Updated to $(git log --oneline -1)$android_note" "" "$(cat "$OUT_ROOT/current" 2>/dev/null || true)"
 log "p2code is up to date at $(git log --oneline -1)"
 
 exit 0

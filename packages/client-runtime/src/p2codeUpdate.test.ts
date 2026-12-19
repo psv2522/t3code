@@ -117,6 +117,20 @@ describe("createP2codeUpdater", () => {
     }
   });
 
+  it("starts with the extras the owner picked", async () => {
+    const server = fakeServer({
+      check: [result({ upstreamCommits: 1 })],
+      start: [result({ phase: "syncing" })],
+    });
+    const updater = createP2codeUpdater({ call: server.call });
+    try {
+      await updater.check({ confirm: async () => ({ android: true }) });
+      expect(server.call).toHaveBeenCalledWith("start", { android: true });
+    } finally {
+      updater.dispose();
+    }
+  });
+
   it("attaches to an update that is already running when checked", async () => {
     const server = fakeServer({
       status: [result({}), result({ phase: "conflict", threadId: "thread-1" })],

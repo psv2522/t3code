@@ -9,6 +9,8 @@ export const P2codeUpdateInput = Schema.Struct({
   action: P2codeUpdateAction,
   /** With `start`: reopen the desktop app after the install. Only the desktop app asks. */
   relaunchApp: Schema.optionalKey(Schema.Boolean),
+  /** With `start`: build the Android APK and send it to the phone once the install is done. */
+  android: Schema.optionalKey(Schema.Boolean),
 });
 export type P2codeUpdateInput = typeof P2codeUpdateInput.Type;
 

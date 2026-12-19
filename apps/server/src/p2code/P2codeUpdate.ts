@@ -69,7 +69,10 @@ export class P2codeUpdate extends Context.Service<
   {
     readonly run: (
       action: P2codeUpdateAction,
-      relaunchApp?: boolean,
+      options?: {
+        readonly relaunchApp?: boolean | undefined;
+        readonly android?: boolean | undefined;
+      },
     ) => Effect.Effect<P2codeUpdateResult, P2codeUpdateError>;
   }
 >()("t3/p2code/P2codeUpdate") {}
@@ -111,11 +114,14 @@ export const make = Effect.gen(function* () {
   });
 
   const run: P2codeUpdate["Service"]["run"] = Effect.fn("P2codeUpdate.run")(
-    function* (action, relaunchApp) {
+    function* (action, options) {
       const script = Option.getOrUndefined(yield* resolveScript);
       if (script === undefined) return yield* fail("p2code is not set up on this machine.");
       if (action === "start") {
-        yield* invoke(script, "--launch", relaunchApp === true ? ["--relaunch"] : []);
+        yield* invoke(script, "--launch", [
+          ...(options?.relaunchApp === true ? ["--relaunch"] : []),
+          ...(options?.android === true ? ["--android"] : []),
+        ]);
       }
       if (action !== "check") {
         return {

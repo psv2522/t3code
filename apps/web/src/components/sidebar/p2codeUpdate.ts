@@ -18,7 +18,7 @@ import { Atom } from "effect/reactivity";
 import { useEffect } from "react";
 
 import { isElectron } from "../../env";
-import { ensureLocalApi } from "../../localApi";
+import { requestP2codeUpdateChoice } from "../../p2codeUpdateChoice";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useServerConfigs } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -149,12 +149,6 @@ export function useP2codeAvailable(): boolean {
   return resolveP2codeEnvironmentId(serverConfigs, primaryId) !== null;
 }
 
-const confirmUpdate = (changes: ReadonlyArray<string>) =>
-  ensureLocalApi().dialogs.confirm(
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- the owner's build is English only
-    `Update p2code?\n\n${changes.map((change) => `• ${change}`).join("\n")}\n\nThis syncs, builds and installs in the background. T3 Code restarts when the install finishes.`,
-  );
-
 /** Checks the connected p2code server for updates, asks once, then runs the whole update in the background. */
 export async function checkAndStartP2codeUpdate(): Promise<void> {
   const environmentId = resolveP2codeEnvironmentId(
@@ -166,7 +160,7 @@ export async function checkAndStartP2codeUpdate(): Promise<void> {
     return;
   }
   try {
-    const outcome = await updaterFor(environmentId).check({ confirm: confirmUpdate });
+    const outcome = await updaterFor(environmentId).check({ confirm: requestP2codeUpdateChoice });
     if (outcome.kind === "up-to-date") {
       report(
         "info",
