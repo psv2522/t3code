@@ -57,6 +57,13 @@ function fixture(
       provider: string;
       email?: string;
       disabled?: boolean;
+      unavailable?: boolean;
+      cooldowns?: Array<{
+        scope: string;
+        model_key?: string;
+        reason: string;
+        retry_at?: string;
+      }> | null;
       project_id?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
     }>;
@@ -156,6 +163,60 @@ describe("CLIProxyAPI hub failures", () => {
 });
 
 describe("CLIProxyAPI built-in management API", () => {
+  it.effect("reads the earliest eligible Claude pool cooldown without guessing missing state", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2030-01-01T00:00:00Z"));
+      const base = { provider: "claude", unavailable: true };
+      const account = (
+        id: string,
+        cooldowns: Array<{
+          scope: string;
+          model_key?: string;
+          reason: string;
+          retry_at?: string;
+        }> | null,
+      ) => ({ ...base, id, auth_index: id, cooldowns });
+      const cooldown = (retry_at: string, scope = "credential", model_key?: string) => ({
+        scope,
+        reason: "quota",
+        retry_at,
+        ...(model_key ? { model_key } : {}),
+      });
+      const cases = [
+        {
+          accounts: [
+            account("a", [cooldown("2030-01-01T02:00:00Z")]),
+            account("b", [cooldown("2030-01-01T01:00:00Z")]),
+          ],
+          expected: "2030-01-01T01:00:00.000Z",
+        },
+        {
+          accounts: [
+            account("a", [
+              cooldown("2030-01-01T02:00:00Z"),
+              cooldown("2030-01-01T03:00:00Z", "model", "claude-opus"),
+            ]),
+          ],
+          expected: "2030-01-01T03:00:00.000Z",
+        },
+        {
+          accounts: [account("a", [cooldown("2030-01-01T02:00:00Z")]), account("b", null)],
+          expected: null,
+        },
+        {
+          accounts: [account("a", [cooldown("2030-01-01T02:00:00Z", "model", "another-model")])],
+          expected: null,
+        },
+        { accounts: [account("a", [cooldown("2029-12-31T23:00:00Z")])], expected: null },
+      ];
+      for (const entry of cases) {
+        const test = fixture({ accounts: entry.accounts });
+        const api = yield* test.api;
+        expect(yield* api.readPoolResetAt(config, "claude", "claude-opus")).toBe(entry.expected);
+        expect(test.requests.map((r) => r.path)).toEqual(["/v0/management/auth-files"]);
+      }
+    }),
+  );
   it.effect(
     "reads both accounts and their earliest unexpired credits without plugin endpoints",
     () =>
@@ -218,7 +279,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const test = fixture();
       const api = yield* test.api;
       yield* api.readAccounts({ ...config, url });
-      expect(test.requests.length).toBeGreaterThan(0);
+      expect(test.requests[0]?.path).toBe("/cliproxy/v0/management/auth-files");
       expect(
         test.requests.every((request) => request.path.startsWith("/cliproxy/v0/management/")),
       ).toBe(true);
@@ -351,6 +412,43 @@ describe("CLIProxyAPI built-in management API", () => {
         "x-grok-client-version": expect.any(String),
         "User-Agent": expect.stringMatching(/^grok-cli\//),
       });
+    }),
+  );
+
+  it.effect("reads an OpenCode Go account as OpenCode with its Go windows", () =>
+    Effect.gen(function* () {
+      const window = (percent: number, resetsAt: string) => ({ status: "ok", percent, resetsAt });
+      const test = fixture({
+        accounts: [
+          { id: "go.json", auth_index: "g", provider: "opencode-go", email: "go@example.com" },
+        ],
+        upstream: () => ({
+          status: 200,
+          body: {
+            usage: {
+              rolling: window(15, "2099-01-01T05:00:00.000Z"),
+              weekly: window(24, "2099-01-04T00:00:00.000Z"),
+              monthly: window(12, "2099-02-01T00:00:00.000Z"),
+            },
+          },
+        }),
+      });
+      const {
+        accounts: [account],
+      } = yield* (yield* test.api).readAccounts(config);
+      expect(account).toMatchObject({
+        driver: "opencode",
+        email: "go@example.com",
+        plan: "OpenCode Go",
+      });
+      expect(account?.usageLimits.windows).toMatchObject([
+        { id: "go_rolling", kind: "session", usedPercent: 15 },
+        { id: "go_weekly", kind: "weekly", usedPercent: 24 },
+        { id: "go_monthly", kind: "monthly", usedPercent: 12 },
+      ]);
+      const call = test.requests.find((request) => request.body?.url)?.body;
+      expect(call?.method).toBe("GET");
+      expect(call?.url).toBe("https://opencode.ai/zen/go/v1/usage");
     }),
   );
 

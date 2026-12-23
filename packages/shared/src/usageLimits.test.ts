@@ -264,6 +264,79 @@ describe("pools", () => {
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
 
+  it("prefers hub accounts over the local provider for the same driver", () => {
+    const native = provider({ usageLimits: { checkedAt, windows: [window] } });
+    const input = new Map([
+      [
+        EnvironmentId.make("env-a"),
+        {
+          ...laptop,
+          serverConfig: {
+            providers: [native],
+            usageLimitSources: [
+              {
+                ...source,
+                accounts: [
+                  {
+                    id: "hub-account",
+                    driver: native.driver,
+                    usageLimits: { checkedAt, windows: [window] },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+    expect(collectLimitAccounts(input).map((account) => account.key)).toEqual([
+      "env-a:hub:hub-account",
+    ]);
+  });
+
+  it("drops a failed provider notice once a hub reads that driver, except the access prompt", () => {
+    const failed = (overrides: Partial<ServerProvider["usageLimits"] & object> = {}) =>
+      provider({
+        usageLimits: {
+          checkedAt,
+          windows: [],
+          unavailable: { reason: "probeFailed", message: "Could not read usage." },
+          ...overrides,
+        },
+      });
+    const input = (native: ServerProvider, hubbed: boolean) =>
+      new Map([
+        [
+          EnvironmentId.make("env-a"),
+          {
+            ...laptop,
+            serverConfig: {
+              providers: [native],
+              usageLimitSources: hubbed
+                ? [
+                    {
+                      ...source,
+                      accounts: [
+                        {
+                          id: "hub-account",
+                          driver: native.driver,
+                          usageLimits: { checkedAt, windows: [window] },
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            },
+          },
+        ],
+      ]);
+    expect(collectLimitNotices(input(failed(), false))).toEqual(["codex: Could not read usage."]);
+    expect(collectLimitNotices(input(failed(), true))).toEqual([]);
+    expect(
+      collectLimitNotices(input(failed({ unavailable: undefined, needsUsageAccess: true }), true)),
+    ).toEqual(["codex: Allow usage access to show this agent's limits."]);
+  });
+
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({
       driver: claude,
@@ -507,6 +580,7 @@ describe("pools", () => {
       "env-a:hub:x.json",
     ]);
     expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(8);
+    expect(accounts[1]?.limits.windows[0]?.usedPercent).toBe(26);
     const withoutEmail = (id: string, workspaceId: string) => {
       const { email: _email, ...account } = hubAccount(id, workspaceId);
       return account;

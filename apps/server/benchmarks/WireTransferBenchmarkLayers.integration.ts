@@ -353,6 +353,9 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
         current: Effect.succeed([]),
         streamChanges: Stream.make([]),
         refresh: Effect.void,
+        poolResetAt: Effect.fn("wireBench.UsageLimitSources.poolResetAt")(() =>
+          Effect.succeed(null),
+        ),
         consumeResetCredit: Effect.fn("wireBench.UsageLimitSources.consumeResetCredit")(() =>
           Effect.succeed({ outcome: "noCredit" as const }),
         ),

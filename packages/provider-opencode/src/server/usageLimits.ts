@@ -1,6 +1,5 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -15,33 +14,31 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
-  clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import {
+  OPENCODE_GO_USAGE_URL,
+  OpenCodeGoUsageResponse,
+  openCodeGoUsageWindows,
+} from "./goUsage.ts";
+
 const AuthFile = Schema.Struct({ "opencode-go": Schema.optionalKey(Schema.Unknown) });
 const ApiAuth = Schema.Struct({ type: Schema.Literal("api"), key: Schema.String });
 const decodeAuthFile = Schema.decodeEffect(Schema.fromJsonString(AuthFile));
 const decodeApiAuth = Schema.decodeUnknownOption(ApiAuth);
-// OpenCode 2's database tags a stored key "key"; auth.json tags it "api".
-const StoredKey = Schema.Struct({
-  type: Schema.Literal("key"),
-  key: Schema.String,
+// OpenCode 2 stores Console keys and OAuth credentials in its database.
+const StoredCredential = Schema.Struct({
+  type: Schema.Literals(["key", "oauth"]),
+  key: Schema.optionalKey(Schema.String),
+  access: Schema.optionalKey(Schema.String),
   metadata: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ server: Schema.optionalKey(Schema.Unknown) })),
   ),
 });
-const decodeStoredKey = Schema.decodeOption(Schema.fromJsonString(StoredKey));
-const UsageWindow = Schema.Struct({
-  percent: Schema.Finite,
-  resetsAt: Schema.DateTimeUtcFromString,
-});
-const UsageResponse = Schema.Struct({
-  usage: Schema.Struct({ rolling: UsageWindow, weekly: UsageWindow, monthly: UsageWindow }),
-});
-
+const decodeStoredCredential = Schema.decodeOption(Schema.fromJsonString(StoredCredential));
 // Select before decoding so an OAuth or self-hosted connection cannot fall
 // through to another stored account. NULL-active rows predate the selection flag.
 class OpenCodeCredentialReadError extends Schema.TaggedError<OpenCodeCredentialReadError>()(
@@ -54,7 +51,7 @@ class OpenCodeCredentialReadError extends Schema.TaggedError<OpenCodeCredentialR
 }
 
 // Returns "" for a row without a usable key, so callers can tell it from no row.
-const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "opencode-go") =>
+const readStoredCredential = (databasePath: string, integrationId: "opencode" | "opencode-go") =>
   Effect.try({
     try: () => {
       const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
@@ -70,7 +67,7 @@ const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "ope
         if (!row) return undefined;
         const stored =
           row.active !== 0 && typeof row.value === "string"
-            ? Option.getOrUndefined(decodeStoredKey(row.value))
+            ? Option.getOrUndefined(decodeStoredCredential(row.value))
             : undefined;
         const server = stored?.metadata?.server;
         if (typeof server === "string") {
@@ -78,7 +75,7 @@ const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "ope
           if (`${url.origin}${url.pathname.replace(/\/+$/, "")}` !== "https://opencode.ai/console")
             return "";
         }
-        return stored?.key.trim() ?? "";
+        return (stored?.type === "oauth" ? stored.access : stored?.key)?.trim() ?? "";
       } finally {
         database.close();
       }
@@ -127,9 +124,11 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
     const databaseFile = env.OPENCODE_DB ?? "opencode.db";
     const databasePath = path.resolve(dataHome, "opencode", databaseFile);
     const readsDatabase = !env.OPENCODE_AUTH_CONTENT && databaseFile !== ":memory:";
-    const consoleKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode") : "";
+    const consoleKey = readsDatabase ? yield* readStoredCredential(databasePath, "opencode") : "";
     // OpenCode 2 imports auth.json once, so a replaced Go key only exists here.
-    const storedGoKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode-go") : "";
+    const storedGoKey = readsDatabase
+      ? yield* readStoredCredential(databasePath, "opencode-go")
+      : "";
     // OpenCode 2 connects Go through Console when the environment key has Go, which
     // puts that key ahead of a stored Go key. Any Console row, even an inactive or
     // rejected one, stops OpenCode from using the environment key there.
@@ -143,9 +142,7 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
     const client = yield* HttpClient.HttpClient;
     const readUsage = (key: string) =>
       client.execute(
-        HttpClientRequest.get("https://opencode.ai/zen/go/v1/usage").pipe(
-          HttpClientRequest.bearerToken(key),
-        ),
+        HttpClientRequest.get(OPENCODE_GO_USAGE_URL).pipe(HttpClientRequest.bearerToken(key)),
       );
     let response = yield* readUsage(apiKey);
     for (const key of keys.slice(1)) {
@@ -161,37 +158,13 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
           response.status === 401 ? " Check the OpenCode Go API key." : ""
         }`,
       );
-    const decoded = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(response).pipe(
-      Effect.option,
-    );
+    const decoded = yield* HttpClientResponse.schemaBodyJson(OpenCodeGoUsageResponse)(
+      response,
+    ).pipe(Effect.option);
     if (Option.isNone(decoded))
       return failed("T3 Code could not read the OpenCode Go usage response.");
     const body = decoded.value;
-    const windows: ServerProviderUsageWindow[] = [
-      {
-        id: "go_rolling",
-        kind: "session",
-        label: "Go session",
-        windowDurationMins: 5 * 60,
-        usedPercent: clampPercent(body.usage.rolling.percent),
-        resetsAt: DateTime.formatIso(body.usage.rolling.resetsAt),
-      },
-      {
-        id: "go_weekly",
-        kind: "weekly",
-        label: "Go weekly",
-        windowDurationMins: 7 * 24 * 60,
-        usedPercent: clampPercent(body.usage.weekly.percent),
-        resetsAt: DateTime.formatIso(body.usage.weekly.resetsAt),
-      },
-      {
-        id: "go_monthly",
-        kind: "monthly",
-        label: "Go monthly",
-        usedPercent: clampPercent(body.usage.monthly.percent),
-        resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
-      },
-    ];
+    const windows = openCodeGoUsageWindows(body);
     const digest = yield* Digest.Digest;
     // Unkeyed hashes match across environments; random Go keys resist offline guessing.
     const credentialFingerprint = yield* digest
