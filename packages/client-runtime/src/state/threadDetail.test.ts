@@ -6,6 +6,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  PlanId,
   RunId,
   RuntimeRequestId,
   TurnItemId,
@@ -13,6 +14,7 @@ import {
 import type {
   OrchestrationV2Checkpoint,
   OrchestrationV2ConversationMessage,
+  OrchestrationV2PlanArtifact,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -135,6 +137,25 @@ describe("sameThreadStructure", () => {
 
   it("sees changes outside the turn items", () => {
     expect(sameThreadStructure(before, { ...before, runs: [] })).toBe(false);
+  });
+
+  it("holds through a proposed plan's streamed markdown, not its status", () => {
+    const plan: OrchestrationV2PlanArtifact = {
+      id: PlanId.make("plan-1"),
+      threadId: v2ThreadId,
+      runId: RunId.make("run-1"),
+      nodeId: NodeId.make("node-1"),
+      status: "draft",
+      kind: "proposed_plan",
+      markdown: "# Pl",
+    };
+    const drafting = { ...before, plans: [plan] };
+    expect(
+      sameThreadStructure(drafting, { ...before, plans: [{ ...plan, markdown: "# Plan" }] }),
+    ).toBe(true);
+    expect(
+      sameThreadStructure(drafting, { ...before, plans: [{ ...plan, status: "active" }] }),
+    ).toBe(false);
   });
 });
 

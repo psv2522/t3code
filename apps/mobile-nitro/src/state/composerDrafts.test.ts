@@ -85,6 +85,7 @@ const {
   restoreComposerDraft,
   setComposerDraftText,
   setNewChatTarget,
+  setTypedComposerDraftText,
   waitForComposerDraftsLoaded,
 } = await import("./composerDrafts.ts");
 
@@ -126,6 +127,17 @@ it("returns an edit left open at quit to its thread's composer only when that is
   expect(readComposerDraft("env:stale").text).toBe("Recovered over a deleted mention");
   expect(readComposerDraft("env:typing").text).toBe("Unsent draft");
   expect(readComposerDraft("env:typing~queued-edit~run-2").text).toBe("");
+});
+
+it("reads typed text at once and keeps a clear that follows it", async () => {
+  setTypedComposerDraftText("env:typed", "Sent right away");
+  expect(readComposerDraft("env:typed").text).toBe("Sent right away");
+  clearComposerDraft("env:typed");
+  setTypedComposerDraftText("env:kept", "Still typing");
+  await flushComposerDrafts();
+  expect(readComposerDraft("env:typed").text).toBe("");
+  expect(writeCacheFile.mock.lastCall?.[1]).not.toContain("Sent right away");
+  expect(writeCacheFile.mock.lastCall?.[1]).toContain("Still typing");
 });
 
 it("writes an edit at once when the app leaves the foreground", async () => {

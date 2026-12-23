@@ -19,6 +19,7 @@ import {
   markdownWithReadOnlyTasks,
   markdownWithHtmlImages,
   preparedMarkdown,
+  readMarkdown,
   rewriteInlineMarkdownImageUrls,
 } from "./markdownDocument.ts";
 
@@ -424,6 +425,16 @@ describe("a streaming reply", () => {
       }
     },
   );
+
+  it("leaves finished documents cached while its deltas pass", () => {
+    const finished = "Done: `src/finished.ts`.";
+    const parts = markdownParts(finished);
+    const reply = "Streaming ".repeat(40);
+    readMarkdown(true, () => {
+      for (let end = 1; end <= reply.length; end += 1) markdownParts(reply.slice(0, end));
+    });
+    expect(markdownParts(finished)).toBe(parts);
+  });
 
   it("keeps the URLs of its finished blocks until the open block adds one", () => {
     const finished = "See `src/index.ts` and [the implementation](/tmp/app.ts:12).\n\n";

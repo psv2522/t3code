@@ -130,7 +130,7 @@ const writeGlyph = (name: string, file: string, svg: string) => {
   const identifier = `glyph_${file.replace(/[^A-Za-z0-9]/g, "_")}`;
   if (!glyphImports.some((line) => line.includes(` ${identifier} `))) {
     NodeFS.writeFileSync(NodePath.join(directory, `${file}.svg`), svg);
-    glyphImports.push(`import ${identifier} from "./${file}.svg";`);
+    glyphImports.push(`import { lazyImage as ${identifier} } from "./${file}.svg";`);
   }
   glyphEntries.push(`  ${JSON.stringify(name)}: ${identifier},`);
 };
@@ -162,7 +162,7 @@ for (const token of tokens) {
     NodePath.join(directory, "files", `${token}.svg`),
     fileSvg(symbol, colors[token] ?? colors.default!),
   );
-  fileImports.push(`import file_${token} from "./files/${token}.svg";`);
+  fileImports.push(`import { lazyImage as file_${token} } from "./files/${token}.svg";`);
   fileEntries.push(`  ${token}: file_${token},`);
 }
 
@@ -194,7 +194,7 @@ const chipFiles = NodeFS.readdirSync(chipDirectory)
   .toSorted();
 const chipImports = chipFiles.map(
   (file) =>
-    `import chip_${file.replace(/\.png$/u, "").replace(/[^A-Za-z0-9]/g, "_")} from "../../../../mobile/assets/context-chip-icons/${file}";`,
+    `import { lazyImage as chip_${file.replace(/\.png$/u, "").replace(/[^A-Za-z0-9]/g, "_")} } from "../../../../mobile/assets/context-chip-icons/${file}";`,
 );
 const chipEntries = chipFiles.map((file) => {
   const name = file.replace(/\.png$/u, "");
@@ -206,7 +206,7 @@ NodeFS.writeFileSync(
     'import type { ImageLoader } from "nitro-ui-renderer/hybrids";\n\n' +
     chipImports.join("\n") +
     "\n\n/** apps/mobile's chip glyphs and provider logos, with the asset name native chips load. */\n" +
-    "export const chipIcons: Record<string, { readonly image: ImageLoader; readonly asset: string }> = {\n" +
+    "export const chipIcons: Record<string, { readonly image: () => ImageLoader; readonly asset: string }> = {\n" +
     chipEntries.join("\n") +
     "\n};\n\n" +
     "/** `fileIcons`' asset names, for native views that draw file icons themselves. */\n" +
@@ -221,11 +221,11 @@ NodeFS.writeFileSync(
     'import type { ImageLoader } from "nitro-ui-renderer/hybrids";\n\n' +
     [...glyphImports, ...fileImports].join("\n") +
     "\n\n/** Monochrome glyphs by the SF Symbol-style names apps/mobile gives them; drawn as a tinted mask. */\n" +
-    "export const glyphIcons: Record<string, ImageLoader> = {\n" +
+    "export const glyphIcons: Record<string, () => ImageLoader> = {\n" +
     glyphEntries.join("\n") +
     "\n};\n\n" +
     "/** Pierre file icons in their own colors, by `resolveMarkdownFileIcon` token. */\n" +
-    "export const fileIcons: Record<string, ImageLoader> = {\n" +
+    "export const fileIcons: Record<string, () => ImageLoader> = {\n" +
     fileEntries.join("\n") +
     "\n};\n",
 );

@@ -33,6 +33,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { sameRowData } from "../../ui/listRowEquality.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
 import {
   ancestorDirectories,
@@ -401,7 +402,6 @@ function ThreadFilesBrowser(props: {
   const [rows] = useState(
     () =>
       new ListDataSource<Rows>({
-        // Everything EntryRow reads, since each publish rebuilds the nodes.
         isContentEqualByType: {
           entry: (left, right) =>
             left.data.node.path === right.data.node.path &&
@@ -412,6 +412,8 @@ function ThreadFilesBrowser(props: {
             left.data.expanded === right.data.expanded &&
             left.data.loading === right.data.loading &&
             left.data.selected === right.data.selected,
+          note: sameRowData,
+          message: sameRowData,
         },
       }),
   );

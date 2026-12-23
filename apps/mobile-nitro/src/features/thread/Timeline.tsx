@@ -152,6 +152,7 @@ export interface TimelineActions {
   readonly openAgents: () => void;
   readonly toggleFold: (runId: RunId, deferredWorkItemIds?: ReadonlyArray<string>) => void;
   readonly loadEarlier: () => void;
+  readonly messageShown: (entryId: string) => void;
 }
 
 export const TimelineContext = createContext<TimelineActions | null>(null);
@@ -969,8 +970,9 @@ const AssistantMessage = memo(function AssistantMessage(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
-  const { message } = props.entry;
+  const { threadRef, workspaceRoot, canQuote, onQuote, messageShown } = useActions();
+  const { id: entryId, message } = props.entry;
+  useEffect(() => messageShown(entryId), [entryId, messageShown]);
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
   const itemId = message.projectedItem?.item.id;
@@ -2151,7 +2153,7 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
     case "activity-group":
       return <ActivityGroup row={props.row} entry={entry} />;
     case "sent-message":
-      return <SentMessageEntry itemId={entry.itemId} text={entry.text} />;
+      return <SentMessageEntry entryId={entry.id} itemId={entry.itemId} text={entry.text} />;
     case "viewed-images":
       return <ViewedImagesEntry images={entry.images} />;
     case "html-render":
@@ -2163,9 +2165,15 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
   }
 }
 
-function SentMessageEntry(props: { readonly itemId: string; readonly text: string }) {
+function SentMessageEntry(props: {
+  readonly entryId: string;
+  readonly itemId: string;
+  readonly text: string;
+}) {
   const theme = useTheme();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, canQuote, onQuote, messageShown } = useActions();
+  const { entryId } = props;
+  useEffect(() => messageShown(entryId), [entryId, messageShown]);
   const m = useMessages();
   const onCite = useCiteSelection(MessageId.make(props.itemId));
   const hasText = props.text.trim().length > 0;

@@ -2,8 +2,10 @@ package com.margelo.nitro.app.t3markdown
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -19,6 +21,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -61,6 +64,7 @@ import java.text.BreakIterator
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -81,6 +85,7 @@ private constructor(
   @Volatile private var pendingMath: RenderedDocument? = null
   // A document's images can exceed imageBitmapCache, so the next render takes them from here.
   private var shownImages: Map<String, Bitmap> = emptyMap()
+  private var streamedPrefix: StreamedPrefix? = null
   private var onLinkPressListener: Callback<(url: String) -> Unit>? = null
   private var onLinkMenuActionListener: Callback<(url: String, id: String) -> Unit>? = null
   private var onImagePressListener: Callback<(url: String) -> Unit>? = null
@@ -280,9 +285,6 @@ private constructor(
     anchor.showContextMenu(x, y)
   }
 
-  /** What is drawn of `markdown`: while it streams, not a table row that is still arriving. */
-  private fun shownMarkdown(): String = if (streaming) withoutUnfinishedTableRow(markdown) else markdown
-
   private fun applyRenderedMarkdown(keepUnchanged: Boolean) {
     val density = container.resources.displayMetrics.density
     val style = parseStyle(styleJson)
@@ -291,12 +293,20 @@ private constructor(
     val timed = Log.isLoggable(LOG_TAG, Log.DEBUG)
     val started = if (timed) System.nanoTime() else 0L
     val formulas = if (literalMath) "" else mathJson
-    val source = shownMarkdown()
+    val source = if (streaming) withoutUnfinishedTableRow(markdown) else markdown
     val styleKey = styleJson
     val linksKey = linksJson
     val softBreaks = preserveSoftBreaks
     val onImageLoaded = this.onImageLoaded
-    val rendered = renderCached(source, styleKey, linksKey, style, links, density, softBreaks, formulas, shownImages, onImageLoaded)
+    // Formulas are located in the whole document, so a document with them is not drawn in pieces.
+    val rendered = if (streaming && formulas.isEmpty()) {
+      val streamed = renderStreaming(source, style, links, density, softBreaks, streamedPrefix, shownImages, onImageLoaded)
+      streamedPrefix = streamed.prefix
+      streamed.document
+    } else {
+      streamedPrefix = null
+      renderCached(source, styleKey, linksKey, style, links, density, softBreaks, formulas, shownImages, onImageLoaded)
+    }
     val built = if (timed) System.nanoTime() else 0L
     pendingMath = rendered.takeIf { it.needsMath }
     bindDocument(rendered, style, keepUnchanged)
@@ -334,6 +344,7 @@ private constructor(
   // cache entry has to be evicted, whichever render asked for the image.
   private fun onImageBitmapLoaded() {
     if (!showsPlaceholder) return
+    streamedPrefix = null
     applyRenderedMarkdown(false)
     nativeState.invalidateLayout()
     onLayoutInvalidatedListener?.callAndForget()
@@ -382,7 +393,39 @@ private constructor(
       }
     }
 
+    private val trimMemoryRegistered = AtomicBoolean(false)
+
+    private fun dropCachesOnTrimMemory() {
+      if (!trimMemoryRegistered.compareAndSet(false, true)) return
+      AndroidHost.context.applicationContext.registerComponentCallbacks(
+        object : ComponentCallbacks2 {
+          @Suppress("DEPRECATION")
+          override fun onTrimMemory(level: Int) {
+            if (
+              level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) {
+              dropCaches()
+            }
+          }
+          @Deprecated("Deprecated in Java")
+          override fun onLowMemory() = dropCaches()
+          override fun onConfigurationChanged(newConfig: Configuration) {}
+        },
+      )
+    }
+
+    private fun dropCaches() {
+      renderedCache.evictAll()
+      imageBitmapCache.evictAll()
+      tokenCache.evictAll()
+      linkVariantCache.evictAll()
+      linkMenuCache.evictAll()
+    }
+
     override fun constructor(): HybridT3MarkdownView {
+      dropCachesOnTrimMemory()
       val container = MarkdownContainerView(AndroidHost.context)
       val measure = LayoutNode.Measure { width, widthMode, _, _ ->
         if (!Log.isLoggable(LOG_TAG, Log.DEBUG)) {
@@ -804,6 +847,8 @@ private constructor(
     private const val FENCED_MARGIN_TOP_DP = 4f
     private const val FENCED_MARGIN_BOTTOM_DP = 12f
     private const val MAX_QUOTE_DEPTH = 8
+    // Text a streaming document finishes in one segment before the next block starts another.
+    private const val STREAMED_SEGMENT_CHARS = 1000
     // An icon and the text it covers are one unbreakable unit, kept this narrow so a long token wraps.
     private const val ICON_RUN_EMS = 8f
 
@@ -1000,6 +1045,78 @@ private constructor(
     }
 
     /**
+     * What a streaming document's next block needs to know of the finished ones before it. `line` is
+     * where that block starts in the lines being drawn, 0 while none has finished since they began.
+     */
+    private data class StreamCursor(
+      var line: Int = 0,
+      var segmentCount: Int = 0,
+      var marginBottom: Float = 0f,
+      var first: Boolean = true,
+      var afterList: Boolean = false,
+      var taskCount: Int = 0,
+      var missingImages: Boolean = false,
+    )
+
+    /** The start of a streaming document whose blocks are finished: more text cannot change them. */
+    private class StreamedPrefix(
+      val text: String,
+      val segments: List<MarkdownSegment>,
+      val context: RenderContext,
+      val cursor: StreamCursor,
+    ) {
+      fun startsDocument(document: String, next: RenderContext): Boolean =
+        context.style === next.style &&
+          context.links === next.links &&
+          context.density == next.density &&
+          context.softBreaks == next.softBreaks &&
+          context.references == next.references &&
+          document.startsWith(text)
+    }
+
+    private class StreamedRender(val document: RenderedDocument, val prefix: StreamedPrefix?)
+
+    /**
+     * Draws only what follows `previous`, whose segments keep their layouts, when the document still
+     * starts with it. The result carries the prefix for the next update.
+     */
+    private fun renderStreaming(
+      raw: String,
+      style: MarkdownStyle,
+      links: DocumentLinks,
+      density: Float,
+      softBreaks: Boolean,
+      previous: StreamedPrefix?,
+      shownImages: Map<String, Bitmap>,
+      onImageLoaded: (() -> Unit)?,
+    ): StreamedRender {
+      if (raw.isEmpty()) return StreamedRender(EMPTY_DOCUMENT, null)
+      val text = raw.replace("\r\n", "\n")
+      // A definition links the blocks before it too, so they are collected from the whole document.
+      val references = if (text.contains("]:")) collectReferences(text.split("\n")) else emptyMap()
+      val context = RenderContext(style, links, density, softBreaks, null, shownImages, onImageLoaded, references)
+      val out = DocumentBuilder(context)
+      val resumed = previous?.takeIf { it.startsDocument(text, context) }
+      val cursor = resumed?.cursor?.copy(line = 0) ?: StreamCursor()
+      val start = resumed?.text?.length ?: 0
+      if (resumed != null) {
+        out.segments.addAll(resumed.segments)
+        context.taskCount = cursor.taskCount
+        context.missingImages = cursor.missingImages
+        context.images.putAll(resumed.context.images)
+      }
+      val lines = text.substring(start).split("\n")
+      renderBlocks(out, lines, 0, cursor)
+      out.flushText()
+      val document = RenderedDocument(out.segments, context.missingImages, context.images)
+      if (cursor.line == 0) return StreamedRender(document, resumed)
+      var end = start
+      for (index in 0 until cursor.line) end += lines[index].length + 1
+      val finished = ArrayList(out.segments.subList(0, cursor.segmentCount))
+      return StreamedRender(document, StreamedPrefix(text.substring(0, end), finished, context, cursor))
+    }
+
+    /**
      * A color under the spans already in the range. A span set later wins, so a link, inline code
      * or a syntax token inside a heading or a quote is set again after the color that surrounds it.
      */
@@ -1083,16 +1200,24 @@ private constructor(
       )
     }
 
-    /** `quoteDepth` is how many blockquotes hold these lines: what they draw is inset past the bars. */
-    private fun renderBlocks(out: DocumentBuilder, lines: List<String>, quoteDepth: Int) {
+    /**
+     * `quoteDepth` is how many blockquotes hold these lines: what they draw is inset past the bars.
+     * `stream` is where a streaming document resumes, and is moved to its last finished block.
+     */
+    private fun renderBlocks(
+      out: DocumentBuilder,
+      lines: List<String>,
+      quoteDepth: Int,
+      stream: StreamCursor? = null,
+    ) {
       val context = out.context
       val sb = out.sb
       val style = context.style
       val density = context.density
       val quoteInset = quoteDepth * context.dp(QUOTE_INDENT_DP)
-      var marginBottom = 0f
-      var first = true
-      var afterList = false
+      var marginBottom = stream?.marginBottom ?: 0f
+      var first = stream?.first ?: true
+      var afterList = stream?.afterList ?: false
       var i = 0
 
       // List continuations can be indented like code. The shared parser never marks math inside code.
@@ -1138,6 +1263,23 @@ private constructor(
         if (trimmed.isEmpty()) {
           i++
           continue
+        }
+
+        // A blank line ends every block that can end, so what comes after it leaves them as they are.
+        if (
+          stream != null &&
+            i > 0 &&
+            lines[i - 1].isBlank() &&
+            (sb.isEmpty() || sb.length >= STREAMED_SEGMENT_CHARS)
+        ) {
+          out.flushText()
+          stream.line = i
+          stream.segmentCount = out.segments.size
+          stream.marginBottom = marginBottom
+          stream.first = first
+          stream.afterList = afterList
+          stream.taskCount = context.taskCount
+          stream.missingImages = context.missingImages
         }
 
         val formula = context.math?.block(trimmed)
@@ -1820,6 +1962,27 @@ private constructor(
       if (cursor < input.length) appendText(sb, input, cursor, input.length, context)
     }
 
+    private val tokenCache = object : LruCache<String, IntArray>(512 * 1024) {
+      override fun sizeOf(key: String, value: IntArray): Int = key.length * 2 + value.size * 4
+    }
+
+    private fun tokenizeCached(code: String, langId: Int): IntArray? {
+      val key = "$langId:$code"
+      tokenCache.get(key)?.let { return it }
+      // The UI thread waits on the same lexer lock; a starved MIN_PRIORITY prewarm must not hold it.
+      val tid = Process.myTid()
+      val priority = Process.getThreadPriority(tid)
+      val boost = priority > Process.THREAD_PRIORITY_DEFAULT
+      if (boost) Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+      val records = try {
+        T3HighlightsNative.tokenize(code, langId)
+      } finally {
+        if (boost) Process.setThreadPriority(priority)
+      }
+      if (records != null) tokenCache.put(key, records)
+      return records
+    }
+
     private fun applySyntaxHighlight(
       sb: SpannableStringBuilder,
       offset: Int,
@@ -1830,7 +1993,7 @@ private constructor(
       if (code.length > 16_384) return
       val langId = languageIdForFence(langHint)
       if (langId > 0) {
-        val records = T3HighlightsNative.tokenize(code, langId)
+        val records = tokenizeCached(code, langId)
         if (records != null && records.size >= 2) {
           val palette = if (style.isDark) PIERRE_DARK_COLORS else PIERRE_LIGHT_COLORS
           val styles = if (style.isDark) PIERRE_DARK_FONT_STYLES else PIERRE_LIGHT_FONT_STYLES

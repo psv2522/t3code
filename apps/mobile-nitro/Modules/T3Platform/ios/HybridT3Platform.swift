@@ -41,6 +41,10 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     DeviceSignals.shared.appStateListener = listener
   }
 
+  func setMemoryPressureListener(listener: (any Callback<(), Void>)?) throws {
+    DeviceSignals.shared.memoryPressureListener = listener
+  }
+
   func getNetworkPath() throws -> NetworkPath { DeviceSignals.shared.networkPath }
 
   func setNetworkPathListener(listener: (any Callback<(NetworkPath), Void>)?) throws {
@@ -239,6 +243,29 @@ final class HybridT3Platform: HybridT3PlatformSpec {
       let url = try Self.cacheURL(path)
       guard FileManager.default.fileExists(atPath: url.path) else { return }
       try FileManager.default.removeItem(at: url)
+    }
+  }
+
+  func pruneCacheFiles(path: String, maxBytes: Double) throws -> any Promise<Void> {
+    return .async {
+      let url = try Self.cacheURL(path)
+      let keys: Set<URLResourceKey> = [
+        .contentModificationDateKey, .totalFileAllocatedSizeKey, .isRegularFileKey,
+      ]
+      guard
+        let files = try? FileManager.default.contentsOfDirectory(
+          at: url, includingPropertiesForKeys: Array(keys))
+      else { return }
+      let entries = files.compactMap { file -> (url: URL, written: Date, size: Int)? in
+        guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true
+        else { return nil }
+        return (file, values.contentModificationDate ?? .distantPast, values.totalFileAllocatedSize ?? 0)
+      }
+      var kept = 0.0
+      for entry in entries.sorted(by: { $0.written > $1.written }) {
+        kept += Double(entry.size)
+        if kept > maxBytes { try? FileManager.default.removeItem(at: entry.url) }
+      }
     }
   }
 
@@ -567,9 +594,10 @@ private final class DeviceSignals: @unchecked Sendable {
   private var state = "active"
   private var backgroundedAtMs: Double?
   private var completedBackgroundDurationMs: Double?
-  private var path = NetworkPath(status: "unknown", kind: "none")
+  private var path = NetworkPath(status: "unknown", kind: "none", network: "")
   private var onAppState: (any Callback<(String), Void>)?
   private var onNetworkPath: (any Callback<(NetworkPath), Void>)?
+  private var onMemoryPressure: (any Callback<(), Void>)?
   private let monitor = NWPathMonitor()
 
   private init() {
@@ -600,6 +628,11 @@ private final class DeviceSignals: @unchecked Sendable {
         self?.update(state: value)
       }
     }
+    center.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.memoryPressureListener?.callAndForget()
+    }
     monitor.pathUpdateHandler = { [weak self] update in
       self?.update(path: Self.describe(update))
     }
@@ -618,6 +651,11 @@ private final class DeviceSignals: @unchecked Sendable {
   var networkPathListener: (any Callback<(NetworkPath), Void>)? {
     get { lock.withLock { onNetworkPath } }
     set { lock.withLock { onNetworkPath = newValue } }
+  }
+
+  var memoryPressureListener: (any Callback<(), Void>)? {
+    get { lock.withLock { onMemoryPressure } }
+    set { lock.withLock { onMemoryPressure = newValue } }
   }
 
   private func update(state next: String) {
@@ -659,13 +697,15 @@ private final class DeviceSignals: @unchecked Sendable {
   }
 
   private static func describe(_ path: NWPath) -> NetworkPath {
-    guard path.status == .satisfied else { return NetworkPath(status: "offline", kind: "none") }
+    guard path.status == .satisfied else {
+      return NetworkPath(status: "offline", kind: "none", network: "")
+    }
     let kind =
       path.usesInterfaceType(.wifi)
       ? "wifi"
       : path.usesInterfaceType(.cellular)
         ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
-    return NetworkPath(status: "online", kind: kind)
+    return NetworkPath(status: "online", kind: kind, network: "")
   }
 }
 

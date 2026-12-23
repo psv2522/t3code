@@ -86,7 +86,7 @@ const entries: string[] = [];
 for (const [kind, icon] of [...marks].toSorted(([a], [b]) => a.localeCompare(b))) {
   const name = kind.replace(/[^A-Za-z0-9]/g, "");
   NodeFS.writeFileSync(NodePath.join(directory, `${kind}.svg`), svg(icon));
-  imports.push(`import ${name} from "./${kind}.svg";`);
+  imports.push(`import { lazyImage as ${name} } from "./${kind}.svg";`);
   entries.push(
     `  ${JSON.stringify(kind)}: { image: ${name}, tinted: ${isMonochromeSourceControlIcon(icon)} },`,
   );
@@ -97,7 +97,7 @@ NodeFS.writeFileSync(
     'import type { ImageLoader } from "nitro-ui-renderer/hybrids";\n\n' +
     imports.join("\n") +
     "\n\n/** Host kinds, and `tracker-<kind>` for issue trackers. A tinted mark is drawn as a mask. */\n" +
-    "export const sourceControlMarks: Record<string, { image: ImageLoader; tinted: boolean }> = {\n" +
+    "export const sourceControlMarks: Record<string, { image: () => ImageLoader; tinted: boolean }> = {\n" +
     entries.join("\n") +
     "\n};\n",
 );

@@ -11,11 +11,13 @@ import com.margelo.nitro.app.t3uikit.HybridT3UIKit
 import com.margelo.nitro.navigation.AndroidNavigationChrome
 import com.margelo.nitroui.runtime.NitroActivity
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 class MainActivity : NitroActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    // Preload libghostty-vt.so before NitroUIRuntime loads so Android's linker satisfies its SONAME.
-    System.loadLibrary("ghostty-vt")
+    // NitroUIRuntime needs libghostty-vt.so loaded first to satisfy its SONAME. Loads are serialized
+    // and this starts well before the runtime's preload; if that preload still loses, JSRuntime retries.
+    thread(name = "GhosttyLibrary") { System.loadLibrary("ghostty-vt") }
     HybridT3Platform.startStartupPrefetch(applicationContext)
     val launchedFromHistory = isLaunchedFromHistory(intent)
     if (savedInstanceState != null || launchedFromHistory) {
@@ -27,6 +29,7 @@ class MainActivity : NitroActivity() {
       window.decorView.importantForContentCapture =
         View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
     }
+    requestHighestRefreshRate()
     WindowCompat.setDecorFitsSystemWindows(window, false)
     AndroidNavigationChrome.applyWindowChrome(this)
     if (savedInstanceState == null && !launchedFromHistory) {
@@ -52,6 +55,20 @@ class MainActivity : NitroActivity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus) HybridT3UIKit.releaseJumpModifier()
+  }
+
+  private fun requestHighestRefreshRate() {
+    val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      display
+    } else {
+      @Suppress("DEPRECATION")
+      windowManager.defaultDisplay
+    }
+    val current = screen?.mode ?: return
+    val fastest = screen.supportedModes
+      .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+      .maxByOrNull { it.refreshRate } ?: return
+    window.attributes = window.attributes.apply { preferredDisplayModeId = fastest.modeId }
   }
 
   private fun isLaunchedFromHistory(intent: Intent?): Boolean =

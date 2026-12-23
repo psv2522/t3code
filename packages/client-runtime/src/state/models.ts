@@ -71,11 +71,18 @@ export type ThreadStructureThread = Omit<
   "updatedAt" | "lastVisitedAt" | "opens"
 >;
 
+type ProjectionPlan = OrchestrationV2ThreadProjection["plans"][number];
+
+export type ThreadStructurePlan =
+  | Exclude<ProjectionPlan, { readonly kind: "proposed_plan" }>
+  | Omit<Extract<ProjectionPlan, { readonly kind: "proposed_plan" }>, "markdown">;
+
 export type ThreadStructure = Omit<
   OrchestrationV2ThreadProjection,
-  "thread" | "turnItems" | "visibleTurnItems" | "updatedAt"
+  "thread" | "plans" | "turnItems" | "visibleTurnItems" | "updatedAt"
 > & {
   readonly thread: ThreadStructureThread;
+  readonly plans: ReadonlyArray<ThreadStructurePlan>;
   readonly turnItems: ReadonlyArray<ThreadStructureTurnItem>;
   readonly visibleTurnItems: ReadonlyArray<ThreadStructureVisibleTurnItem>;
 };

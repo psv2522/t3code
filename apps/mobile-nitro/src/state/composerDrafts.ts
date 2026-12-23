@@ -244,6 +244,7 @@ function scheduleSave() {
 
 /** Writes a pending save now, before the OS can suspend the app ahead of its timer. */
 export function flushComposerDrafts(): Promise<void> {
+  applyTypedTexts();
   if (timer !== undefined) {
     clearTimeout(timer);
     timer = undefined;
@@ -254,16 +255,39 @@ export function flushComposerDrafts(): Promise<void> {
 
 function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {
   void load();
+  const draft = readComposerDraft(key);
+  typedTexts.delete(key);
   const current = appAtomRegistry.get(state);
   appAtomRegistry.set(state, {
     ...current,
-    drafts: { ...current.drafts, [key]: transform(current.drafts[key] ?? EMPTY_DRAFT) },
+    drafts: { ...current.drafts, [key]: transform(draft) },
   });
   scheduleSave();
 }
 
+const TYPED_TEXT_DELAY_MS = 250;
+const typedTexts = new Map<string, string>();
+let typedTimer: ReturnType<typeof setTimeout> | undefined;
+
+function applyTypedTexts() {
+  clearTimeout(typedTimer);
+  typedTimer = undefined;
+  for (const key of typedTexts.keys()) update(key, (draft) => draft);
+}
+
+/**
+ * setComposerDraftText for text as it is typed: the store, and every reader subscribed to it,
+ * takes a burst of keystrokes as one change. readComposerDraft sees the text at once.
+ */
+export function setTypedComposerDraftText(key: string, text: string): void {
+  typedTexts.set(key, text);
+  typedTimer ??= setTimeout(applyTypedTexts, TYPED_TEXT_DELAY_MS);
+}
+
 export function readComposerDraft(key: string): ComposerDraft {
-  return appAtomRegistry.get(state).drafts[key] ?? EMPTY_DRAFT;
+  const draft = appAtomRegistry.get(state).drafts[key] ?? EMPTY_DRAFT;
+  const typed = typedTexts.get(key);
+  return typed === undefined || typed === draft.text ? draft : { ...draft, text: typed };
 }
 
 /** Resolves once the saved drafts file has been read into memory. */
@@ -383,6 +407,9 @@ clearWhenEnvironmentRemoved(async (environmentId) => {
     if (Option.isSome(files)) discardAttachmentFiles(files.value.newChatPicks.attachments);
     return false;
   });
+  for (const key of typedTexts.keys()) {
+    if (key.startsWith(`${environmentId}:`)) typedTexts.delete(key);
+  }
   appAtomRegistry.set(state, { ...current, drafts });
   scheduleSave();
 });
