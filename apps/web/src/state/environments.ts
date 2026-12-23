@@ -132,6 +132,17 @@ export function useEnvironmentLabel(environmentId: EnvironmentId | null): string
   );
 }
 
+/** Whether this client has `environmentId` enabled. Connection changes do not re-render. */
+export function useEnvironmentEnabled(environmentId: EnvironmentId | null): boolean {
+  return useAtomValue(
+    environmentId === null ? NO_ENVIRONMENT_CATALOG_ATOM : environmentCatalog.catalogValueAtom,
+    (catalog) =>
+      environmentId !== null &&
+      catalog !== null &&
+      catalog.entries.get(environmentId)?.enabled === true,
+  );
+}
+
 /** Whether `environmentId` is connected. Unrelated config updates do not re-render. */
 export function useEnvironmentConnected(environmentId: EnvironmentId | null): boolean {
   return useAtomValue(
