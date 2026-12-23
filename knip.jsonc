@@ -137,6 +137,7 @@
     "apps/mobile-nitro": {
       // Nitro UI loads the bundler plugins by their paths in app.json.
       "ignore": ["bundler/*.ts"],
+      "ignoreDependencies": ["@generaltranslation/compiler"],
     },
     "apps/mobile": {
       // Read the resolver and transformer without bundling WebViews or generating licenses.
