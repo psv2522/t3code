@@ -370,6 +370,12 @@ const SETTINGS_ROWS = [
     environmentOnly: true,
   },
   {
+    id: "show-highest-reasoning-efforts",
+    title: "Show highest reasoning levels",
+    to: "/settings/threads",
+    searchTerms: ["max ultra ultracode ultrathink reasoning effort thinking models"],
+  },
+  {
     id: "default-permissions",
     title: msg("Permissions"),
     to: "/settings/threads",
