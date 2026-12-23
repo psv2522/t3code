@@ -2271,7 +2271,7 @@ export const layer = Layer.effect(
       ),
     );
 
-    yield* scheduler.register("scheduled-tasks", runDueTasks());
+    yield* scheduler.register("scheduled-tasks", runDueTasks(), { isIdle: dueTasks.isIdle });
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
       listRows().pipe(
@@ -3500,7 +3500,6 @@ export const layer = Layer.effect(
       attributes: routineSpan,
     })(function* () {
       const now = yield* Clock.currentTimeMillis;
-      if (yield* pendingWebhooks.isIdle(now)) return;
       const readVersion = yield* pendingWebhooks.version;
       yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now}`;
       const tasks = yield* sql<{ task_id: ScheduledTaskId }>`
@@ -3654,7 +3653,9 @@ export const layer = Layer.effect(
         { discard: true },
       );
     });
-    yield* scheduler.register("webhook-coalescing", dispatchPending());
+    yield* scheduler.register("webhook-coalescing", dispatchPending(), {
+      isIdle: pendingWebhooks.isIdle,
+    });
 
     return ScheduledTaskService.of({
       list,
