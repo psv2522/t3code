@@ -138,7 +138,7 @@ function ModelForm({ form, page }: FormProps) {
   };
   const store = async (
     next: ReadonlyArray<CustomModelDefinition>,
-    sent: CustomModelDefinition | null = form.sent,
+    sent?: CustomModelDefinition | null,
   ) => {
     const current = appAtomRegistry.get(customModelPageAtom);
     if (current === null || !current.connected) {
@@ -153,7 +153,11 @@ function ModelForm({ form, page }: FormProps) {
       fail({ kind: "problem", field: "form", text: mNow(current.lock) });
       return false;
     }
-    patchCustomModelForm(id, { sent, saving: true, problem: null });
+    patchCustomModelForm(id, {
+      sent: sent === undefined ? form.sent : sent,
+      saving: true,
+      problem: null,
+    });
     const { saved, error } = await current.save(next);
     if (!saved) {
       const text = error ?? mNow(msg("The connection dropped before this finished."));

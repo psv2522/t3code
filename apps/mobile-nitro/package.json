@@ -47,8 +47,10 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
+    "@generaltranslation/compiler": "12.0.0-samsara.21",
     "@pierre/icons": "catalog:",
     "@types/react": "catalog:",
+    "oxc-transform-react": "~0.156.0",
     "vite-plus": "catalog:"
   }
 }

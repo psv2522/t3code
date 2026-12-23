@@ -48,6 +48,9 @@ android {
     }
     getByName("release") {
       signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
 }
@@ -55,4 +58,6 @@ android {
 dependencies {
   val runtime = project(":runtime")
   implementation(runtime)
+  // Installs baseline-prof.txt on sideloaded builds, which never get a Play cloud profile.
+  implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

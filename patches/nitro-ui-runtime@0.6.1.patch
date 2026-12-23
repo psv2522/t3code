@@ -1,8 +1,29 @@
 diff --git a/android/CMakeLists.txt b/android/CMakeLists.txt
-index 963b4a76571eed790f8312a0fdc2c435c09ad7dc..9ee7f0b925f816b53308963cd41d994e0b55712b 100644
+index 963b4a76571eed790f8312a0fdc2c435c09ad7dc..bdfcf088b83c55cabb4dbac41b9cf9d30a86ab5d 100644
 --- a/android/CMakeLists.txt
 +++ b/android/CMakeLists.txt
-@@ -108,7 +108,10 @@ if(NITRO_UI_DEV_TOOLS)
+@@ -27,6 +27,12 @@ add_subdirectory("${NITRO_HERMES}/hermes" hermes EXCLUDE_FROM_ALL)
+ set(CMAKE_C_FLAGS_DEBUG "${NITRO_UI_C_FLAGS_DEBUG}")
+ set(CMAKE_CXX_FLAGS_DEBUG "${NITRO_UI_CXX_FLAGS_DEBUG}")
+ 
++# Everything below links into NitroUIRuntime, which needs to export only JNI_OnLoad and Java_*
++# (JNIEXPORT stays visible). Hermes keeps its own visibility: libhermesvm and libjsi are shared.
++set(CMAKE_C_VISIBILITY_PRESET hidden)
++set(CMAKE_CXX_VISIBILITY_PRESET hidden)
++set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
++
+ add_subdirectory("${NITRO_UI_LAYOUT}" layout EXCLUDE_FROM_ALL)
+ # Static Hermes uses NDEBUG to select the VM object layout.
+ target_compile_definitions(NitroUILayout PRIVATE $<$<CONFIG:Debug>:NDEBUG>)
+@@ -93,6 +99,7 @@ add_library(NitroUIRuntime SHARED
+ )
+ target_include_directories(NitroUIRuntime PRIVATE "${NITRO_UI_RUNTIME}/Sources/NitroUIRuntimeCxx" "${NITRO_UI_RUNTIME}/Sources/NitroUIRuntimeCxx/include")
+ target_link_libraries(NitroUIRuntime PRIVATE NitroUILayout NitroLayoutProvider NitroUICore NitroUINetworking NitroUIRenderer NitroUINavigation NitroModules)
++target_link_options(NitroUIRuntime PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--icf=safe")
+ if(NITRO_UI_FRAMEWORK_SOURCE)
+   set_source_files_properties("${NITRO_UI_FRAMEWORK_SOURCE}" PROPERTIES
+     GENERATED TRUE
+@@ -108,7 +115,10 @@ if(NITRO_UI_DEV_TOOLS)
    target_compile_definitions(NitroUIRuntime PRIVATE NITRO_UI_DEV_TOOLS)
  endif()
  
