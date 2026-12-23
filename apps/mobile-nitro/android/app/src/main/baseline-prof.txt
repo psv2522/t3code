@@ -1,0 +1,10 @@
+HSPLcom/margelo/**->**(**)**
+Lcom/margelo/**;
+HSPLcom/t3tools/nitrotrial/**->**(**)**
+Lcom/t3tools/nitrotrial/**;
+HSPLcom/facebook/jni/**->**(**)**
+Lcom/facebook/jni/**;
+HSPLokhttp3/**->**(**)**
+Lokhttp3/**;
+HSPLokio/**->**(**)**
+Lokio/**;
