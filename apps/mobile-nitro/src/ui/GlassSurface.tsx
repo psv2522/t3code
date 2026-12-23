@@ -1,3 +1,4 @@
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import type { ReactNode } from "react";
 import { Platform } from "nitro-ui-core";
 import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
@@ -33,7 +34,10 @@ export function GlassSurface(props: {
     <View
       layout={{ ...props.layout, borderWidth: 1 }}
       style={{
-        background: theme.glassFallback,
+        background:
+          Platform.OS === "android"
+            ? themeColorWithAlpha(theme.glassFallback, 1)
+            : theme.glassFallback,
         borderColor: theme.border,
         cornerRadius: props.cornerRadius,
       }}

@@ -118,10 +118,8 @@ function applyAndroidThemeVariables(
     "--color-drawer": screen,
     "--color-grouped-card": groupedCard,
     "--color-icon-tile": iconTileColor(groupedCard, variables["--color-subtle-strong"]),
-    "--color-composer-surface": themeColorWithAlpha(
-      groupedCard,
-      appearance === "dark" ? 0.94 : 0.96,
-    ),
+    "--color-composer-surface": groupedCard,
+    "--color-glass-fallback": groupedCard,
   };
 }
 
@@ -185,7 +183,7 @@ function buildTheme(
   const v =
     Platform.OS !== "android"
       ? withVisibleSelection(applyIosThemeVariables(resolved, themeId, appearance))
-      : themeId === "material-you"
+      : themeId === "material-you" && systemPalettes !== null
         ? resolved
         : withVisibleSelection(applyAndroidThemeVariables(resolved, themeId, appearance));
   // Clerk's profile pages keep its build-time palette (the default theme) under any app theme.

@@ -27,7 +27,7 @@ import { connectionRouteKind } from "@t3tools/client-runtime/connection";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { firstSentence } from "@t3tools/client-runtime/provider-page-text";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { AuthAccessReadScope } from "@t3tools/contracts/auth";
+import { AuthAccessReadScope, AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -66,6 +66,7 @@ import { EnvironmentHeader, toneColor } from "./EnvironmentHeader.tsx";
 import { EnvironmentIconPicker } from "./EnvironmentIconPicker.tsx";
 import { EnvironmentPageContext, useEnvironmentPage } from "./environmentPage.ts";
 import { showReason } from "./ProblemRow.tsx";
+import { P2codeUpdateSection } from "./P2codeUpdateSection.tsx";
 import { useEnvironmentUpdate } from "./useEnvironmentUpdate.ts";
 
 /** One saved environment: the machine on top, then only what belongs to it. */
@@ -242,7 +243,27 @@ function OptionalBlock(props: { readonly children: ReactNode }) {
 
 function UpdateBlock() {
   const m = useMessages();
-  const { view, check, install } = useEnvironmentPage().update;
+  const { presentation, access, update } = useEnvironmentPage();
+  const { entry, serverConfig } = presentation;
+  const { environmentId, label } = entry.target;
+  const canMaintain = useEnvironmentScope(environmentId, AuthEnvironmentMaintainScope);
+  const { view, check, install } = update;
+  if (
+    entry.serverUpdateRequired !== true &&
+    serverConfig?.environment.capabilities.p2codeUpdate === true
+  ) {
+    return (
+      <OptionalBlock>
+        <P2codeUpdateSection
+          environmentId={environmentId}
+          label={label}
+          version={view.version ?? undefined}
+          connected={access.connected}
+          allowed={canMaintain}
+        />
+      </OptionalBlock>
+    );
+  }
   const { offer } = view;
   if (offer === null) return null;
   const press = () => {

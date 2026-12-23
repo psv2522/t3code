@@ -5,7 +5,8 @@ plugins {
 }
 
 // CI writes the Firebase config for published builds; without it, push stays off.
-if (file("google-services.json").exists()) {
+val hasFirebaseConfig = file("google-services.json").exists()
+if (hasFirebaseConfig) {
   apply(plugin = "com.google.gms.google-services")
 }
 
@@ -21,6 +22,9 @@ android {
     versionName = providers.gradleProperty("nitroVersionName").orNull ?: "1.0"
   }
   sourceSets["main"].jniLibs.srcDir("../../../mobile/modules/t3-terminal/android/src/main/jniLibs")
+  if (!hasFirebaseConfig) {
+    sourceSets["release"].manifest.srcFile("src/noFirebase/AndroidManifest.xml")
+  }
   signingConfigs {
     getByName("debug") {
       storeFile = file("debug.keystore")

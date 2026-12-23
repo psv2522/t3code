@@ -581,5 +581,6 @@ export function createThreadEnvironmentAtoms<R, E>(
     setGroup: early(commands.setGroup, ThreadShellUpdates.setGroup),
     archive: early(commands.archive, () => ThreadShellUpdates.archive),
     delete: early(commands.delete, ThreadShellUpdates.remove),
+    setRuntimeMode: optimistic.wrap(commands.setRuntimeMode, ThreadShellUpdates.setRuntimeMode),
   };
 }

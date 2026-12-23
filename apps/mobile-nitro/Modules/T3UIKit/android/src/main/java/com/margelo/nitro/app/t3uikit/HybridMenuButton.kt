@@ -43,11 +43,21 @@ private constructor(
     onPressListener = listener
   }
 
+  private var touchRawX = -1f
+
   private fun showPopup() {
     val sections = filterMenuSections(items.toList())
     val view = nativeState.view
     // A menu over a whole row belongs to the value at the row's end.
-    val gravity = if (!opensOnLongPress && view.width > view.rootView.width / 2) Gravity.END else Gravity.START
+    val gravity =
+      if (
+        (!opensOnLongPress && view.width > view.rootView.width / 2) ||
+          touchRawX > view.resources.displayMetrics.widthPixels / 2f
+      ) {
+        Gravity.END
+      } else {
+        Gravity.START
+      }
     val menu = T3Menu.show(view, sections, gravity = gravity, onDismiss = { feedback.open = false }) { id ->
       onSelectListener?.callAndForget(id)
     }
@@ -82,7 +92,10 @@ private constructor(
     // JavaScript shares the main thread, so a busy app can take the release before Android's
     // long-press timer. The touch's own times still tell a hold from a tap.
     view.setOnTouchListener { _, event ->
-      if (event.actionMasked == MotionEvent.ACTION_DOWN) longPressed = false
+      if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+        longPressed = false
+        touchRawX = event.rawX
+      }
       val lateHold =
         event.actionMasked == MotionEvent.ACTION_UP &&
           opensOnLongPress &&

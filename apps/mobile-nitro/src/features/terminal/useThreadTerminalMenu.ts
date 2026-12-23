@@ -5,6 +5,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
@@ -59,6 +60,7 @@ import {
 } from "./terminalMenu.ts";
 
 const NO_SERVERS = Atom.make(AsyncResult.initial<never, never>(false));
+const NO_VALUE = Atom.make(null).pipe(Atom.withLabel("nitro:thread-terminal-menu:none"));
 
 /**
  * apps/mobile's thread Terminal menu (threadTerminalMenu): the thread's live shells and a new one
@@ -66,28 +68,46 @@ const NO_SERVERS = Atom.make(AsyncResult.initial<never, never>(false));
  * access.
  */
 export function useThreadTerminalMenu(input: {
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | null;
   readonly navigation: StackNavigationProp<DetailRoutes>;
+  readonly draft?: {
+    readonly project: EnvironmentProject;
+  };
   readonly onOpenTerminal?: (terminalId?: string) => void;
 }): ReadonlyArray<MenuItem> {
-  const { threadRef, navigation } = input;
-  const { environmentId, threadId } = threadRef;
+  const { threadRef, navigation, draft } = input;
+  const environmentId = threadRef?.environmentId ?? null;
+  const threadId = threadRef?.threadId ?? null;
   const m = useMessages();
   const canRead = useEnvironmentScope(environmentId, AuthTerminalReadScope);
   const canOperate = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
-  const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
-  const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
-  const detailWorktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const project = useAtomValue(
-    projectAtomOrNone(environmentId, shell?.projectId ?? thread?.projection.thread.projectId),
+  const shell = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadShells.quietThreadShellAtom(threadRef),
   );
+  const thread = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadDetails.threadOutlineAtom(threadRef),
+  );
+  const detailWorktreePath = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadDetails.worktreePathAtom(threadRef),
+  );
+  const savedProject = useAtomValue(
+    environmentId === null
+      ? NO_VALUE
+      : projectAtomOrNone(environmentId, shell?.projectId ?? thread?.projection.thread.projectId),
+  );
+  const project = savedProject ?? draft?.project ?? null;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const settings = config?.settings;
   const { sessions } = useKnownTerminalSessions({ environmentId, threadId });
   const workspaceRoot = project?.workspaceRoot ?? null;
-  const visible = workspaceRoot !== null && project !== null && (canRead || canOperate);
+  const visible =
+    environmentId !== null &&
+    threadId !== null &&
+    workspaceRoot !== null &&
+    project !== null &&
+    (canRead || canOperate);
   const connected = useAtomValue(
-    environmentPresentations.presentationAtom(environmentId),
+    environmentId === null ? NO_VALUE : environmentPresentations.presentationAtom(environmentId),
     (presentation) => presentation?.connection.phase === "connected",
   );
   const canDiscover = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
@@ -143,6 +163,11 @@ export function useThreadTerminalMenu(input: {
     navigation.push("ThreadTerminal", {
       environmentId,
       threadId,
+      ...(draft === undefined
+        ? {}
+        : {
+            draftProjectId: draft.project.id,
+          }),
       ...(terminalId === undefined ? {} : { terminalId }),
     });
   };
