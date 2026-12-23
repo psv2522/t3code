@@ -15,6 +15,9 @@ import { vi } from "vite-plus/test";
 
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  app: {
+    getPath: vi.fn((name: string) => `/Users/alice/${name === "downloads" ? "Downloads" : name}`),
+  },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -72,6 +75,7 @@ const environmentInput = {
 function makeFakeBrowserWindow() {
   const windowListeners = new Map<string, (...args: readonly unknown[]) => void>();
   const webContentsListeners = new Map<string, (...args: readonly unknown[]) => void>();
+  const sessionListeners = new Map<string, (...args: readonly unknown[]) => void>();
   let zoomLevel = 0;
   const webContents = {
     id: 1,
@@ -83,6 +87,9 @@ function makeFakeBrowserWindow() {
       webRequest: {
         onBeforeSendHeaders: vi.fn(),
       },
+      on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
+        sessionListeners.set(eventName, listener);
+      }),
     },
     copyImageAt: vi.fn(),
     focus: vi.fn(),
@@ -171,6 +178,7 @@ function makeFakeBrowserWindow() {
     navigationHistory: webContents.navigationHistory,
     setIgnoreMenuShortcuts: webContents.setIgnoreMenuShortcuts,
     send: webContents.send,
+    sessionListeners,
     setZoomLevel: webContents.setZoomLevel,
     setWindowButtonPosition: window.setWindowButtonPosition,
     setBackgroundThrottling: webContents.setBackgroundThrottling,
@@ -591,6 +599,41 @@ describe("DesktopWindow", () => {
         );
         beforeInput(event, { ...input, key: "r", isAutoRepeat: false });
         assert.isFalse(fakeWindow.setIgnoreMenuShortcuts.mock.lastCall?.[0]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("keeps preview guests from throttling their timers while hidden", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.ensureMain;
+        const attach = fakeWindow.webContentsListeners.get("will-attach-webview");
+        if (!attach) {
+          return yield* Effect.die("will-attach-webview listener was not registered");
+        }
+
+        const previewEvent = { preventDefault: vi.fn() };
+        const previewPreferences: Record<string, unknown> = {};
+        attach(previewEvent, previewPreferences, { partition: "persist:t3code-preview-test" });
+        assert.equal(previewEvent.preventDefault.mock.calls.length, 0);
+        assert.strictEqual(previewPreferences.backgroundThrottling, false);
+        assert.strictEqual(previewPreferences.sandbox, true);
+
+        const refused = { preventDefault: vi.fn() };
+        const otherPreferences: Record<string, unknown> = {};
+        attach(refused, otherPreferences, { partition: "persist:default" });
+        assert.equal(refused.preventDefault.mock.calls.length, 1);
+        assert.isUndefined(otherPreferences.backgroundThrottling);
       }).pipe(Effect.provide(layer));
     }),
   );
