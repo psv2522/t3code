@@ -57,6 +57,7 @@ import {
   isClientSettingsHydrated,
   subscribeClientSettingsHydration,
   startModelPreferencesMigration,
+  startClientSettingsSync,
   subscribeClientSettings,
 } from "./hooks/useSettings";
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
@@ -353,6 +354,7 @@ export function startAppServices(): AppRouter {
   startModelPreferencesMigration();
   startFollowingWorkspaceDefaults();
   startGitHubStarPromptSync();
+  startClientSettingsSync();
   startAgentOpenedPreviews((host) => {
     if (router.state.status !== "idle" || isThreadPoppedOut(host)) return false;
     const mounted = readMountedThreadRef(router);

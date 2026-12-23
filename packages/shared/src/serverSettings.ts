@@ -1,3 +1,4 @@
+import { mergeSyncedClientSettings } from "./syncedClientSettings.ts";
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -465,6 +466,7 @@ export function applyServerSettingsPatch(
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
+    syncedClientSettings,
     ...patchForMerge
   } = patch;
   let codexMcpToolApprovals = current.codexMcpToolApprovals;
@@ -580,6 +582,14 @@ export function applyServerSettingsPatch(
     eagerMcpServers: setMcpServerEager
       ? setMembership(next.eagerMcpServers, setMcpServerEager.name, setMcpServerEager.eager)
       : next.eagerMcpServers,
+    ...(syncedClientSettings === undefined
+      ? {}
+      : {
+          syncedClientSettings: mergeSyncedClientSettings(
+            current.syncedClientSettings ?? {},
+            syncedClientSettings,
+          ),
+        }),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
