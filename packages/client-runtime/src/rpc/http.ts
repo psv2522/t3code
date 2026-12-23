@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
@@ -183,7 +184,7 @@ export const makeEnvironmentHttpApiUrlBuilder = (httpBaseUrl: string) => {
   return builder;
 };
 
-const failRemoteRequest = (
+export const failRemoteRequest = (
   requestUrl: string,
   cause: unknown,
 ): Effect.Effect<never, RemoteEnvironmentRequestError> => {
@@ -225,6 +226,26 @@ const failRemoteRequest = (
         msg`Failed to fetch remote environment endpoint ${{ url: requestUrl }} (${{ cause: String(cause) }}).`,
       ),
       cause,
+    }),
+  );
+};
+
+const decodeEnvironmentHttpCommonError = Schema.decodeUnknownEffect(
+  Schema.toCodecJson(EnvironmentHttpCommonError),
+);
+
+/** Fails with the error a `response-only` request's unsuccessful response carries. */
+export const failEnvironmentHttpResponse = (
+  response: HttpClientResponse.HttpClientResponse,
+): Effect.Effect<never, HttpClientError.HttpClientError | EnvironmentHttpCommonError> => {
+  const statusError = new HttpClientError.HttpClientError({
+    reason: new HttpClientError.StatusCodeError({ request: response.request, response }),
+  });
+  return response.json.pipe(
+    Effect.flatMap(decodeEnvironmentHttpCommonError),
+    Effect.matchEffect({
+      onFailure: () => Effect.fail(statusError),
+      onSuccess: Effect.fail,
     }),
   );
 };

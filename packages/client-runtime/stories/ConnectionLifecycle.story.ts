@@ -640,7 +640,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
           connectionId: "bearer:publish-only-lan",
         }),
         Story.advance("1 second"),
-        Story.advance("5 seconds"),
+        Story.advance("3100 millis"),
         Story.Client.awaitPhase(publishOnly, "backoff"),
         Connection.expectState(publishOnly, {
           failure: { tag: "ConnectionTransientError" },

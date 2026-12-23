@@ -212,6 +212,7 @@ export function makeBackgroundActivity<R>(options: {
       // Android pauses JS timers in the background, so a debounced report would wait for the
       // next foreground, and hosts would keep treating this device as visible until its lease ends.
       const backgroundReports = yield* Queue.sliding<void>(1);
+      const foregroundStates = yield* Queue.sliding<boolean>(1);
       const lastSentByEnvironment = new Map<EnvironmentId, LastSentReport>();
       const inFlightByEnvironment = new Map<EnvironmentId, ReportAttempt>();
       const latestAttemptByEnvironment = new Map<EnvironmentId, ReportAttempt>();
@@ -597,15 +598,18 @@ export function makeBackgroundActivity<R>(options: {
         Effect.sync(() => {
           const removeScopeListener = onRetainedScopesChange(scheduleCurrentStateReport);
           const removeAppStateListener = options.appState.onChange((nextState) => {
-            const changed = isForeground(appState) !== isForeground(nextState);
+            const nextForeground = isForeground(nextState);
+            const changed = isForeground(appState) !== nextForeground;
             appState = nextState;
             if (!changed) return;
             lifecycleVersion += 1;
-            if (!isForeground(nextState)) {
+            if (!nextForeground) {
               cancelAllPendingRetries();
             }
+            Queue.offerUnsafe(foregroundStates, nextForeground);
             scheduleCurrentStateReport();
           });
+          Queue.offerUnsafe(foregroundStates, isForeground(appState));
           return () => {
             disposed = true;
             cancelAllPendingRetries();
@@ -634,9 +638,18 @@ export function makeBackgroundActivity<R>(options: {
         Stream.runForEach(() => (!isForeground(appState) ? report : Effect.void)),
         Effect.forkScoped,
       );
-      yield* Effect.sync(() => {
-        if (isForeground(appState)) requestReport();
-      }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
+      yield* Stream.fromQueue(foregroundStates).pipe(
+        Stream.changes,
+        Stream.switchMap((foreground) =>
+          foreground
+            ? Stream.fromEffect(Effect.sync(requestReport)).pipe(
+                Stream.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)),
+              )
+            : Stream.empty,
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
     }),
   );
 

@@ -186,7 +186,11 @@ const make = Effect.gen(function* () {
       Stream.suspend(() =>
         followStreamInEnvironment(
           environmentId,
-          subscribe(WS_METHODS.pullRequestsSubscribeRefreshes, { scoped: true }),
+          subscribe(
+            WS_METHODS.pullRequestsSubscribeRefreshes,
+            { scoped: true },
+            { pauseInBackground: true },
+          ),
         ),
       ).pipe(
         Stream.mapAccum(
@@ -206,8 +210,10 @@ const make = Effect.gen(function* () {
       Stream.suspend(() =>
         followStreamInEnvironment(
           environmentId,
-          subscribeDynamicWithSession(WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes, () =>
-            Effect.succeed({}),
+          subscribeDynamicWithSession(
+            WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
+            () => Effect.succeed({}),
+            { pauseInBackground: true },
           ),
         ),
       ).pipe(

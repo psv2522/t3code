@@ -829,7 +829,7 @@ export const layer = Layer.effectContext(
       yieldToHost: yieldToBrowserTask,
     });
     const encodeThreadText = makeStoredThreadSnapshotEncoder({
-      format: "full",
+      format: "compact",
       yieldToHost: yieldToBrowserTask,
     });
     const encodeStoredThreadSnapshot = (stored: Parameters<typeof encodeThreadText>[0]) =>
