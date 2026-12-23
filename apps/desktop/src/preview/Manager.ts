@@ -95,7 +95,10 @@ import {
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
-import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import {
+  type BackgroundThrottlingHold,
+  holdBackgroundThrottlingOff,
+} from "../window/backgroundThrottling.ts";
 import pictureInPictureHtml from "./pictureInPicture.html?raw";
 
 export type PreviewNavStatus =
@@ -750,17 +753,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (Option.isNone(mainWindow)) return;
     yield* setWindowBackgroundThrottling(mainWindow.value, enabled);
   });
-  const setFrameCaptureWebContentsBackgroundThrottling = Effect.fnUntraced(function* (
+  const holdGuestUnthrottled = Effect.fnUntraced(function* (
     wc: Electron.WebContents,
-    enabled: boolean,
+    reason: BackgroundThrottlingHold,
+    held: boolean,
   ) {
-    if (wc.isDestroyed()) return;
     yield* attempt(
       {
         operation: "frameCapture.setBackgroundThrottling",
         webContentsId: wc.id,
       },
-      () => wc.setBackgroundThrottling(enabled),
+      () => holdBackgroundThrottlingOff(wc, reason, held),
     );
   });
   const restoreFrameCaptureWebContentsBackgroundThrottling = Effect.fnUntraced(function* (
@@ -771,7 +774,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       (webContentsId) => {
         const wc = webContents.fromId(webContentsId);
         if (!wc || wc.isDestroyed()) return Effect.void;
-        return setFrameCaptureWebContentsBackgroundThrottling(wc, true).pipe(
+        return holdGuestUnthrottled(wc, "frame-capture", false).pipe(
           Effect.retry({ times: 2 }),
           Effect.catch((error) =>
             Effect.logWarning("Failed to restore preview webview frame capture throttling.", {
@@ -793,7 +796,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       if (!current || current.unthrottledWebContentsIds.has(wc.id)) {
         return Effect.succeed([undefined, sessions] as const);
       }
-      return setFrameCaptureWebContentsBackgroundThrottling(wc, false).pipe(
+      return holdGuestUnthrottled(wc, "frame-capture", true).pipe(
         Effect.tap(() =>
           Effect.gen(function* () {
             if (!current.consumers.has("recording")) return;
@@ -2017,6 +2020,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
     yield* rendererHistory.register(wc, { surface: "preview", tabId });
+    // Server tabs keep their timers while hidden, so background heartbeats survive.
+    if (tab.serverTab) yield* holdGuestUnthrottled(wc, "server-tab", true).pipe(Effect.ignore);
     const attached = yield* Ref.get(attachedRef);
     const annotationTheme = yield* Ref.get(annotationThemeRef);
     const currentAttachment = attached.get(webContentsId);
@@ -2791,10 +2796,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   });
 
   const setShown = Effect.fn("PreviewManager.setShown")(function* (tabId: string, shown: boolean) {
-    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
-    if (!serverTab) return;
-    browserHost.setShown(serverTab, shown);
-    yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+    const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+    if (!tab) return;
+    if (tab.serverTab) {
+      browserHost.setShown(tab.serverTab, shown);
+      yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
+      return;
+    }
+    if (tab.webContentsId === null) return;
+    const wc = webContents.fromId(tab.webContentsId);
+    if (wc) yield* holdGuestUnthrottled(wc, "visible", shown).pipe(Effect.ignore);
   });
 
   const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (
@@ -3170,7 +3181,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               return [false, sessions] as const;
             }
             if (!current.unthrottledWebContentsIds.has(wc.id)) {
-              yield* setFrameCaptureWebContentsBackgroundThrottling(wc, false);
+              yield* holdGuestUnthrottled(wc, "frame-capture", true);
             }
             let scope = current.scope;
             if (consumer === "picture-in-picture" && scope === null) {
@@ -3192,7 +3203,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           if (sessions.size === 0) {
             yield* setFrameCaptureBackgroundThrottling(false);
           }
-          yield* setFrameCaptureWebContentsBackgroundThrottling(wc, false).pipe(
+          yield* holdGuestUnthrottled(wc, "frame-capture", true).pipe(
             Effect.onError(() =>
               sessions.size === 0
                 ? setFrameCaptureBackgroundThrottling(true).pipe(Effect.ignore)

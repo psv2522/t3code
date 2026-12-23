@@ -10,6 +10,7 @@ import type {
 
 const START_TIMEOUT_MS = 1_000;
 const RESULT_TIMEOUT_MS = 4_000;
+const STANDBY_IDLE_TTL_MS = 60_000;
 
 export type AccessibilityRead = {
   readonly started: Promise<void>;
@@ -134,14 +135,19 @@ export function startSnapShotAccessibilityProcess(workerPath: string): Accessibi
 
 export function makeSnapShotAccessibilityProcessPool(workerPath: string): AccessibilityProcessPool {
   let standby: AccessibilityProcess | undefined;
+  let standbyExpiry: ReturnType<typeof setTimeout> | undefined;
   const active = new Set<AccessibilityProcess>();
   let closed = false;
 
   const warm = () => {
     if (closed || standby?.alive) return;
     standby = startSnapShotAccessibilityProcess(workerPath);
+    standbyExpiry = setTimeout(cool, STANDBY_IDLE_TTL_MS);
+    standbyExpiry.unref();
   };
   const cool = () => {
+    if (standbyExpiry) clearTimeout(standbyExpiry);
+    standbyExpiry = undefined;
     standby?.close();
     standby = undefined;
   };
@@ -154,6 +160,8 @@ export function makeSnapShotAccessibilityProcessPool(workerPath: string): Access
       const workerProcess = standby?.alive
         ? standby
         : startSnapShotAccessibilityProcess(workerPath);
+      if (standbyExpiry) clearTimeout(standbyExpiry);
+      standbyExpiry = undefined;
       standby = undefined;
       warm();
       active.add(workerProcess);

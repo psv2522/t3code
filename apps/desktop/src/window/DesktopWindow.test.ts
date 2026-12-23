@@ -1050,6 +1050,24 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect("saves main window downloads into Downloads without a Save dialog", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+      }).pipe(Effect.provide(layerTest({ window: fakeWindow.window, createCount, mainWindow })));
+
+      const setSavePath = vi.fn();
+      fakeWindow.sessionListeners.get("will-download")?.(
+        { preventDefault: vi.fn() },
+        { getFilename: () => "clip.mp4", setSavePath, once: vi.fn() },
+      );
+      assert.deepEqual(setSavePath.mock.calls, [["/Users/alice/Downloads/clip.mp4"]]);
+    }),
+  );
   it.effect("delivers capture completion and late errors without taking focus back", () =>
     Effect.gen(function* () {
       const operations: Array<string> = [];

@@ -61,6 +61,7 @@ import { resolveSpellCheckerLanguages } from "./SpellCheckerLanguages.ts";
 import { holdBackgroundThrottlingOff } from "./backgroundThrottling.ts";
 import { renderHtml } from "../DesktopHtml.ts";
 import connectingTemplate from "./connecting.html?raw";
+import { attachSessionDownloads, createDownloadPathReserver } from "./DesktopDownloadPaths.ts";
 
 const WINDOWS_TITLEBAR_HEIGHT = 40;
 
@@ -533,6 +534,11 @@ export const make = Effect.gen(function* () {
   // The theme as of the last sync, for the title bar of a pop-out opened after it.
   let shouldUseDarkColors = false;
 
+  const downloadPaths = createDownloadPathReserver({
+    directory: () => Electron.app.getPath("downloads"),
+    path: environment.path,
+  });
+
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
     if (Option.isSome(splash) && !splash.value.isDestroyed()) {
@@ -620,7 +626,7 @@ export const make = Effect.gen(function* () {
       webPreferences: {
         preload: environment.preloadPath,
         scrollBounce: true,
-        // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
+        // Hidden-renderer throttling stalls first paint; the "first-reveal" hold lifts after it.
         backgroundThrottling: false,
         contextIsolation: true,
         nodeIntegration: false,
@@ -638,6 +644,7 @@ export const make = Effect.gen(function* () {
 
     if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);
     pendingMainReveals.set(window, Effect.void);
+    holdBackgroundThrottlingOff(window.webContents, "first-reveal", true);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
@@ -729,6 +736,9 @@ export const make = Effect.gen(function* () {
     window.webContents.on("dom-ready", () => {
       void trackHostComposition(window.webContents).catch(() => {});
     });
+    attachSessionDownloads(window.webContents.session, downloadPaths, (savePath) =>
+      Electron.shell.showItemInFolder(savePath),
+    );
     window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
       if (
         typeof params.partition !== "string" ||
@@ -1298,7 +1308,7 @@ export const make = Effect.gen(function* () {
         return;
       firstRevealComplete = true;
       pendingMainReveals.delete(window);
-      window.webContents.setBackgroundThrottling(true);
+      holdBackgroundThrottlingOff(window.webContents, "first-reveal", false);
       if (persistedSettings.mainWindowMaximized) window.maximize();
       yield* electronWindow.reveal(window);
       yield* dismissConnectingSplash;

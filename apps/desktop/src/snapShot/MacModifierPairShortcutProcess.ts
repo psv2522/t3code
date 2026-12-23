@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- This macOS platform boundary spawns the native modifier-key poller with Node.
 
 import * as NodeChildProcess from "node:child_process";
+import type * as NodeStream from "node:stream";
 
 import type { SnapShotModifier } from "@t3tools/contracts/settings";
 
@@ -14,19 +15,11 @@ const MAC_MODIFIER_PAIR_DEVICE_MASKS: Record<SnapShotModifier, readonly [number,
   meta: [0x8, 0x10],
 };
 
-export function startMacModifierPairShortcutProcess(
-  modifier: SnapShotModifier,
+function runPoller(
+  poller: NodeChildProcess.ChildProcessByStdio<NodeStream.Writable, null, NodeStream.Readable>,
   onTrigger: () => void,
   onFailure: (error: Error) => void,
 ): Promise<() => void> {
-  const [left, right] = MAC_MODIFIER_PAIR_DEVICE_MASKS[modifier];
-  const poller = NodeChildProcess.spawn(
-    "/usr/bin/osascript",
-    [...JXA_STDIN_ARGS, String(left), String(right)],
-    { stdio: ["pipe", "ignore", "pipe"] },
-  );
-  sendJxaScript(poller.stdin, pollerScript);
-
   return new Promise((resolve, reject) => {
     let settled = false;
     let stopped = false;
@@ -72,4 +65,36 @@ export function startMacModifierPairShortcutProcess(
       fail(new Error(`Snapshot shortcut helper exited with code ${code}`));
     });
   });
+}
+
+// The native helper polls the same CoreGraphics state as the script but needs no scripting runtime.
+// A helper that cannot start falls back to the script.
+export async function startMacModifierPairShortcutProcess(
+  modifier: SnapShotModifier,
+  onTrigger: () => void,
+  onFailure: (error: Error) => void,
+  helperPath?: string,
+  onHelperUnavailable?: (error: unknown) => void,
+): Promise<() => void> {
+  const [left, right] = MAC_MODIFIER_PAIR_DEVICE_MASKS[modifier];
+  if (helperPath !== undefined) {
+    try {
+      return await runPoller(
+        NodeChildProcess.spawn(helperPath, [String(left), String(right)], {
+          stdio: ["pipe", "ignore", "pipe"],
+        }),
+        onTrigger,
+        onFailure,
+      );
+    } catch (error) {
+      onHelperUnavailable?.(error);
+    }
+  }
+  const poller = NodeChildProcess.spawn(
+    "/usr/bin/osascript",
+    [...JXA_STDIN_ARGS, String(left), String(right)],
+    { stdio: ["pipe", "ignore", "pipe"] },
+  );
+  sendJxaScript(poller.stdin, pollerScript);
+  return runPoller(poller, onTrigger, onFailure);
 }

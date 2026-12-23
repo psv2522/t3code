@@ -792,6 +792,22 @@ export const make = Effect.gen(function* () {
   // Shell discovery can replace XDG_CURRENT_DESKTOP after startup, so read the live env per state.
   const hostEnv = yield* HostProcess.Environment;
   let shortcutVerified = false;
+  const macModifierShortcutHelper = yield* Effect.gen(function* () {
+    if (environment.platform !== "darwin") return undefined;
+    const candidate = environment.isPackaged
+      ? path.join(environment.resourcesPath, "mac-modifier-shortcut", "t3-mac-modifier-shortcut")
+      : path.join(
+          environment.appRoot,
+          "native",
+          "mac-modifier-shortcut",
+          "build",
+          environment.processArch,
+          "t3-mac-modifier-shortcut",
+        );
+    return (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
+      ? candidate
+      : undefined;
+  });
   const gnomeSetupPaths = {
     bundle: environment.isPackaged
       ? path.join(environment.resourcesPath, "gnome-extension")
@@ -867,7 +883,18 @@ export const make = Effect.gen(function* () {
     onFailure: (error: Error) => void,
   ) =>
     environment.platform === "darwin"
-      ? startMacModifierPairShortcutProcess(modifier, onTrigger, onFailure)
+      ? startMacModifierPairShortcutProcess(
+          modifier,
+          onTrigger,
+          onFailure,
+          macModifierShortcutHelper,
+          (error) =>
+            void runPromise(
+              Effect.logWarning("Snapshot shortcut helper failed to start; using osascript.", {
+                error,
+              }),
+            ),
+        )
       : startGlobalShiftShortcutProcess(shiftShortcutWorkerPath, modifier, onTrigger, onFailure);
 
   const releaseShortcut = () => {
@@ -1148,12 +1175,10 @@ export const make = Effect.gen(function* () {
     const mode = captureMode(environment.platform);
     const shortcut = settings.snapShotShortcut;
     if (
-      settings.snapShotEnabled &&
-      settings.snapShotIncludeAccessibility &&
-      mode !== "unavailable"
+      !settings.snapShotEnabled ||
+      !settings.snapShotIncludeAccessibility ||
+      mode === "unavailable"
     ) {
-      accessibilityProcessPool.warm();
-    } else {
       accessibilityProcessPool.cool();
     }
     if (settings.snapShotEnabled && environment.platform === "win32") {
