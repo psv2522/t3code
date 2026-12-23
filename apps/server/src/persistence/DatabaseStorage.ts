@@ -43,6 +43,9 @@ const RECLAIM_PASS_BUDGET_NANOS = 1_000_000_000n;
 const RECLAIM_MAX_INTERVAL_MINUTES = 4;
 // Resting 3x as long as a batch took holds the writer 25% of the time.
 const RECLAIM_REST_FACTOR = 3;
+// A large backlog gets a bigger pass; the batches still yield the writer between them.
+const LARGE_FREELIST_BYTES = 16 * 1024 * 1024;
+const RECLAIM_LARGE_PAGES_PER_PASS = 16_384;
 const COMPACTION_INTERVAL = Duration.hours(6);
 // Below this, old steps cost too little to delete.
 const MIN_BYTES_TO_PRUNE_STEPS = 1024 ** 3;
@@ -117,6 +120,7 @@ const make = Effect.gen(function* () {
           return layout;
         }),
   );
+  let warnedNoAutoVacuum = false;
   const readPages = Effect.gen(function* () {
     const { pageSize, incrementalVacuum } = yield* readLayout;
     const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;
@@ -201,13 +205,25 @@ const make = Effect.gen(function* () {
       return freed;
     }, Effect.scoped);
     return Effect.gen(function* () {
-      const { incrementalVacuum, pageSize } = yield* readLayout;
-      if (!incrementalVacuum) return false;
+      const layoutNow = yield* readLayout;
+      if (!layoutNow.incrementalVacuum) {
+        if (!warnedNoAutoVacuum) {
+          warnedNoAutoVacuum = true;
+          yield* Effect.logWarning(
+            "Database auto_vacuum is off, so freed pages are never returned online",
+            { autoVacuum: layoutNow.autoVacuum, compactCommand },
+          );
+        }
+        return false;
+      }
       const pages = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
       const free = pages[0]?.freelist_count ?? 0;
-      const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
-      if (backlog) yield* growWriterCache(pageSize);
-      const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
+      const freeBytes = free * layoutNow.pageSize;
+      const backlog = freeBytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
+      if (backlog) yield* growWriterCache(layoutNow.pageSize);
+      const pageLimit =
+        freeBytes > LARGE_FREELIST_BYTES ? RECLAIM_LARGE_PAGES_PER_PASS : RECLAIM_PAGES_PER_PASS;
+      const limit = backlog ? free : Math.min(free, pageLimit);
       const startedAt = yield* Clock.monotonicTimeNanos;
       let publishedAt = startedAt;
       let walCheckedAt: bigint | undefined;
@@ -238,7 +254,7 @@ const make = Effect.gen(function* () {
           if (yield* walOverLimit) break;
         }
       }
-      return !backlog && reclaimed >= RECLAIM_PAGES_PER_PASS;
+      return !backlog && reclaimed >= pageLimit;
     }).pipe(
       Effect.scoped,
       Effect.ensuring(
@@ -307,6 +323,7 @@ const make = Effect.gen(function* () {
     if (
       result.deletedEventCount > 0 ||
       result.deletedReceiptCount > 0 ||
+      result.trimmedOutputCount > 0 ||
       result.purgedRowCount > 0 ||
       result.deletedStepCount > 0 ||
       result.expiredOutputCount > 0 ||

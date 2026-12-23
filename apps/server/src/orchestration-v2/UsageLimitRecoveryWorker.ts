@@ -105,12 +105,12 @@ const makeSweep = Effect.gen(function* () {
       Effect.forkIn(scope),
     );
   });
-  return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
-    const now = yield* DateTime.now;
-    const nowMs = DateTime.toEpochMillis(now);
-    if (yield* due.isIdle(nowMs)) return;
-    const readVersion = yield* due.version;
-    const refill = refillsSeen;
+  const sweep = Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(
+    function* () {
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const readVersion = yield* due.version;
+      const refill = refillsSeen;
     const preferences = yield* settings.getSettings;
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
@@ -206,12 +206,13 @@ const makeSweep = Effect.gen(function* () {
     nextAt = Math.min(wakeAt ?? Infinity, rereadDueAt);
     yield* due.record(readVersion, nextAt, nowMs);
   });
+  return { sweep, isIdle: due.isIdle };
 });
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const sweep = yield* makeSweep;
+    const { sweep, isIdle } = yield* makeSweep;
     const scheduler = yield* Scheduler.Scheduler;
-    yield* scheduler.register("usage-limit-recovery", sweep());
+    yield* scheduler.register("usage-limit-recovery", sweep(), { isIdle });
   }),
 );
