@@ -1,6 +1,7 @@
 import "vite-plus/test/config";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown embeds the server assets and Pi extension as source text.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
@@ -83,6 +84,25 @@ const packExecutableTargets = packExecutableTarget
     ]
   : undefined;
 
+// Effect's Undici module statically imports undici, which a single-executable cannot resolve.
+function undiciRequirePlugin() {
+  return {
+    name: "undici-require",
+    transform: (_code: string, id: string) => {
+      if (!/@effect\/platform-node\/dist\/Undici\.js$/.test(id.replaceAll("\\", "/"))) return null;
+      const names = Object.keys(NodeModule.createRequire(import.meta.url)("undici")).filter(
+        (name) => name !== "default",
+      );
+      return [
+        `import { createRequire } from "node:module";`,
+        `const undici = createRequire(import.meta.url)("undici");`,
+        `export default undici;`,
+        `export const { ${names.join(", ")} } = undici;`,
+      ].join("\n");
+    },
+  };
+}
+
 // The root config's `projects` route repo-root runs to package configs,
 // including this one. Inheriting them would make this config a container.
 const { projects: _rootTestProjects, ...baseTestConfig } = baseConfig.test ?? {};
@@ -145,6 +165,7 @@ export default mergeConfig(
               this.error("BetterOffice changed how it locates its engines.");
           },
         },
+        ...(packExecutable ? [undiciRequirePlugin()] : []),
       ],
       // SEA embeds one entry; expose the workers as hidden subcommands.
       // Desktop precompiles server.mjs. Shared chunks can also be named server-<hash>.mjs.
@@ -175,7 +196,7 @@ export default mergeConfig(
               seaConfig: {
                 useCodeCache: false,
                 // The bootstrap loads the embedded CLI with require(esm).
-                execArgv: ["--require-module"],
+                execArgv: ["--require-module", "--max-semi-space-size=4", "--optimize-for-size"],
                 assets: cliAssets(cliAssetDir),
               },
             },

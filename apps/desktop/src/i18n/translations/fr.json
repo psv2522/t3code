@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "Impossible de rechercher des mises à jour.",
   "e370358afa225f8f": ["Cette version ", ["build"], " ne peut pas se mettre à jour seule depuis le canal ", ["saved"], ". Remettez le canal de mise à jour sur ", ["build"], ", ou utilisez Consulter à côté de Canal de mise à jour pour relancer le passage à ", ["saved"], "."],
   "1f5f812f6dfbddce": "Une erreur inconnue s’est produite. Veuillez réessayer plus tard.",
-  "21f3082feec7a4a3": "Mises à jour indisponibles",
-  "f50c240922fc42a6": "Les mises à jour automatiques ne sont pas disponibles pour le moment.",
   "461d2709ee66419a": ["À propos de ", ["appName"]],
   "7899be6b2ab267c9": "Rechercher des mises à jour...",
   "87111169e6f002e4": "Paramètres...",

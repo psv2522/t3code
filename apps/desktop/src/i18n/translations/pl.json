@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "Nie można sprawdzić aktualizacji.",
   "e370358afa225f8f": ["Ta kompilacja ", ["build"], " nie może samodzielnie zaktualizować się z kanału ", ["saved"], ". Przełącz kanał aktualizacji z powrotem na ", ["build"], " albo użyj opcji Przejrzyj obok ustawienia Kanał aktualizacji, aby ponowić przełączenie na ", ["saved"], "."],
   "1f5f812f6dfbddce": "Wystąpił nieznany błąd. Spróbuj ponownie później.",
-  "21f3082feec7a4a3": "Aktualizacje niedostępne",
-  "f50c240922fc42a6": "Automatyczne aktualizacje są obecnie niedostępne.",
   "461d2709ee66419a": ["O aplikacji ", ["appName"]],
   "7899be6b2ab267c9": "Sprawdź aktualizacje...",
   "87111169e6f002e4": "Ustawienia...",

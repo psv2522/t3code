@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "Não foi possível verificar atualizações.",
   "e370358afa225f8f": ["Esta build ", ["build"], " não consegue se atualizar sozinha pelo canal ", ["saved"], ". Volte o canal de atualização para ", ["build"], " ou use Revisar ao lado de Canal de atualização para tentar de novo a mudança para ", ["saved"], "."],
   "1f5f812f6dfbddce": "Ocorreu um erro desconhecido. Tente novamente mais tarde.",
-  "21f3082feec7a4a3": "Atualizações indisponíveis",
-  "f50c240922fc42a6": "As atualizações automáticas não estão disponíveis no momento.",
   "461d2709ee66419a": ["Sobre o ", ["appName"]],
   "7899be6b2ab267c9": "Verificar atualizações...",
   "87111169e6f002e4": "Configurações...",
