@@ -420,7 +420,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cloud"),
     environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
+    provider: Schema.Literals(["openai", "xai", "elevenlabs", "custom"]),
   }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),
@@ -1631,6 +1631,7 @@ export const ServerSettings = Schema.Struct({
       Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
     ),
   ),
+  cloudSpeechCustomUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
   ),
@@ -2447,6 +2448,7 @@ export const ServerSettingsPatch = Schema.Struct({
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
+  cloudSpeechCustomUrl: Schema.optionalKey(TrimmedString),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),

@@ -20,7 +20,7 @@ import {
 import {
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
-  CloudSpeechProvider,
+  CloudSpeechKeyProvider,
   CloudSpeechApiKey,
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   type CloudSpeechModelId,
@@ -158,7 +158,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
   const canManage = useEnvironmentScope(id, AuthSettingsWriteScope);
   const canUseReferences = useEnvironmentScope(id, AuthProvidersManageScope);
   const [editing, setEditing] = useState<{
-    provider: CloudSpeechProvider;
+    provider: CloudSpeechKeyProvider;
     enable: boolean;
   } | null>(null);
   const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
@@ -193,7 +193,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
       );
     }
   };
-  const edit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const edit = (provider: CloudSpeechKeyProvider, enable: boolean) => {
     const stored = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -208,7 +208,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
     setEditing(null);
   };
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechKeyProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {
@@ -258,7 +258,7 @@ export function CloudVoiceSheet({ environment, active, onClose }: Props & { onCl
           <ListSection
             footer={gt`Audio is sent through ${{ environment: environment.label }} using its API key.`}
           >
-            {CloudSpeechProvider.literals.map((provider, index) => {
+            {CloudSpeechKeyProvider.literals.map((provider, index) => {
               const label = CLOUD_SPEECH_LABELS[provider];
               const routed = provider === "openrouter";
               const key = saved[provider];

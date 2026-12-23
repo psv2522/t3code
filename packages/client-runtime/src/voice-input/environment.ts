@@ -14,6 +14,7 @@ import {
   OpenRouterSignInError,
   SPEECH_STREAM_PATH,
   type CloudSpeechModelId,
+  type CloudSpeechKeyProvider,
   type CloudSpeechProvider,
   type EnvironmentSpeechModelDownload,
   type SpeechAcceleration,
@@ -133,9 +134,18 @@ export const requireCloudSpeechKey = (
     ),
   );
 
+export const setCloudSpeechEndpoint = (prepared: PreparedConnection, url: string | null) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.setCloudEndpoint(),
+    run: ({ client, headers }) => client.setCloudEndpoint({ headers, payload: { url } }),
+  });
+
 export const setCloudSpeechKey = (
   prepared: PreparedConnection,
-  provider: CloudSpeechProvider,
+  provider: CloudSpeechKeyProvider,
   key: SettingsSecretValue | null,
 ) =>
   request({
