@@ -1,5 +1,6 @@
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { resolveUsageLimitReset } from "../../provider/usageLimitReset.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -7072,6 +7073,10 @@ export interface ClaudeAdapterOptions {
     cwd: string | null,
     launchSettings?: ClaudeSdkSettings,
   ) => Effect.Effect<ClaudeModelCatalog>;
+  readonly usageLimitResetFallback?: (
+    baseUrl: string,
+    model: string,
+  ) => Effect.Effect<string | null>;
   readonly continuationRequests?: {
     readonly offer: (
       request: ProviderContinuationRequests.ProviderContinuationRequest,
@@ -15274,7 +15279,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* emitContextUsage(context, contextUsage);
             }
             const completedAt = yield* DateTime.now;
-            const interrupted = (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
+            let interrupted = (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
             const wasSteered = (yield* Ref.get(steeredTurns)).has(context.providerTurnId);
             absorbHeldResult(context);
             if (!interrupted && wasSteered && isClaudeActiveSteeringAbortResult(message)) {
@@ -15407,10 +15412,45 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : modelResetAt && (!accountResetAt || modelResetAt > accountResetAt)
                 ? modelResetAt
                 : (accountResetAt ?? null);
-            const terminalFailure =
+            let terminalFailure =
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt }
                 : resultFailure;
+            if (
+              terminalFailure?.class === "usage_limit" &&
+              terminalFailure.resetAt == null &&
+              message.subtype === "success"
+            ) {
+              const poolResetAt = adapterOptions.usageLimitResetFallback;
+              const resetAt = yield* resolveUsageLimitReset({
+                messages: [message.result],
+                receivedAt: bufferedResultArrivals.get(message) ?? completedAt,
+                ...(poolResetAt && {
+                  pool: Effect.gen(function* () {
+                    const settingsEnv = yield* readClaudeSettingsEnv(
+                      adapterOptions.settings,
+                      context.input.runtimePolicy.cwd ?? undefined,
+                      adapterOptions.environment,
+                    ).pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    );
+                    const baseUrl =
+                      settingsEnv.ANTHROPIC_BASE_URL ??
+                      adapterOptions.environment.ANTHROPIC_BASE_URL;
+                    return baseUrl
+                      ? yield* poolResetAt(
+                          baseUrl,
+                          compileClaudeModelSelection(context.input.modelSelection, modelCatalog)
+                            .apiModelId,
+                        )
+                      : null;
+                  }),
+                }),
+              });
+              terminalFailure = { ...terminalFailure, resetAt };
+              interrupted ||= (yield* Ref.get(interruptedTurns)).has(context.providerTurnId);
+            }
             const status = interrupted
               ? "interrupted"
               : limitedCompaction !== null
@@ -15454,7 +15494,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               status,
               completedAt,
               result: message,
-              ...(terminalFailure === null ? {} : { failure: terminalFailure }),
+              ...(interrupted || terminalFailure === null ? {} : { failure: terminalFailure }),
               ...((modelResetAt || (accountResetAt && !resetAt)) && {
                 modelCooldown: { resetAt: modelResetAt, windowId, accountResetAt },
               }),
@@ -19670,7 +19710,12 @@ export const createClaudeAdapter = Effect.fn("ClaudeAdapterDriver.create")(
     input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterOptions,
-      "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"
+      | "scopedLimitNames"
+      | "onUsageLimits"
+      | "onSessionInit"
+      | "modelCatalog"
+      | "routeModelCatalog"
+      | "usageLimitResetFallback"
     > = {},
   ) {
     const { instanceId, environment, enabled, config } = input;
