@@ -258,6 +258,14 @@ export const make = Effect.gen(function* () {
       Electron.app.commandLine.appendSwitch("disable-features", disableFeatures);
     }
 
+    const enableFeatures = DesktopEarlyElectronStartup.resolveEnableFeaturesSwitch({
+      enableFeatures: readCommandLineSwitchValue(Electron.app.commandLine, "enable-features"),
+      disableFeatures: readCommandLineSwitchValue(Electron.app.commandLine, "disable-features"),
+    });
+    if (enableFeatures !== null) {
+      Electron.app.commandLine.appendSwitch("enable-features", enableFeatures);
+    }
+
     return { linux, linuxPasswordStoreCommandLine };
   });
 }).pipe(Effect.withSpan("desktop.electron.configureBeforeReady"));
