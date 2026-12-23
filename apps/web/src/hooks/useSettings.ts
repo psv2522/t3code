@@ -1,4 +1,9 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  adoptClientSettingsEntries,
+  createClientSettingsSyncer,
+  stampClientSettingsChanges,
+} from "@t3tools/client-runtime/state/client-settings-sync";
 import { useRef, useSyncExternalStore, use } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -9,15 +14,16 @@ import type {
   ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  requiredScopesForServerSettingsPatch,
-  ServerSettings,
-  DEFAULT_CLIENT_SETTINGS,
+  type SyncedClientSettings,
   type ServerSettingsPatch,
   type ClientSettingsPatch,
   type ClientSettings,
   type EnvironmentIdentificationMode,
   type UnifiedSettings,
+  DEFAULT_SERVER_SETTINGS,
+  requiredScopesForServerSettingsPatch,
+  ServerSettings,
+  DEFAULT_CLIENT_SETTINGS,
 } from "@t3tools/contracts/settings";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import {
@@ -51,7 +57,12 @@ import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useTheme } from "./useTheme";
 import { type M, useMessages, msg } from "gt-react";
-import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import {
+  environmentSession,
+  readEnvironmentScope,
+  sessionHasScope,
+  useEnvironmentScope,
+} from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
 const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
@@ -213,6 +224,19 @@ export function persistClientSettingsPatch(
   patch: ClientSettingsPatch,
   persist: (settings: ClientSettings) => Promise<void> = defaultClientSettingsPersistence,
 ): Promise<void> {
+  const now = Date.now();
+  const applyPatch = (current: ClientSettings) => {
+    const next = { ...current, ...patch };
+    return {
+      ...next,
+      settingsSyncTimestamps: stampClientSettingsChanges(
+        current,
+        next,
+        current.settingsSyncTimestamps,
+        now,
+      ),
+    };
+  };
   // Patches queued before hydration must publish before newer optimistic patches.
   const deferPatch =
     clientSettingsHydrationStatus !== "ready" || deferredClientSettingsPatchCount > 0;
@@ -222,7 +246,7 @@ export function persistClientSettingsPatch(
   } else if (last?.saved === clientSettingsPersistenceQueue && last.persist === persist) {
     // Combine only adjacent patches whose save hasn't started. Show every input immediately.
     last.patch = { ...last.patch, ...patch };
-    replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), ...patch });
+    replaceClientSettingsSnapshot(applyPatch(getClientSettingsSnapshot()));
     return last.saved;
   }
   const saved = enqueueClientSettingsPersistence(async () => {
@@ -234,7 +258,7 @@ export function persistClientSettingsPatch(
       } finally {
         deferredClientSettingsPatchCount -= 1;
       }
-      replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), ...patch });
+      replaceClientSettingsSnapshot(applyPatch(getClientSettingsSnapshot()));
     } else {
       queuedClientSettingsPatches.shift();
     }
@@ -247,7 +271,7 @@ export function persistClientSettingsPatch(
   });
   if (!deferPatch) {
     queuedClientSettingsPatches.push({ patch, persist, saved: clientSettingsPersistenceQueue });
-    replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), ...patch });
+    replaceClientSettingsSnapshot(applyPatch(getClientSettingsSnapshot()));
   }
   return saved;
 }
@@ -256,14 +280,27 @@ export function persistClientSettingsPatch(
 export async function persistClientSettingsUpdate(
   update: (current: ClientSettings) => ClientSettings,
   persist: (settings: ClientSettings) => Promise<void> = defaultClientSettingsPersistence,
+  stampChanges = true,
 ): Promise<ClientSettings> {
+  const now = Date.now();
   return enqueueClientSettingsPersistence(async () => {
     if (clientSettingsHydrationStatus !== "ready") {
       await hydrateClientSettings();
     }
     for (;;) {
       const current = getClientSettingsSnapshot();
-      const next = update(current);
+      const updated = update(current);
+      const next = stampChanges
+        ? {
+            ...updated,
+            settingsSyncTimestamps: stampClientSettingsChanges(
+              current,
+              updated,
+              current.settingsSyncTimestamps,
+              now,
+            ),
+          }
+        : updated;
       await persist(next);
       if (getClientSettingsSnapshot() === current) {
         publishPersistedClientSettings(next);
@@ -271,6 +308,20 @@ export async function persistClientSettingsUpdate(
       }
     }
   });
+}
+
+export function applySyncedClientSettings(
+  entries: SyncedClientSettings,
+  persist: (settings: ClientSettings) => Promise<void> = defaultClientSettingsPersistence,
+): Promise<ClientSettings> {
+  return persistClientSettingsUpdate(
+    (current) => {
+      const adopted = adoptClientSettingsEntries(current, current.settingsSyncTimestamps, entries);
+      return { ...current, ...adopted.values, settingsSyncTimestamps: adopted.timestamps };
+    },
+    persist,
+    false,
+  );
 }
 
 const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
@@ -403,6 +454,65 @@ export function startModelPreferencesMigration(): () => void {
   migrateModelPreferences();
   return () => {
     for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
+const clientSettingsSyncTargetsAtom = Atom.make((get) =>
+  get(modelPreferencesMigrationTargetsAtom).flatMap(({ environmentId, generation, settings }) => {
+    if (settings.syncedClientSettings === undefined) return [];
+    const session = get(environmentSession.sessionStateAtom(environmentId));
+    return [
+      {
+        environmentId,
+        generation,
+        settings: settings.syncedClientSettings,
+        writable: sessionHasScope(session, AuthSettingsWriteScope),
+      },
+    ];
+  }),
+).pipe(Atom.withLabel("web-client-settings-sync-targets"));
+
+export function startClientSettingsSync(): () => void {
+  const syncer = createClientSettingsSyncer<EnvironmentId>({
+    defaults: DEFAULT_CLIENT_SETTINGS,
+    readLocal: () =>
+      !clientSettingsSnapshot.settingsSyncEnabled
+        ? { status: "disabled" }
+        : clientSettingsHydrationStatus !== "ready"
+          ? { status: "loading" }
+          : {
+              status: "ready",
+              values: clientSettingsSnapshot,
+              timestamps: clientSettingsSnapshot.settingsSyncTimestamps,
+            },
+    adoptLocal: (entries) =>
+      applySyncedClientSettings(entries).catch((error) => {
+        console.error(
+          `${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} sync failed`,
+          safeErrorLogAttributes(error),
+        );
+        throw error;
+      }),
+    push: async (environmentId, syncedClientSettings, signal) =>
+      (
+        await runAtomCommand(
+          appAtomRegistry,
+          serverEnvironment.updateSettings,
+          { environmentId, input: { patch: { syncedClientSettings } } },
+          { reportFailure: false, signal },
+        )
+      )._tag === "Success",
+  });
+  const unsubscribes = [
+    appAtomRegistry.subscribe(clientSettingsSyncTargetsAtom, syncer.onTargetsChange, {
+      immediate: true,
+    }),
+    subscribeClientSettings(syncer.onLocalChange),
+    subscribeClientSettingsHydration(syncer.onLocalChange),
+  ];
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    syncer.dispose();
   };
 }
 

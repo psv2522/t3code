@@ -6,6 +6,16 @@ In **Settings → Appearance** choose light, dark or system mode and a theme for
 - Enable **Render math** for LaTeX in replies and Markdown previews. Escape literal dollar signs with `\$`.
 - Set **Panel animations** to zero for instant transitions.
 
+## Sync settings across devices
+
+Turn on **Sync settings across devices** in **Settings → General** on each device to share
+preferences through your connected environments. Every device and server must run a build that
+supports settings sync. It syncs tool call visibility, highest reasoning levels, follow-up behavior,
+language, math rendering, the working section, and project grouping.
+
+The newest change wins. For a customised setting that has not been synced before, the first device
+to sync it provides its starting value. Turn the switch off on a device to keep its preferences local.
+
 ## Custom themes
 
 On web and desktop, choose **Create theme** in **Settings → Appearance** to edit a palette, import a T3 Code or VS Code theme, or export your theme as JSON. An imported VS Code theme also colors code with its syntax colors.
