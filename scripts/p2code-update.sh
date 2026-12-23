@@ -319,7 +319,8 @@ printf '  main: %s new upstream commit(s), now at %s\n' "$new_commits" "$(git lo
 AUTO_RESOLVED=()
 
 # Continues only past stops where rerere replayed every conflict or pnpm-lock.yaml is the
-# sole conflict; the lockfile is then regenerated from upstream's copy.
+# sole conflict; the lockfile is then regenerated from upstream's copy. The command palette
+# browser tests stay deleted when upstream edits them.
 rebase_onto_main() {
   local rebase_dir output commit path msgnum
   rebase_dir="$(git rev-parse --git-path rebase-merge)"
@@ -329,8 +330,13 @@ rebase_onto_main() {
   fi
   printf '%s\n' "$output" >>"$STEP_LOG"
   while [[ -d "$rebase_dir" ]]; do
-    [[ -z "$(git diff --name-only --diff-filter=U -- . ':!pnpm-lock.yaml')" ]] || return 1
     commit="$(git log -1 --format='%h %s' REBASE_HEAD)"
+    while IFS= read -r path; do
+      [[ -n "$path" ]] || continue
+      git rm -q -- "$path" || return 1
+      AUTO_RESOLVED+=("$commit: $path (kept deleted)")
+    done <<<"$(git diff --name-only --diff-filter=U -- 'apps/web/src/components/CommandPalette*.browser.test.tsx')"
+    [[ -z "$(git diff --name-only --diff-filter=U -- . ':!pnpm-lock.yaml')" ]] || return 1
     while IFS= read -r path; do
       [[ -z "$path" || "$path" == pnpm-lock.yaml ]] || AUTO_RESOLVED+=("$commit: $path (recorded resolution)")
     done <<<"$(sed -n -E "s/^(Staged|Resolved) '(.*)' using previous resolution\.$/\2/p" <<<"$output")"
