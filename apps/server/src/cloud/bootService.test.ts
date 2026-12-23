@@ -1007,8 +1007,17 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
   it.effect("installs, reports current state, and uninstalls on macOS", () =>
     Effect.gen(function* () {
-      const { service, fs, baseDir, statePath, commands, timeouts, markersAtStop, control } =
-        yield* makeHarness("darwin");
+      const {
+        service,
+        fs,
+        baseDir,
+        statePath,
+        commands,
+        timeouts,
+        markersAtStop,
+        control,
+        runtime,
+      } = yield* makeHarness("darwin");
       const path = yield* Path.Path;
       const launcherDir = path.join(baseDir, "runtime", "launcher");
       const plan = yield* service.install();
@@ -1037,6 +1046,19 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect((yield* service.status).current).toBe(false);
       yield* service.install();
       expect((yield* service.status).current).toBe(true);
+
+      // A bare copy of a bundled runtime's executable has an invalid signature.
+      const contents = path.join(path.dirname(runtime.entryPath), "T3 Code Service.app/Contents");
+      yield* fs.makeDirectory(path.join(contents, "MacOS"), { recursive: true });
+      yield* fs.makeDirectory(path.join(contents, "_CodeSignature"));
+      yield* fs.writeFileString(path.join(contents, "Info.plist"), "plist");
+      yield* fs.writeFileString(path.join(contents, "_CodeSignature/CodeResources"), "seal");
+      yield* fs.rename(runtime.entryPath, path.join(contents, "MacOS/t3"));
+      yield* fs.symlink("T3 Code Service.app/Contents/MacOS/t3", runtime.entryPath);
+      expect((yield* service.status).current).toBe(false);
+      expect((yield* service.install()).program).toEqual(plan.program);
+      expect((yield* service.status).current).toBe(true);
+
       control.active = false;
       control.enabled = false;
       expect(yield* service.status).toMatchObject({
@@ -1045,10 +1067,10 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       });
       const relayMarker = path.join(plan.baseDir, "runtime", DESKTOP_UPDATE_RESTART_MARKER_FILE);
       expect(yield* service.restart).toBe("restarted");
-      expect(markersAtStop).toEqual([true, true]);
+      expect(markersAtStop).toEqual([true, true, true]);
       expect(yield* fs.exists(relayMarker)).toBe(false);
       expect(yield* service.uninstall).toBe(true);
-      expect(markersAtStop).toEqual([true, true, false]);
+      expect(markersAtStop).toEqual([true, true, true, false]);
       expect(yield* fs.exists(relayMarker)).toBe(false);
       expect(yield* fs.exists(launcherDir)).toBe(false);
       expect((yield* service.status).installed).toBe(false);

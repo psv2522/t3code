@@ -1235,12 +1235,7 @@ async function installedRuntimeVersion(
     unit === undefined
       ? undefined
       : SERVICE_UNIT_LAUNCHER_COPY.test(unit)
-        ? (
-            await NodeFSP.readFile(
-              NodePath.join(serviceLauncherDir(baseDir), ".install-complete"),
-              "utf8",
-            ).catch(() => "")
-          ).trim()
+        ? await publishedLauncherVersion(serviceLauncherDir(baseDir))
         : SERVICE_UNIT_PROGRAMS.map((program) => program.exec(unit)?.[2]).find(
             (version) => version !== undefined,
           );
@@ -1362,9 +1357,59 @@ export const serviceLauncherLockPath = (baseDir: string) =>
 export const serviceLauncherDir = (baseDir: string) =>
   NodePath.join(baseDir, "runtime", "launcher");
 
+const SERVICE_APP_BUNDLE = "T3 Code Service.app";
+const LAUNCHER_BUNDLE_PREFIX = "bundle-";
+const LAUNCHER_STAGING_PREFIX = ".staging-";
+
+/** The app bundle whose main executable `entryPath` resolves to. */
+async function serviceBundleOf(entryPath: string): Promise<string | undefined> {
+  const macOsDir = NodePath.dirname(await NodeFSP.realpath(entryPath));
+  const bundle = NodePath.dirname(NodePath.dirname(macOsDir));
+  return NodePath.basename(bundle) === SERVICE_APP_BUNDLE &&
+    macOsDir === NodePath.join(bundle, "Contents", "MacOS")
+    ? bundle
+    : undefined;
+}
+
+const publishedLauncherVersion = async (launcherDir: string): Promise<string> =>
+  (
+    await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
+  ).trim();
+
+/** Whether `launcherDir` holds a whole copy of the program `entryPath` names for `version`. */
+export async function serviceLauncherIsCurrent(
+  launcherDir: string,
+  entryPath: string,
+  version: string,
+): Promise<boolean> {
+  if ((await publishedLauncherVersion(launcherDir)) !== version) return false;
+  const program = NodePath.join(launcherDir, NodePath.basename(entryPath));
+  try {
+    const [source, published] = await Promise.all([
+      serviceBundleOf(entryPath),
+      serviceBundleOf(program),
+    ]);
+    if (source === undefined || published === undefined) return source === published;
+    const sealed = await Promise.all(
+      ["Contents/Info.plist", "Contents/_CodeSignature/CodeResources"].map(async (file) => {
+        const [expected, actual] = await Promise.all([
+          NodeFSP.readFile(NodePath.join(source, file)),
+          NodeFSP.readFile(NodePath.join(published, file)),
+        ]);
+        return expected.equals(actual);
+      }),
+    );
+    const [expected, actual] = await Promise.all([NodeFSP.stat(entryPath), NodeFSP.stat(program)]);
+    return sealed.every(Boolean) && expected.size === actual.size;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Copies `entryPath` into `launcherDir` as the program for `version`. Each file is renamed over its
- * predecessor, so the program never goes missing and a running launcher keeps its old inode.
+ * Publishes `version`'s program by rename, so it never goes missing. An executable copied out of its
+ * bundle has an invalid signature, which macOS refuses privacy grants, so a bundle is copied whole
+ * to a new directory that the program links into; a running launcher keeps the bundle it uses.
  */
 export async function publishServiceLauncher(
   launcherDir: string,
@@ -1372,32 +1417,121 @@ export async function publishServiceLauncher(
   version: string,
 ): Promise<void> {
   await NodeFSP.mkdir(launcherDir, { recursive: true });
-  const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, ".staging-"));
+  const bundle = await serviceBundleOf(entryPath);
+  const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, LAUNCHER_STAGING_PREFIX));
+  let unlinkedBundleDir: string | undefined;
   try {
     const entry = NodePath.join(staging, NodePath.basename(entryPath));
     const sentinel = NodePath.join(staging, ".install-complete");
     // cp -c clones on APFS and copies where it cannot; fs.copyFile never clones on macOS.
-    if (!(await runCp(["-c", "-p", entryPath, entry]))) {
+    if (bundle !== undefined) {
+      const bundleName = `${LAUNCHER_BUNDLE_PREFIX}${NodeCrypto.randomUUID()}`;
+      const stagedDir = NodePath.join(staging, bundleName);
+      const stagedBundle = NodePath.join(stagedDir, SERVICE_APP_BUNDLE);
+      await NodeFSP.mkdir(stagedDir);
+      if (!(await runCp(["-c", "-p", "-R", bundle, stagedBundle]))) {
+        await NodeFSP.rm(stagedBundle, { recursive: true, force: true });
+        await NodeFSP.cp(bundle, stagedBundle, { recursive: true, verbatimSymlinks: true });
+      }
+      unlinkedBundleDir = NodePath.join(launcherDir, bundleName);
+      await NodeFSP.rename(stagedDir, unlinkedBundleDir);
+      const executable = NodePath.relative(bundle, await NodeFSP.realpath(entryPath));
+      await NodeFSP.symlink(NodePath.join(bundleName, SERVICE_APP_BUNDLE, executable), entry);
+    } else if (!(await runCp(["-c", "-p", entryPath, entry]))) {
       await NodeFSP.rm(entry, { force: true });
       await NodeFSP.copyFile(entryPath, entry);
       await NodeFSP.chmod(entry, (await NodeFSP.stat(entryPath)).mode);
     }
     await NodeFSP.writeFile(sentinel, `${version}\n`);
     await NodeFSP.rename(entry, NodePath.join(launcherDir, NodePath.basename(entryPath)));
+    unlinkedBundleDir = undefined;
     await NodeFSP.rename(sentinel, NodePath.join(launcherDir, ".install-complete"));
   } finally {
+    if (unlinkedBundleDir !== undefined) {
+      await NodeFSP.rm(unlinkedBundleDir, { recursive: true, force: true });
+    }
     await NodeFSP.rm(staging, { recursive: true, force: true });
   }
 }
 
-/** Moves the launcher copy to `version` unless it is already there or newer, as for repointing. */
+/**
+ * Removes the bundles neither this launcher nor the next start runs from. Only the launcher knows
+ * which one it runs from, so the CLI never prunes. The caller holds the unit lease, as publishers do.
+ */
+async function pruneServiceLauncherBundles(launcherDir: string, program: string): Promise<void> {
+  try {
+    const [root, ...inUse] = await Promise.all(
+      [launcherDir, program, process.execPath].map((target) => NodeFSP.realpath(target)),
+    );
+    for (const name of await NodeFSP.readdir(launcherDir)) {
+      if (!name.startsWith(LAUNCHER_BUNDLE_PREFIX) && !name.startsWith(LAUNCHER_STAGING_PREFIX)) {
+        continue;
+      }
+      const directory = NodePath.join(root!, name) + NodePath.sep;
+      if (inUse.some((executable) => executable.startsWith(directory))) continue;
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  } catch (error) {
+    process.stderr.write(
+      `[service-launcher] Could not remove old launcher bundles: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+  }
+}
+
+/**
+ * Whether it replaced an incomplete launcher, so this process has to exit for launchd to start the
+ * new one. A CLI that predates bundles publishes a bundled runtime's executable alone under the new
+ * version, and an update runs the old CLI, so only the launcher it starts can correct that.
+ */
+async function repairServiceLauncher(baseDir: string, unit: ServiceUnit): Promise<boolean> {
+  if (!unit.path.endsWith(".plist")) return false;
+  try {
+    const release = await acquireServiceSelectionLock(unit.path);
+    try {
+      const contents = decodeServiceUnit(await NodeFSP.readFile(unit.path));
+      if (!SERVICE_UNIT_LAUNCHER_COPY.test(contents)) return false;
+      const launcherDir = serviceLauncherDir(baseDir);
+      const version = await publishedLauncherVersion(launcherDir);
+      if (!isExactServiceVersion(version) || !(await runtimeExists(baseDir, version))) return false;
+      const { entryPath } = runtimePaths(baseDir, version);
+      const repair =
+        (await serviceBundleOf(entryPath)) !== undefined &&
+        !(await serviceLauncherIsCurrent(launcherDir, entryPath, version));
+      if (repair) {
+        await publishServiceLauncher(launcherDir, entryPath, version);
+        // Exiting for a copy that is still wrong would restart forever.
+        if (!(await serviceLauncherIsCurrent(launcherDir, entryPath, version))) {
+          throw new Error("the published copy does not match the runtime.");
+        }
+      }
+      await pruneServiceLauncherBundles(
+        launcherDir,
+        NodePath.join(launcherDir, NodePath.basename(entryPath)),
+      );
+      return repair;
+    } finally {
+      release();
+    }
+  } catch (error) {
+    process.stderr.write(
+      `[service-launcher] Could not repair the launcher: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return false;
+  }
+}
+
+/** Moves the launcher copy to `version` unless it is newer or already a whole copy of it. */
 async function refreshServiceLauncher(baseDir: string, version: string): Promise<void> {
   const launcherDir = serviceLauncherDir(baseDir);
-  const current = (
-    await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
-  ).trim();
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
-  await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
+  const current = await publishedLauncherVersion(launcherDir);
+  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) > 0) return;
+  const { entryPath } = runtimePaths(baseDir, version);
+  if (await serviceLauncherIsCurrent(launcherDir, entryPath, version)) return;
+  await publishServiceLauncher(launcherDir, entryPath, version);
+  await pruneServiceLauncherBundles(
+    launcherDir,
+    NodePath.join(launcherDir, NodePath.basename(entryPath)),
+  );
 }
 
 // An exclusive SQLite transaction, like the server's owner lock: the OS drops it when the holder dies.
@@ -2326,6 +2460,12 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
         () => void boundServiceLog(logPath),
         SERVICE_LOG_CHECK_INTERVAL_MS,
       ).unref();
+    }
+    if (serviceUnit !== undefined && (await repairServiceLauncher(baseDir, serviceUnit))) {
+      process.stderr.write(
+        "[service-launcher] Republished the launcher with its app bundle; restarting from it.\n",
+      );
+      return;
     }
     const launcher = new Launcher(baseDir, state, {
       environment,
