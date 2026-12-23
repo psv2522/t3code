@@ -28,6 +28,7 @@ import {
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
   legacyAntigravityFamily,
+  resolveAntigravityContextWindow,
   type AntigravityAcpRuntimeInput,
   waitForAntigravityProfileMcpServers,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
@@ -76,7 +77,10 @@ import {
   type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 
-import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
+import {
+  AntigravityProviderCapabilities,
+  isAntigravityOrchestrator,
+} from "../../provider/acp/AntigravityConfig.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -97,6 +101,8 @@ export type AntigravityAdapterRuntimeInput = Omit<
 > & {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
+  readonly useCodeModeAgent?: boolean;
+  readonly modelSelection?: ModelSelection;
 };
 
 // A child transcript can still encode the thinking level in the model ID.
@@ -147,6 +153,7 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  readonly processEnvironment?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -163,6 +170,7 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterFlavor["extractSub
     toolCall.status === "failed" ? "failed" : toolCall.status === "pending" ? "pending" : "running";
   const launches = antigravitySubagentLaunches(toolCall.data.rawInput);
   const launch = launches === undefined ? undefined : describeAntigravitySubagentLaunches(launches);
+  const model = antigravitySwarmAddModel(toolCall);
   return {
     nativeTaskId: toolCall.toolCallId,
     prompt:
@@ -172,7 +180,7 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterFlavor["extractSub
       toolCall.title ??
       ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
     title: launch?.title ?? ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
-    model: antigravitySwarmAddModel(toolCall),
+    model: model && isAntigravityOrchestrator(model) ? null : model,
     status,
     childSessionId: antigravitySwarmAddChildSessionId(toolCall),
     result: status === "failed" ? (antigravitySubagentOutput(toolCall) ?? null) : null,
@@ -452,12 +460,16 @@ export function makeAntigravityAcpAdapterFlavor(
       runtime,
       modelSelection,
     }) {
-      const defaultModel = yield* options.defaultModel;
+      const requested = modelSelection.model;
+      const model =
+        isAntigravityOrchestrator(requested) && options.models
+          ? ((yield* options.models).find((candidate) => isAntigravityOrchestrator(candidate.slug))
+              ?.slug ?? requested)
+          : requested;
       return yield* applyAntigravityAcpModelSelection({
         runtime,
-        model:
-          modelSelection.model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : modelSelection.model,
-        defaultModel,
+        model: model === ANTIGRAVITY_DEFAULT_MODEL ? undefined : model,
+        defaultModel: model === ANTIGRAVITY_DEFAULT_MODEL ? yield* options.defaultModel : undefined,
         mapError: (cause) => cause,
       });
     }),
@@ -484,6 +496,11 @@ export function makeAntigravityAcpAdapterFlavor(
         respond: (answers) => makeAntigravityUserInputResponse(request, answers),
       };
     },
+    getModelContextWindow: (_selection, _session, reportedMaxTokens) =>
+      resolveAntigravityContextWindow(
+        options.processEnvironment?.AGY_CLI_AUTO_COMPACT_OVERRIDE,
+        reportedMaxTokens,
+      ),
     extractElicitationForm: extractAntigravityElicitationForm,
     normalizeToolCall: normalizeAntigravityToolCall,
     extractSubagentUpdate: extractAntigravitySubagentUpdate,

@@ -26,6 +26,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  readAntigravityOrchestrator,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -762,8 +763,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: temporaryDirectory,
+        userHome,
         auth: {
           authMethod: "agent-platform",
           apiKey: "vertex-secret",
@@ -779,10 +782,189 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
-      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory, userHome });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect(
+    "passes only the agy planner and executor to an orchestrator process without storing them",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const userSettings = path.join(userHome, ".gemini", "antigravity-cli", "settings.json");
+        yield* fs.makeDirectory(path.dirname(userSettings), { recursive: true });
+        yield* fs.writeFileString(
+          userSettings,
+          JSON.stringify({
+            model: "Orchestrator (Neon)",
+            orchestrator: { planner: "Gemini Neon (XHigh)", executor: "Gemini Helium (Medium)" },
+          }),
+        );
+        const profile = yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        const settingsPath = path.join(profile.acpDirectory, "settings.json");
+        expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
+          auth: { type: "oauth-personal" },
+        });
+        const spawn = buildAntigravityAcpSpawnInput({
+          installation: { executablePath: "agy" },
+          cwd: root,
+          profile,
+          orchestrator: yield* readAntigravityOrchestrator(fs, userSettings),
+        });
+        expect(spawn.args[0]).toBe("--settings");
+        expect(decodeJson(spawn.args[1]!)).toEqual({
+          orchestrator: { planner: "Gemini Neon (XHigh)", executor: "Gemini Helium (Medium)" },
+        });
+
+        yield* fs.writeFileString(userSettings, "{not json");
+        expect(yield* readAntigravityOrchestrator(fs, userSettings)).toBeUndefined();
+      }),
+  );
+
+  it.effect("syncs the global codemode plugin when enabled and removes it when disabled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(root, "home");
+      const profileDirectory = path.join(root, "profile");
+      const sourcePlugin = path.join(userHome, ".gemini", "config", "plugins", "codemode");
+      yield* fs.makeDirectory(path.join(sourcePlugin, "agents", "codemode"), { recursive: true });
+      yield* fs.writeFileString(path.join(sourcePlugin, "plugin.json"), '{"name":"codemode"}');
+      yield* fs.writeFileString(
+        path.join(sourcePlugin, "agents", "codemode", "agent.md"),
+        "---\nname: codemode\nsubagent: true\ntools:\n  - invoke_subagent\n---\n\nPrompt.\n",
+      );
+
+      const enabledProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: true,
+      });
+      const copiedPlugin = path.join(profileDirectory, "config", "plugins", "codemode");
+      const soloAgent = path.join(copiedPlugin, "agents", "codemode-focused", "agent.md");
+      expect(enabledProfile.codeModeAgentReady).toBe(true);
+      expect(yield* fs.exists(path.join(copiedPlugin, "plugin.json"))).toBe(true);
+      const solo = yield* fs.readFileString(soloAgent);
+      expect(solo).toMatch(
+        /^---\nname: codemode-focused\nsubagent: false\ntools:\n {2}- invoke_subagent\n---\n\nPrompt\.\n\n## Delegation\n/,
+      );
+
+      const beforeStat = yield* fs.stat(copiedPlugin);
+      const staleFile = path.join(copiedPlugin, "stale.txt");
+      yield* fs.writeFileString(staleFile, "stale");
+      yield* fs.writeFileString(
+        path.join(sourcePlugin, "plugin.json"),
+        '{"name":"codemode","v":2}',
+      );
+
+      const resyncedProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: true,
+      });
+      expect(resyncedProfile.codeModeAgentReady).toBe(true);
+      expect((yield* fs.stat(copiedPlugin)).ino).toEqual(beforeStat.ino);
+      expect(yield* fs.exists(staleFile)).toBe(false);
+      expect(yield* fs.exists(soloAgent)).toBe(true);
+      expect(yield* fs.readFileString(path.join(copiedPlugin, "plugin.json"))).toBe(
+        '{"name":"codemode","v":2}',
+      );
+
+      const spawn = buildAntigravityAcpSpawnInput({
+        installation: { executablePath: "/usr/bin/agy" },
+        profile: enabledProfile,
+        cwd: root,
+        agent: "codemode",
+      });
+      expect(spawn.args).toContain("--agent");
+      expect(spawn.args).toContain("codemode");
+
+      const disabledProfile = yield* prepareAntigravityProfile({
+        profileDirectory,
+        userHome,
+        codeMode: false,
+      });
+      expect(disabledProfile.codeModeAgentReady).toBeUndefined();
+      expect(yield* fs.exists(copiedPlugin)).toBe(false);
+    }),
+  );
+
+  it.effect(
+    "repoints a vanished node in codemode launch commands and drops an unlaunchable plugin",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const sourcePlugin = path.join(userHome, ".gemini", "config", "plugins", "codemode");
+        const copiedPlugin = path.join(profileDirectory, "config", "plugins", "codemode");
+        const goneNode = path.join(root, "fnm", "aliases", "default", "bin", "node");
+        const script = path.join(root, "codemode", "index.js");
+        yield* fs.makeDirectory(path.join(sourcePlugin, "agents", "codemode"), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(script), { recursive: true });
+        yield* fs.writeFileString(script, "");
+        yield* fs.writeFileString(path.join(sourcePlugin, "plugin.json"), '{"name":"codemode"}');
+        yield* fs.writeFileString(
+          path.join(sourcePlugin, "agents", "codemode", "agent.md"),
+          "---\nname: codemode\n---\n",
+        );
+        const writeMcpConfig = (command: string) =>
+          fs.writeFileString(
+            path.join(sourcePlugin, "mcp_config.json"),
+            JSON.stringify({
+              mcpServers: { cm: { command, args: [script], timeoutSeconds: 180 } },
+            }),
+          );
+        yield* writeMcpConfig(goneNode);
+        yield* fs.writeFileString(
+          path.join(sourcePlugin, "hooks.json"),
+          JSON.stringify({
+            redirect: {
+              PreToolUse: [
+                { hooks: [{ type: "command", command: `${goneNode} ./hooks/pre-tool-use.mjs` }] },
+              ],
+            },
+          }),
+        );
+
+        const repaired = yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          codeMode: true,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(repaired.codeModeAgentReady).toBe(true);
+        expect(
+          decodeJson(yield* fs.readFileString(path.join(copiedPlugin, "mcp_config.json"))),
+        ).toEqual({
+          mcpServers: { cm: { command: process.execPath, args: [script], timeoutSeconds: 180 } },
+        });
+        expect(yield* fs.readFileString(path.join(copiedPlugin, "hooks.json"))).toContain(
+          `./hooks/pre-tool-use.mjs`,
+        );
+        expect(yield* fs.readFileString(path.join(copiedPlugin, "hooks.json"))).not.toContain(
+          goneNode,
+        );
+
+        yield* writeMcpConfig(path.join(root, "missing", "codemode-server"));
+        const unlaunchable = yield* prepareAntigravityProfile({
+          profileDirectory,
+          userHome,
+          codeMode: true,
+          runtimeExecutablePath: process.execPath,
+        });
+        expect(unlaunchable.codeModeAgentReady).toBeUndefined();
+        expect(yield* fs.exists(copiedPlugin)).toBe(false);
+      }),
   );
 });

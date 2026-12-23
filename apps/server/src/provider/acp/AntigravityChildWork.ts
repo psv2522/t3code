@@ -21,7 +21,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
-import { protoFields } from "./AntigravityConfig.ts";
+import { isAntigravityOrchestrator, protoFields } from "./AntigravityConfig.ts";
 export { protoFields };
 import {
   boundAntigravityToolText,
@@ -1117,7 +1117,7 @@ function latestPlannerModel(contents: string): string | undefined {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const step = Option.getOrUndefined(decodeTranscriptLine(lines[index]!));
     const model = step?.type === "PLANNER_RESPONSE" ? step.model?.trim() : undefined;
-    if (model) return model;
+    if (model && !isAntigravityOrchestrator(model)) return model;
   }
   return undefined;
 }

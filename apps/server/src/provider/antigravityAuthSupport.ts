@@ -7,6 +7,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
+import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -50,6 +51,21 @@ const ProfileSettingsFile = Schema.Struct({
     }),
   ),
 });
+const Orchestrator = Schema.Struct({
+  planner: Schema.Trimmed.check(Schema.isNonEmpty()),
+  executor: Schema.Trimmed.check(Schema.isNonEmpty()),
+});
+export type AntigravityOrchestrator = typeof Orchestrator.Type;
+const OrchestratorSettings = Schema.fromJsonString(Schema.Struct({ orchestrator: Orchestrator }));
+const decodeUserSettings = Schema.decodeUnknownOption(OrchestratorSettings);
+const encodeOrchestratorSettings = Schema.encodeSync(OrchestratorSettings);
+
+export function readAntigravityOrchestrator(fs: FileSystem.FileSystem, settingsPath: string) {
+  return fs.readFileString(settingsPath).pipe(
+    Effect.map((text) => Option.getOrUndefined(decodeUserSettings(text))?.orchestrator),
+    Effect.orElseSucceed(() => undefined),
+  );
+}
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
@@ -91,6 +107,7 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
+  readonly codeModeAgentReady?: boolean;
 }
 
 export interface AntigravityAuthConfig {
@@ -341,6 +358,15 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
 ) {
   override get message(): string {
     return `Could not link Antigravity user configuration at ${this.link}.`;
+  }
+}
+
+class AntigravityPluginSyncError extends Schema.TaggedError<AntigravityPluginSyncError>()(
+  "AntigravityPluginSyncError",
+  { destination: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not copy the Antigravity plugin to ${this.destination}.`;
   }
 }
 
@@ -634,6 +660,266 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
   },
 );
 
+// Sync in place so plugin directory inodes stay intact for running agy MCP servers.
+async function syncDirectoryInPlace(
+  sourceDir: string,
+  destinationDir: string,
+  path: Path.Path,
+  preserveNames?: ReadonlySet<string>,
+  overrides?: ReadonlyMap<string, string>,
+): Promise<void> {
+  const destinationStat = await NodeFSP.lstat(destinationDir).catch(() => undefined);
+  if (destinationStat !== undefined && !destinationStat.isDirectory()) {
+    await NodeFSP.rm(destinationDir, { recursive: true, force: true });
+  }
+  await NodeFSP.mkdir(destinationDir, { recursive: true });
+
+  const sourceEntries = await NodeFSP.readdir(sourceDir);
+  const sourceNames = new Set(sourceEntries);
+  const destinationEntries = await NodeFSP.readdir(destinationDir);
+
+  for (const name of destinationEntries) {
+    if (sourceNames.has(name) || preserveNames?.has(name)) continue;
+    await NodeFSP.rm(path.join(destinationDir, name), { recursive: true, force: true });
+  }
+
+  for (const name of sourceEntries) {
+    const sourceEntry = path.join(sourceDir, name);
+    const destinationEntry = path.join(destinationDir, name);
+    const override = overrides?.get(name);
+    if (override !== undefined) {
+      const existing = await NodeFSP.readFile(destinationEntry, "utf8").catch(() => undefined);
+      if (existing !== override) await NodeFSP.writeFile(destinationEntry, override);
+      continue;
+    }
+    const sourceStat = await NodeFSP.stat(sourceEntry);
+    if (sourceStat.isDirectory()) {
+      await syncDirectoryInPlace(sourceEntry, destinationEntry, path, preserveNames);
+      continue;
+    }
+    const existingStat = await NodeFSP.lstat(destinationEntry).catch(() => undefined);
+    if (
+      existingStat?.isFile() &&
+      existingStat.size === sourceStat.size &&
+      (existingStat.mode & 0o777) === (sourceStat.mode & 0o777)
+    ) {
+      const [sourceBytes, destinationBytes] = await Promise.all([
+        NodeFSP.readFile(sourceEntry),
+        NodeFSP.readFile(destinationEntry),
+      ]);
+      if (sourceBytes.equals(destinationBytes)) continue;
+    }
+    if (existingStat !== undefined && !existingStat.isFile()) {
+      await NodeFSP.rm(destinationEntry, { recursive: true, force: true });
+    }
+    await NodeFSP.cp(sourceEntry, destinationEntry, { dereference: true, force: true });
+  }
+}
+
+type JsonObject = { [key: string]: unknown };
+const isJsonObject = (value: unknown): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const isNodeCommand = (command: string) =>
+  /^node(?:\.exe)?$/i.test(command.split(/[\\/]/).at(-1) ?? "");
+const quoteShellWord = (word: string) =>
+  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Plugin MCP servers and hooks often pin a version-manager node path that later disappears.
+ * Repoint a missing node at T3's runtime, and report commands that still cannot launch:
+ * the codemode agent strips native file tools, so a dead `cm` server leaves it with none.
+ */
+const repairCodeModeLaunchCommands = Effect.fn("repairCodeModeLaunchCommands")(function* (input: {
+  readonly pluginDirectory: string;
+  readonly runtimeExecutablePath: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const broken: Array<string> = [];
+  const overrides = new Map<string, string>();
+
+  const resolveLauncher = Effect.fn(function* (command: string) {
+    const target =
+      !path.isAbsolute(command) && /[\\/]/.test(command)
+        ? path.join(input.pluginDirectory, command)
+        : command;
+    if ((yield* resolveCommandPath(target, { env: input.environment })) !== null) return command;
+    return isNodeCommand(command) ? input.runtimeExecutablePath : undefined;
+  });
+  const readJson = Effect.fn(function* (name: string) {
+    const file = path.join(input.pluginDirectory, name);
+    if (!(yield* fs.exists(file))) return undefined;
+    const decoded = decodeJsonObject(yield* fs.readFileString(file));
+    if (Option.isNone(decoded) || !isJsonObject(decoded.value)) {
+      broken.push(`${name} is not a JSON object`);
+      return undefined;
+    }
+    return decoded.value;
+  });
+
+  const mcpConfig = yield* readJson("mcp_config.json");
+  let mcpChanged = false;
+  const servers = mcpConfig?.mcpServers;
+  for (const [name, server] of Object.entries(isJsonObject(servers) ? servers : {})) {
+    if (!isJsonObject(server) || typeof server.command !== "string") continue;
+    const launcher = yield* resolveLauncher(server.command);
+    if (launcher === undefined) {
+      broken.push(`MCP server ${name}: ${server.command}`);
+      continue;
+    }
+    const script = Array.isArray(server.args) ? server.args[0] : undefined;
+    if (
+      isNodeCommand(launcher) &&
+      typeof script === "string" &&
+      path.isAbsolute(script) &&
+      !(yield* fs.exists(script))
+    ) {
+      broken.push(`MCP server ${name}: ${script}`);
+    }
+    if (launcher !== server.command) {
+      server.command = launcher;
+      mcpChanged = true;
+    }
+  }
+  if (mcpConfig !== undefined && mcpChanged) {
+    overrides.set("mcp_config.json", yield* encodeJson(mcpConfig));
+  }
+
+  const hooksConfig = yield* readJson("hooks.json");
+  let hooksChanged = false;
+  const hookCommands: Array<JsonObject> = [];
+  const collectHookCommands = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(collectHookCommands);
+    if (!isJsonObject(value)) return;
+    if (value.type === "command" && typeof value.command === "string") hookCommands.push(value);
+    Object.values(value).forEach(collectHookCommands);
+  };
+  collectHookCommands(hooksConfig);
+  for (const hook of hookCommands) {
+    const command = String(hook.command);
+    const executable = /^\S+/.exec(command)?.[0];
+    if (executable === undefined || /^["']/.test(executable)) continue;
+    const launcher = yield* resolveLauncher(executable);
+    if (launcher === undefined) {
+      broken.push(`hook: ${executable}`);
+      continue;
+    }
+    if (launcher !== executable) {
+      hook.command = `${quoteShellWord(launcher)}${command.slice(executable.length)}`;
+      hooksChanged = true;
+    }
+  }
+  if (hooksConfig !== undefined && hooksChanged) {
+    overrides.set("hooks.json", yield* encodeJson(hooksConfig));
+  }
+
+  return { broken, overrides };
+});
+
+export const ANTIGRAVITY_CODE_MODE_SOLO_AGENT = "codemode-focused";
+
+const SOLO_DELEGATION_RULE = `
+
+## Delegation
+
+Do the work yourself. Most requests need no subagent, including multi-step edits, builds, installs, file transfers, and verification. Call \`invoke_subagent\` only when the user asks for one, or when two or more large, independent investigations would clearly finish faster in parallel. Never delegate a single task, the next step of your own plan, or anything you can finish in a few tool calls.
+`;
+
+/** The codemode agent for sessions that are not Orchestrator: subagents stay available but rare. */
+export const antigravityCodeModeSoloAgent = (agent: string) =>
+  `${agent
+    .replace(/^name:[ \t]*codemode[ \t]*$/m, `name: ${ANTIGRAVITY_CODE_MODE_SOLO_AGENT}`)
+    .replace(/^subagent:[ \t]*true[ \t]*$/m, "subagent: false")
+    .trimEnd()}${SOLO_DELEGATION_RULE}`;
+
+/** Antigravity skips symlinked plugin directories, so copy the global codemode plugin when enabled. */
+const syncAntigravityCodeModePlugin = Effect.fn("syncAntigravityCodeModePlugin")(function* (input: {
+  readonly profileDirectory: string;
+  readonly userHome: string;
+  readonly enabled: boolean;
+  readonly runtimeExecutablePath: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const source = path.join(input.userHome, ".gemini", "config", "plugins", "codemode");
+  const destination = path.join(input.profileDirectory, "config", "plugins", "codemode");
+  const markerName = ".t3-synced-codemode";
+  const marker = path.join(destination, markerName);
+  const removeSynced = Effect.gen(function* () {
+    if (yield* fs.exists(marker)) {
+      yield* fs.remove(destination, { recursive: true, force: true });
+    }
+  });
+
+  if (!input.enabled) {
+    yield* removeSynced.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not remove synced Antigravity Code Mode plugin.", {
+          destination,
+          error,
+        }),
+      ),
+    );
+    return false;
+  }
+
+  return yield* Effect.gen(function* () {
+    if (!(yield* fs.exists(path.join(source, "plugin.json")))) {
+      yield* removeSynced;
+      return false;
+    }
+    const { broken, overrides } = yield* repairCodeModeLaunchCommands({
+      pluginDirectory: source,
+      runtimeExecutablePath: input.runtimeExecutablePath,
+      environment: input.environment,
+    });
+    if (broken.length > 0) {
+      yield* Effect.logWarning(
+        "Antigravity Code Mode plugin cannot launch; using native tools instead.",
+        { source, broken },
+      );
+      yield* removeSynced;
+      return false;
+    }
+    yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+    yield* Effect.tryPromise({
+      try: () =>
+        syncDirectoryInPlace(
+          source,
+          destination,
+          path,
+          new Set([markerName, ANTIGRAVITY_CODE_MODE_SOLO_AGENT]),
+          overrides,
+        ),
+      catch: (cause) => new AntigravityPluginSyncError({ destination, cause }),
+    });
+    if (!(yield* fs.exists(marker))) {
+      yield* fs.writeFileString(marker, "1\n");
+    }
+    const agentFile = path.join(destination, "agents", "codemode", "agent.md");
+    if (!(yield* fs.exists(agentFile))) return false;
+    const soloFile = path.join(destination, "agents", ANTIGRAVITY_CODE_MODE_SOLO_AGENT, "agent.md");
+    const solo = antigravityCodeModeSoloAgent(yield* fs.readFileString(agentFile));
+    if ((yield* fs.readFileString(soloFile).pipe(Effect.orElseSucceed(() => ""))) !== solo) {
+      yield* fs.makeDirectory(path.dirname(soloFile), { recursive: true });
+      yield* fs.writeFileString(soloFile, solo);
+    }
+    return true;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not sync Antigravity Code Mode plugin into profile.", {
+        source,
+        destination,
+        error,
+      }).pipe(Effect.andThen(removeSynced.pipe(Effect.ignore)), Effect.as(false)),
+    ),
+  );
+});
+
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
@@ -641,6 +927,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly codeMode?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -784,7 +1071,14 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
       clearLegacySkillsCopy: skillsSync !== "failed",
     });
   }
-  return profile;
+  const codeModeAgentReady = yield* syncAntigravityCodeModePlugin({
+    profileDirectory: geminiHome,
+    userHome,
+    enabled: input.codeMode === true,
+    runtimeExecutablePath,
+    environment,
+  });
+  return codeModeAgentReady ? { ...profile, codeModeAgentReady } : profile;
 });
 
 export function buildAntigravityAcpSpawnInput(input: {
@@ -794,16 +1088,22 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly logFile?: string | undefined;
+  readonly agent?: string | undefined;
+  readonly orchestrator?: AntigravityOrchestrator | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   return {
     command: input.installation.executablePath,
     args: [
+      ...(input.orchestrator
+        ? ["--settings", encodeOrchestratorSettings({ orchestrator: input.orchestrator })]
+        : []),
       "acp",
       "--gemini-dir",
       input.profile.geminiHome,
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...(input.agent ? ["--agent", input.agent] : []),
       ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
