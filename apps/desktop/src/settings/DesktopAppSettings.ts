@@ -77,7 +77,7 @@ export const DEFAULT_MAIN_WINDOW_SIZE = {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   customFrontend: null,
-  localEnvironmentEnabled: true,
+  localEnvironmentEnabled: false,
   linuxPasswordStore: DEFAULT_LINUX_PASSWORD_STORE,
   mainWindowBounds: null,
   mainWindowMaximized: false,
@@ -240,7 +240,7 @@ function normalizeDesktopSettingsDocument(
 
   return {
     customFrontend: parsed.customFrontend ?? null,
-    localEnvironmentEnabled: parsed.localEnvironmentEnabled !== false,
+    localEnvironmentEnabled: parsed.localEnvironmentEnabled === true,
     linuxPasswordStore: normalizeLinuxPasswordStorePreference(parsed.linuxPasswordStore),
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
@@ -511,6 +511,11 @@ export const make = Effect.gen(function* () {
   });
   // Writing over a settings file we could not read would erase the preferences it holds.
   const persistenceEnabled = yield* Ref.make(true);
+  const localEnvironmentAvailable = environment.isPackaged
+    ? yield* fileSystem.exists(environment.backendEntryPath).pipe(Effect.orElseSucceed(() => false))
+    : true;
+  const withLocalEnvironmentAvailability = (settings: DesktopSettings) =>
+    localEnvironmentAvailable ? settings : setLocalEnvironmentEnabled(settings, false);
 
   // Only the running backend sees a temporary fallback. Settings and disk keep the user's mode.
   const getPreferences = Effect.map(SynchronizedRef.get(settingsRef), (state) => state.settings);
@@ -574,8 +579,9 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
-      yield* SynchronizedRef.set(settingsRef, { settings, windowsForLaunch: false });
-      return settings;
+      const loaded = withLocalEnvironmentAvailability(settings);
+      yield* SynchronizedRef.set(settingsRef, { settings: loaded, windowsForLaunch: false });
+      return loaded;
     }).pipe(Effect.withSpan("desktop.settings.load")),
     setMainWindowBounds: Effect.fn("desktop.settings.setMainWindowBounds")(
       function* (bounds, isMaximized) {
@@ -627,7 +633,9 @@ export const make = Effect.gen(function* () {
       function* (enabled) {
         yield* Effect.annotateCurrentSpan({ enabled });
 
-        return yield* persist((settings) => setLocalEnvironmentEnabled(settings, enabled));
+        return yield* persist((settings) =>
+          localEnvironmentAvailable ? setLocalEnvironmentEnabled(settings, enabled) : settings,
+        );
       },
     ),
     applyWslWindowsFallback: persist(applyWslWindowsFallback, "wsl-mode").pipe(
