@@ -683,7 +683,10 @@ export const make = Effect.gen(function* () {
       minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
       show: false,
       autoHideMenuBar: true,
-      ...(environment.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
+      // Without it, macOS drops the activating click and keys stay in the composer, not the preview.
+      ...(environment.platform === "darwin"
+        ? { acceptFirstMouse: true, disableAutoHideCursor: true }
+        : {}),
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       ...iconOption,
       title: environment.displayName,
@@ -820,6 +823,8 @@ export const make = Effect.gen(function* () {
       // Default mode keys zoom by host across the partition and resets it to app zoom on every
       // cross-document commit; isolated keeps each tab's zoom on its own frame across navigations.
       webPreferences.zoomMode = "isolated";
+      // A hidden guest's page keeps its timers, so background heartbeats survive the suspend.
+      webPreferences.backgroundThrottling = false;
       if (previewPasskeys.bridgeEnabled) {
         webPreferences.additionalArguments = [
           ...(webPreferences.additionalArguments ?? []),
@@ -877,7 +882,11 @@ export const make = Effect.gen(function* () {
           menuTemplate.push({ type: "separator" });
         }
 
-        if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
+        const mailtoAddress = parseMailtoAddress(params.linkURL);
+        if (
+          Option.isNone(mailtoAddress) &&
+          Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))
+        ) {
           menuTemplate.push(
             {
               label: m(msg("Copy Link")),
@@ -889,7 +898,6 @@ export const make = Effect.gen(function* () {
           );
         }
 
-        const mailtoAddress = parseMailtoAddress(params.linkURL);
         if (Option.isSome(mailtoAddress)) {
           menuTemplate.push(
             {
