@@ -20,6 +20,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Cookies from "effect/http/Cookies";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -27,7 +28,9 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
@@ -313,8 +316,17 @@ export const environmentId = (baseUrl: string) =>
     Effect.provide(FetchHttpClient.layer),
   );
 
+type ScenarioRpcClient = RpcClient.FromGroup<typeof WsRpcGroup, RpcClientError.RpcClientError>;
+
 /** The typed RPC client of the server on `home` at `origin`, signed in through its own CLI. */
-export const rpcClient = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
+export const rpcClient: (
+  home: string,
+  origin: string,
+) => Effect.Effect<
+  ScenarioRpcClient,
+  HttpClientError.HttpClientError | ScenarioError | Schema.SchemaError,
+  ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
+> = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
   const issued = yield* makeState(home).cli(["auth", "session", "issue", "--token-only"]);
   const { ticket } = yield* HttpClient.execute(
     HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
@@ -337,7 +349,10 @@ export const rpcClient = Effect.fn("scenario.rpcClient")(function* (home: string
       Layer.provide(NodeWS.layerWebSocketConstructor),
     ),
   );
-  return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+  const client: ScenarioRpcClient = yield* RpcClient.make(WsRpcGroup).pipe(
+    Effect.provideContext(protocol),
+  );
+  return client;
 });
 
 export const test = base.extend<{ t3: T3 }>({

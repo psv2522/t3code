@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "Es konnte nicht nach Updates gesucht werden.",
   "e370358afa225f8f": ["Dieser ", ["build"], "-Build kann sich über den Kanal ", ["saved"], " nicht selbst aktualisieren. Stelle den Update-Kanal wieder auf ", ["build"], " um oder nutze Review neben Update-Kanal, um den Wechsel zu ", ["saved"], " erneut zu versuchen."],
   "1f5f812f6dfbddce": "Ein unbekannter Fehler ist aufgetreten. Bitte versuche es später erneut.",
-  "21f3082feec7a4a3": "Updates nicht verfügbar",
-  "f50c240922fc42a6": "Automatische Updates sind derzeit nicht verfügbar.",
   "461d2709ee66419a": ["Über ", ["appName"]],
   "7899be6b2ab267c9": "Nach Updates suchen...",
   "87111169e6f002e4": "Einstellungen...",

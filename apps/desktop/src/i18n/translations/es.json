@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "No se pudo buscar actualizaciones.",
   "e370358afa225f8f": ["Esta compilación ", ["build"], " no puede actualizarse por sí sola desde el canal ", ["saved"], ". Vuelve a poner el canal de actualizaciones en ", ["build"], " o usa Revisar junto a Canal de actualizaciones para reintentar el cambio a ", ["saved"], "."],
   "1f5f812f6dfbddce": "Se produjo un error desconocido. Vuelve a intentarlo más tarde.",
-  "21f3082feec7a4a3": "Actualizaciones no disponibles",
-  "f50c240922fc42a6": "Las actualizaciones automáticas no están disponibles ahora mismo.",
   "461d2709ee66419a": ["Acerca de ", ["appName"]],
   "7899be6b2ab267c9": "Buscar actualizaciones...",
   "87111169e6f002e4": "Ajustes...",
