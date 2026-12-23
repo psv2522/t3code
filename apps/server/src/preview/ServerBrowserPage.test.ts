@@ -217,6 +217,35 @@ describe("server browser element refs", () => {
     expect(await page.locator("li").count()).toBe(5);
   });
 
+  it("reports how many elements an ambiguous locator matched", async () => {
+    await page.setContent(repeatedRows);
+    const error = await ServerBrowserPage.click(page, {
+      selector: 'button[data-testid="delete-row"]',
+      timeoutMs: 1_000,
+    }).catch(ServerBrowserPage.toOperationError);
+    expect(error).toMatchObject({
+      tag: "PreviewAutomationInvalidSelectorError",
+      detail: { matchCount: 5 },
+    });
+  });
+
+  it("tells a select target that never matched apart from one that stayed disabled", async () => {
+    await page.setContent('<select disabled><option value="a">A</option></select>');
+    const explain = async (locator: string) => {
+      const input = { locator, values: ["a"], timeoutMs: 200 };
+      const cause = await ServerBrowserPage.select(page, input).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      return ServerBrowserPage.explainTimeout(page, { operation: "select", input }, cause);
+    };
+    expect(await explain('role=combobox[name="Providers"]')).toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      detail: { noMatch: true },
+    });
+    expect(await explain("select")).toMatchObject({ name: "TimeoutError" });
+  });
+
   it("does not retarget a removed ref to a replacement node", async () => {
     await page.setContent("<button onclick=\"this.textContent='clicked'\">original</button>");
     const locator = buttonLocator((await takeSnapshot()).accessibilityTree, "original");

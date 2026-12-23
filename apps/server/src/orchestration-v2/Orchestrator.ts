@@ -16158,7 +16158,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const markStoppedRun = Effect.fnUntraced(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
-      { readonly type: "run.interrupt" | "thread.stop" }
+      { readonly type: "run.interrupt" | "thread.stop" | "thread.background-work.settle" }
     >;
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly thread: OrchestrationV2AppThread;
@@ -16205,7 +16205,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         updatedAt: now,
         type: "run_interrupt_request",
         message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
-        ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+        ...("stoppedBy" in command && command.stoppedBy !== undefined
+          ? { stoppedBy: command.stoppedBy }
+          : {}),
       },
     });
   });
@@ -16214,7 +16216,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     function* (input: {
       readonly command: Extract<
         OrchestrationV2ServerCommand,
-        { readonly type: "run.interrupt" | "thread.stop" }
+        { readonly type: "run.interrupt" | "thread.stop" | "thread.background-work.settle" }
       >;
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
       readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
@@ -16277,6 +16279,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     },
   );
+
+  const stopDelegatedCompletionCohorts = Effect.fnUntraced(function* (input: {
+    readonly command: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "run.interrupt" | "thread.background-work.settle" }
+    >;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly run: OrchestrationV2Run;
+    readonly now: DateTime.Utc;
+  }) {
+    const { command, events, run, now } = input;
+    const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    const delegatedCompletion = projection.messages.find(
+      (candidate) => candidate.id === run.userMessageId,
+    )?.delegatedCompletion;
+    const completionCohortRunId = delegatedCompletion?.parentRunId ?? run.id;
+    for (const parentRunId of new Set([run.id, completionCohortRunId])) {
+      yield* disposeStoppedCompletionCohort({
+        command,
+        events,
+        projection: yield* getProjectionWithPendingEvents(command.threadId, events),
+        parentRunId,
+        now,
+        ...(parentRunId !== run.id && delegatedCompletion !== undefined
+          ? { interruptedWakeTaskIds: delegatedCompletion.taskIds }
+          : {}),
+      });
+    }
+  });
 
   const holdStoppedThread = Effect.fn("Orchestrator.holdStoppedThread")(function* (input: {
     readonly command: Extract<
@@ -16588,6 +16619,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       let cancellation;
       if (stoppedRun.status === "running") {
+        // Only Force stop settles a running run no Stop reached; it records that Stop itself.
+        if (!(yield* stopReachedRun(command, command.threadId, stoppedRun.id))) {
+          const { thread } = yield* getProjectionWithPendingEvents(command.threadId, events);
+          yield* markStoppedRun({ command, events, thread, run: stoppedRun, now });
+          yield* stopDelegatedCompletionCohorts({ command, events, run: stoppedRun, now });
+        }
         const settlement = yield* loadProjectionForCommand(
           command,
           ["messages", "nodes", "runtimeRequests"],
