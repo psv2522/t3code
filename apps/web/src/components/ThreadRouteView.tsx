@@ -14,6 +14,8 @@ import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
+import { ConnectingStateContent } from "./ConnectingState";
+import { resolveConnectingView } from "./ConnectingState.logic";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { Button } from "./ui/button";
@@ -26,7 +28,8 @@ import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useEnvironmentShellStatus } from "../state/shell";
+import { useEnvironment } from "../state/environments";
+import { useEnvironmentShellHasSnapshot, useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
 import {
   buildThreadRouteParams,
@@ -97,6 +100,8 @@ export function ThreadRouteView({
   const draftSession = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
   );
+  const draftEnvironment = useEnvironment(draftSession?.environmentId ?? null);
+  const draftHasSnapshot = useEnvironmentShellHasSnapshot(draftSession?.environmentId ?? null);
   const draftRedirect = useComposerDraftStore((store) =>
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
@@ -171,7 +176,9 @@ export function ThreadRouteView({
     serverThreadExists: serverThreadShell !== null,
     serverThreadDeleted: serverThreadShell?.deletedAt != null,
     unlistedThreadDetail,
-    draftThreadExists: draftThread !== null,
+    draftThreadExists: draftSession !== null || draftThread !== null,
+    draftContextReady:
+      draftSession === null || (draftHasSnapshot && draftEnvironment?.serverConfig != null),
     environmentUnreachable,
   });
   const loadFailure = useThreadLoadFailure(
@@ -206,6 +213,13 @@ export function ThreadRouteView({
     ) {
       // A draft whose thread is already live and hidden (mid-promotion): never mount it.
       redirect = <Navigate to="/" replace />;
+    } else if (draftSession && renderState === "loading") {
+      view = (
+        <ConnectingStateContent
+          draft
+          view={resolveConnectingView(draftEnvironment ? [draftEnvironment] : [])}
+        />
+      );
     } else if (draftSession) {
       view = (
         <ChatView
