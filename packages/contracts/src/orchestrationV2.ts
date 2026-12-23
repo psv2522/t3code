@@ -2361,6 +2361,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       /** The provider returned a preview. Null when the saved path is unavailable. */
       savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
       description: Schema.optional(Schema.String),
+      /** Set on the wire when a long input was cut; fetch it in full with getTurnItem. */
+      inputTruncated: Schema.optional(Schema.Boolean),
       output: Schema.optional(Schema.String),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
@@ -4879,6 +4881,12 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   threadId: ThreadId,
   afterSequence: Schema.optionalKey(NonNegativeInt),
   eventLogId: EventLogId,
+  /**
+   * With `afterSequence`, a gap the server would answer with a socket snapshot answers
+   * `snapshot-required` instead; the client loads the compressed HTTP bounded snapshot and
+   * subscribes again from its cursor.
+   */
+  httpSnapshotFallback: Schema.optionalKey(Schema.Literal(true)),
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptDeferredWork: Schema.optionalKey(Schema.Boolean),
@@ -4895,6 +4903,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptPrunedOffWindowMessages: Schema.optionalKey(Schema.Boolean),
   /** The client draws history gaps, so a bounded snapshot may carry `historyGapCursor`. */
   acceptHistoryGap: Schema.optionalKey(Schema.Boolean),
+  /** With deferred work, folds completed work groups longer than this; the server clamps it. */
+  inlineWorkItemLimit: Schema.optionalKey(PositiveInt),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -5053,6 +5063,10 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
       eventLogId: EventLogId,
+    }),
+    /** The only item of a resume sent with `httpSnapshotFallback` that needs a snapshot. */
+    Schema.Struct({
+      kind: Schema.Literal("snapshot-required"),
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),

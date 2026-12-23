@@ -456,6 +456,7 @@ const makeLayerConfigSources = () => {
         current: Effect.succeed([]),
         streamChanges: Stream.make([]),
         refresh: Effect.void,
+        poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() => Effect.succeed(null)),
         consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
       }),
     ),
@@ -638,11 +639,11 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 
-it.effect("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
+// Thread and shell live updates batch in windows that need real time to close.
+it.live("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("thread"),
 );
 
-// Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
 it.live("shell resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("shell"),
 );
@@ -706,6 +707,25 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
         [completed!.sequence + 1, "Next"],
       ],
     );
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("thread resume with HTTP fallback answers snapshot-required instead of a snapshot", () =>
+  Effect.gen(function* () {
+    const items = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread:http-fallback"),
+      afterSequence: 1_000_000,
+      httpSnapshotFallback: true,
+      requestCompletionMarker: true,
+    }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: () => Effect.die("must not load a socket snapshot"),
+        getThreadSnapshotWindow: () => Effect.die("must not load a socket snapshot"),
+      }),
+    );
+    assert.deepEqual(Array.from(items), [{ kind: "snapshot-required" }]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -1650,63 +1670,32 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
 );
 
 it.live.each([
-  { subject: "desktop-bootstrap", extensions: "" },
-  { subject: "one-time-token", extensions: "permessage-deflate" },
-])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
-  Effect.gen(function* () {
-    const services = Layer.mergeAll(
-      overrideService(EnvironmentAuth.EnvironmentAuth, {
-        authenticateWebSocketUpgrade: () =>
-          Effect.succeed({
-            sessionId: AuthSessionId.make("compression-test"),
-            subject,
-            method: "bearer-access-token",
-            scopes: [],
-          }),
-      }),
-      overrideService(SessionStore.SessionStore, {
-        markConnected: () => Effect.void,
-        markDisconnected: () => Effect.void,
-        awaitInvalidation: () => Effect.never,
-      }),
-      layerTestAnalytics,
-    ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
-    const route = Ws.makeWsRoute(() => RpcServer.make(RpcGroup.make(), WS_RPC_SERVER_OPTIONS));
-    const context = yield* Layer.build(
-      HttpRouter.serve(route, { disableListenLog: true }).pipe(
-        Layer.provideMerge(
-          NodeHttpServer.layer(NodeHttp.createServer, {
-            host: "127.0.0.1",
-            port: 0,
-            websocket: { perMessageDeflate: true },
-          }),
-        ),
-        Layer.provide(services),
-      ),
-    );
-    const server = Context.get(context, HttpServer.HttpServer);
-    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-    const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-            {
-              origin: "t3code://app",
-            },
-          ),
-      ),
-      (socket) => Effect.sync(() => socket.terminate()),
-    );
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          socket.once("open", resolve);
-          socket.once("error", reject);
+  { subject: "desktop-bootstrap", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: "mac.tailnet.ts.net", extensions: "permessage-deflate" },
+  {
+    subject: "one-time-token",
+    host: "mac.tailnet.ts.net",
+    extensions: "permessage-deflate",
+    bareOffer: true,
+  },
+])(
+  "negotiates compression for $subject sessions (host=$host, bareOffer=$bareOffer)",
+  ({ subject, host, extensions, bareOffer }) =>
+    Effect.gen(function* () {
+      const services = Layer.mergeAll(
+        overrideService(EnvironmentAuth.EnvironmentAuth, {
+          authenticateWebSocketUpgrade: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("compression-test"),
+              subject,
+              method: "bearer-access-token",
+              scopes: [],
+            }),
         }),
-    );
-    assert.equal(socket.extensions, extensions);
-  }).pipe(Effect.scoped),
+      );
+      assert.equal(socket.extensions, extensions);
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([
@@ -2286,6 +2275,9 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           current: Effect.succeed([]),
           streamChanges: Stream.make([]),
           refresh: Effect.void,
+          poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+            Effect.succeed(null),
+          ),
           consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
         }),
       ),
@@ -2698,6 +2690,9 @@ it.effect(
               ),
             ),
             refresh: Effect.void,
+            poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+              Effect.succeed(null),
+            ),
             consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
           }),
         ),

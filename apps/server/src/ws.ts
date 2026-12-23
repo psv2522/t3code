@@ -70,6 +70,7 @@ import {
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   OrchestrationV2SearchThreadError,
   ORCHESTRATION_V2_WS_METHODS,
@@ -146,6 +147,7 @@ import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts"
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import { isDirectLoopbackRequest } from "./auth/utils.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
@@ -213,6 +215,7 @@ import {
   shellStreamItemsFromInitialSnapshot,
   loadSubscriberShellSnapshot,
   planShellResume,
+  makeTokenStreamGate,
   resumeIdentityRoots,
   shellStreamItemsFromResumeSnapshot,
   shouldPublishShellApplicationEvent,
@@ -1554,6 +1557,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       readonly threadId: ThreadId;
       readonly afterSequence?: number;
       readonly eventLogId?: string;
+      readonly httpSnapshotFallback?: true;
+      readonly inlineWorkItemLimit?: number;
       readonly requestCompletionMarker?: boolean;
       readonly acceptBoundedSnapshot?: boolean;
       readonly acceptDeferredWork?: boolean;
@@ -1670,6 +1675,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               pruneOffWindowMessages,
               detachPrompt: input.acceptHistoryGap === true,
               userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+              inlineWorkItemLimit: input.inlineWorkItemLimit,
             })
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
@@ -1700,6 +1706,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       return initialThenLive([snapshotItem], snapshotSequence);
     });
 
+    const resumeFromSnapshot = () =>
+      input.httpSnapshotFallback === true
+        ? Effect.succeed(
+            Stream.succeed<OrchestrationV2ThreadStreamItem>({ kind: "snapshot-required" }),
+          )
+        : snapshotThenLive();
+
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
     if (input.afterSequence !== undefined) {
       if (
@@ -1708,7 +1721,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           eventLogId: input.eventLogId,
         })
       ) {
-        return yield* snapshotThenLive();
+        return yield* resumeFromSnapshot();
       }
       const highWater = yield* applicationEvents
         .latestAgentSequence(input.threadId)
@@ -1727,7 +1740,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         input.afterSequence > highWater ||
         (input.afterSequence < highWater && input.afterSequence < prunedThrough)
       ) {
-        return yield* snapshotThenLive();
+        return yield* resumeFromSnapshot();
       }
       const stats = yield* applicationEvents
         .getAgentReplayStats({
@@ -1746,7 +1759,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         stats.eventCount > THREAD_RESUME_MAX_REPLAY_EVENTS ||
         !isThreadReplayRawPayloadSafe(stats.rawPayloadBytes)
       ) {
-        return yield* snapshotThenLive();
+        return yield* resumeFromSnapshot();
       }
       if (stats.hasCreateEvent) {
         const shell = yield* threadManagement
@@ -1757,7 +1770,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           );
         // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
-        if (shell !== null) return yield* snapshotThenLive();
+        if (shell !== null) return yield* resumeFromSnapshot();
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
@@ -1770,7 +1783,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             ),
           ))
       ) {
-        return yield* snapshotThenLive();
+        return yield* resumeFromSnapshot();
       }
       // A deleted thread reads as gone: its replay starts at the deletion.
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
@@ -1784,7 +1797,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         replayEncodedBytes: threadReplayEncodedBytes(replay),
       });
       if (plan.mode === "snapshot") {
-        return yield* snapshotThenLive();
+        return yield* resumeFromSnapshot();
       }
       return initialThenLive(replay, highWater);
     }
@@ -1906,8 +1919,17 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
+      const now = yield* Clock.currentTimeMillis;
+      const gated = new Map<object, OrchestrationV2ThreadShell>();
+      for (const stored of coalesced) {
+        if (!("event" in stored)) continue;
+        const shell = tokenGate.shellFor(stored, now);
+        if (shell !== undefined) gated.set(stored.event, shell);
+      }
       const missing = coalesced.flatMap((stored) =>
-        "event" in stored && !shellReads.has(stored.event) ? [stored.event] : [],
+        "event" in stored && !gated.has(stored.event) && !shellReads.has(stored.event)
+          ? [stored.event]
+          : [],
       );
       // Share work only for this exact commit. Each socket still filters and
       // coalesces independently, and a new commit gets its own read immediately.
@@ -1949,7 +1971,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             if ("aggregateKind" in stored) {
               return yield* projectItem(stored);
             }
-            const shell = yield* shellReads.get(stored.event)!;
+            const held = gated.get(stored.event);
+            const shell = held ?? (yield* shellReads.get(stored.event)!);
+            tokenGate.record(stored, shell, now);
             return shellStreamItemFromThreadShell({ stored, shell });
           }),
         { concurrency: 8 },
@@ -3404,6 +3428,17 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
     });
   }),
 );
+
+// A 4 KiB server window with no context takeover bounds each socket's zlib state; `threshold` only
+// applies without takeover. Never set `clientMaxWindowBits`: ws then rejects offers that omit
+// `client_max_window_bits` (Android's OkHttp sends a bare `permessage-deflate`) with a 400.
+export const perMessageDeflate = {
+  serverNoContextTakeover: true,
+  clientNoContextTakeover: true,
+  threshold: 1024,
+  serverMaxWindowBits: 12,
+  zlibDeflateOptions: { level: 4, memLevel: 5 },
+};
 
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
@@ -5190,8 +5225,9 @@ export const makeWsRoute = <E, R>(
           failEnvironmentInternal("internal_error", error),
         ),
       );
-      // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
-      if (session.subject === "desktop-bootstrap") {
+      // Compressing a loopback socket only spends CPU. Desktop bootstrap sessions connect to
+      // their own backend, including same-machine WSL.
+      if (session.subject === "desktop-bootstrap" || isDirectLoopbackRequest(request)) {
         delete NodeHttpServerRequest.toIncomingMessage(request).headers["sec-websocket-extensions"];
       }
       const clientAnalyticsProps = readClientAnalyticsProps(request);

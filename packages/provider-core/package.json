@@ -41,6 +41,7 @@
     "./server/runtimeInstructions": "./src/server/runtimeInstructions.ts",
     "./server/selectionTransition": "./src/server/selectionTransition.ts",
     "./server/snapshot": "./src/server/snapshot.ts",
+    "./server/textSnapshotFlush": "./src/server/textSnapshotFlush.ts",
     "./server/snapshotProbe": "./src/server/snapshotProbe.ts",
     "./server/snapshotSettings": "./src/server/snapshotSettings.ts",
     "./server/subagentProjection": "./src/server/subagentProjection.ts",

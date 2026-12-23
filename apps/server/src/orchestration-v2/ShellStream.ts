@@ -627,6 +627,10 @@ export type ShellApplicationEvent =
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
       readonly acknowledgesCommand?: true;
+      /** Every update behind this event only appended text to these messages or items. */
+      readonly tokenStreams?: ReadonlyArray<string>;
+      /** Some update behind this event only moved the shell's item counters (a tool call). */
+      readonly counterOnly?: true;
     };
 
 /** Optimistic client updates wait for these receipts, even when the command changed nothing. */
@@ -703,6 +707,41 @@ export function shouldPublishShellApplicationEvent(
   return !(subagentThreadIds.has(event.threadId) && isSubagentTranscriptEvent(event));
 }
 
+/**
+ * Names the message or item whose streamed text this event only extends. Text bodies are not part
+ * of a shell, so once a shell has counted the item, further tokens cannot change it.
+ */
+function tokenStreamKey(event: OrchestrationV2StoredEvent["event"]): string | undefined {
+  if (event.type === "message.updated") {
+    const { payload } = event;
+    return payload?.streaming && payload.role === "assistant" ? `message:${payload.id}` : undefined;
+  }
+  if (event.type !== "turn-item.updated") return undefined;
+  const { payload } = event;
+  return (payload?.type === "assistant_message" || payload?.type === "reasoning") &&
+    payload.streaming &&
+    !turnItemCanChangeUserWait(payload)
+    ? `item:${payload.id}`
+    : undefined;
+}
+
+const COUNTER_ONLY_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+]);
+
+/**
+ * Tool calls during a run change only `itemCount`/`visibleItemCount`, which clients read only
+ * as zero or non-zero. Their shell refresh can wait for the next meaningful event.
+ */
+function isCounterOnlyEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
+  if (event.type !== "turn-item.updated") return false;
+  const type = event.payload?.type;
+  return type !== undefined && COUNTER_ONLY_TURN_ITEM_TYPES.has(type);
+}
+
 /** Shell updates refetch an aggregate; drop transcript bodies before retaining an event. */
 export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellApplicationEvent {
   return "aggregateKind" in stored
@@ -716,19 +755,42 @@ export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellAp
         sequence: stored.sequence,
         event: { threadId: stored.event.threadId },
         ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
+        ...tokenStreamsOf(tokenStreamKey(stored.event)),
+        ...(isCounterOnlyEvent(stored.event) && { counterOnly: true }),
       };
 }
 
-export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
-  events: ReadonlyArray<A>,
-): ReadonlyArray<A> {
-  const latestByAggregate = new Map<string, A>();
+function tokenStreamsOf(key: string | undefined) {
+  return key === undefined ? {} : { tokenStreams: [key] };
+}
+
+export function coalesceShellApplicationEvents(
+  events: ReadonlyArray<ShellApplicationEvent>,
+): ReadonlyArray<ShellApplicationEvent> {
+  const latestByAggregate = new Map<string, ShellApplicationEvent>();
+  // A shell refetch can be skipped only when every event it stands for was a token or counter update.
+  const tokenStreams = new Map<string, Set<string> | null>();
+  const counterOnly = new Set<string>();
   for (const stored of events) {
     const key =
       "aggregateKind" in stored
         ? `project:${stored.aggregateId}`
         : `thread:${stored.event.threadId}`;
     const previous = latestByAggregate.get(key);
+    if (!("aggregateKind" in stored)) {
+      const tokens = tokenStreams.get(key);
+      const own = stored.tokenStreams;
+      const counter = stored.counterOnly === true;
+      if ((own === undefined && !counter) || tokens === null) {
+        tokenStreams.set(key, null);
+        counterOnly.delete(key);
+      } else {
+        const merged = tokens ?? new Set<string>();
+        for (const token of own ?? []) merged.add(token);
+        tokenStreams.set(key, merged);
+        if (counter) counterOnly.add(key);
+      }
+    }
     latestByAggregate.set(
       key,
       previous && "acknowledgesCommand" in previous
@@ -736,9 +798,89 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
         : stored,
     );
   }
-  return Array.from(latestByAggregate.values()).sort(
-    (left, right) => left.sequence - right.sequence,
-  );
+  return Array.from(latestByAggregate, ([key, stored]) => {
+    if ("aggregateKind" in stored) return stored;
+    const tokens = tokenStreams.get(key);
+    const { tokenStreams: _own, counterOnly: _counter, ...rest } = stored;
+    if (!tokens) return rest;
+    return {
+      ...rest,
+      ...(tokens.size > 0 || !counterOnly.has(key) ? { tokenStreams: [...tokens] } : {}),
+      ...(counterOnly.has(key) ? { counterOnly: true as const } : {}),
+    };
+  }).sort((left, right) => left.sequence - right.sequence);
+}
+
+const MAX_TRACKED_TOKEN_STREAMS = 512;
+export const COUNTER_ONLY_SHELL_REFRESH_MS = 3_000;
+export const BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS = 60_000;
+const MAX_CACHED_SHELLS = 128;
+
+function remember<K, V>(memory: Map<K, V>, key: K, value: V, limit: number): void {
+  memory.delete(key);
+  memory.set(key, value);
+  if (memory.size > limit) memory.delete(memory.keys().next().value as K);
+}
+
+/**
+ * One per shell subscription. While a thread streams tokens into a message or item the shell has
+ * already counted, the stored shell is current: answer from it instead of reading SQLite, and let
+ * `skipUnchangedThreadShells` decide whether the update is worth sending. Any other event for the
+ * thread reads the shell and refreshes what the gate holds.
+ */
+export function makeTokenStreamGate(options?: {
+  readonly isBackground?: (() => boolean) | undefined;
+}) {
+  const known = new Map<string, true>();
+  const shells = new Map<
+    OrchestrationV2ThreadShell["id"],
+    { readonly shell: OrchestrationV2ThreadShell; readonly readAt: number }
+  >();
+  return {
+    shellFor(stored: Extract<ShellApplicationEvent, { readonly event: unknown }>, now: number) {
+      const { tokenStreams, counterOnly } = stored;
+      if (tokenStreams === undefined && counterOnly !== true) return undefined;
+      if (tokenStreams !== undefined && !tokenStreams.every((token) => known.has(token))) {
+        return undefined;
+      }
+      const held = shells.get(stored.event.threadId);
+      if (held === undefined) return undefined;
+      const refreshMs =
+        options?.isBackground?.() === true
+          ? BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS
+          : COUNTER_ONLY_SHELL_REFRESH_MS;
+      // A tool call can end a blocking thread wait, so only throttle counters outside one.
+      if (
+        counterOnly === true &&
+        (now - held.readAt >= refreshMs || held.shell.blockedOnThreadWait)
+      ) {
+        return undefined;
+      }
+      return held.shell;
+    },
+    record(
+      stored: Extract<ShellApplicationEvent, { readonly event: unknown }>,
+      shell: OrchestrationV2ThreadShell | null,
+      now: number,
+    ) {
+      const { threadId } = stored.event;
+      if (shell === null || shell.archivedAt !== null) {
+        shells.delete(threadId);
+        return;
+      }
+      const held = shells.get(threadId);
+      // Answering from the held shell must not restart its refresh window.
+      remember(
+        shells,
+        threadId,
+        held !== undefined && held.shell === shell ? held : { shell, readAt: now },
+        MAX_CACHED_SHELLS,
+      );
+      for (const token of stored.tokenStreams ?? []) {
+        remember(known, token, true, MAX_TRACKED_TOKEN_STREAMS);
+      }
+    },
+  };
 }
 
 /** Emit the authoritative initial snapshot before marked enrichment. */
