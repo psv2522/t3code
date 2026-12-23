@@ -163,8 +163,10 @@ export function createAuthEnvironmentAtoms<R, E>(
       label: "environment-data:server:auth-access-changes",
       ...(idleTtlMs === undefined ? {} : { idleTtlMs }),
       subscribe: (_input: null, environmentId) =>
-        subscribeDynamic(WS_METHODS.subscribeAuthAccess, () =>
-          beforeSubscribe(environmentId).pipe(Effect.as({})),
+        subscribeDynamic(
+          WS_METHODS.subscribeAuthAccess,
+          () => beforeSubscribe(environmentId).pipe(Effect.as({})),
+          { pauseInBackground: true },
         ).pipe(Stream.mapAccum(() => EMPTY_AUTH_ACCESS_SNAPSHOT, projectAuthAccessSnapshot)),
     });
   const beforeWatched = options?.beforeWatchedAccess;

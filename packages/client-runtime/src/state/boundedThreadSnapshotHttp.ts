@@ -1,14 +1,22 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2ThreadBoundedSnapshotEncodedRows,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
+import { makeSlicedRowDecoder } from "../platform/hostYield.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
+import { failEnvironmentHttpResponse, failRemoteRequest } from "../rpc/http.ts";
 import {
   executeAuthenticatedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
@@ -16,6 +24,36 @@ import {
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 
 const DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS = 6_000;
+
+const decodeEncodedRowsSnapshot = Schema.decodeUnknownEffect(
+  OrchestrationV2ThreadBoundedSnapshotEncodedRows,
+);
+const decodeSnapshotResponse = Effect.fnUntraced(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  if (response.status !== 200) return yield* failEnvironmentHttpResponse(response);
+  return yield* decodeEncodedRowsSnapshot(yield* response.json);
+});
+
+const { turnItems, visibleTurnItems, messages, runs } = OrchestrationV2ThreadProjection.fields;
+const decodeTurnItems = Schema.decodeUnknownEffect(Schema.toCodecJson(turnItems));
+const decodeVisibleTurnItems = Schema.decodeUnknownEffect(Schema.toCodecJson(visibleTurnItems));
+const decodeMessages = Schema.decodeUnknownEffect(Schema.toCodecJson(messages));
+const decodeRuns = Schema.decodeUnknownEffect(Schema.toCodecJson(runs));
+
+const decodeProjectionRows = Effect.fnUntraced(function* (
+  encoded: (typeof OrchestrationV2ThreadBoundedSnapshotEncodedRows.Type)["projection"],
+  yieldToHost: Effect.Effect<void> = Effect.void,
+) {
+  const decodeRows = yield* makeSlicedRowDecoder(yieldToHost);
+  return {
+    ...encoded,
+    turnItems: yield* decodeRows(encoded.turnItems, decodeTurnItems),
+    visibleTurnItems: yield* decodeRows(encoded.visibleTurnItems, decodeVisibleTurnItems),
+    messages: yield* decodeRows(encoded.messages, decodeMessages),
+    runs: yield* decodeRows(encoded.runs, decodeRuns),
+  };
+});
 
 export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
   "clientRuntime.state.fetchEnvironmentBoundedThreadSnapshot",
@@ -48,23 +86,30 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
         : { inlineWorkItemLimit: String(input.inlineWorkItemLimit) }),
     },
   };
-  return yield* executeAuthenticatedEnvironmentHttpRequest({
-    ...input,
-    group: "orchestration",
-    method: "GET",
-    url: (urls) => urls.threadBoundedSnapshot(endpoint),
-    timeoutMs: input.timeoutMs ?? DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS,
-    request: ({ client, headers }) =>
-      client.threadBoundedSnapshot({
-        ...endpoint,
-        headers: withOrchestrationProtocolHeader(headers),
-      }),
-  }).pipe(
-    Effect.map(({ turnItemsOmitLocalVisible, ...snapshot }) => ({
-      ...snapshot,
-      projection: boundedSnapshotProjection({ ...snapshot, turnItemsOmitLocalVisible }),
-    })),
+  const { turnItemsOmitLocalVisible, ...snapshot } =
+    yield* executeAuthenticatedEnvironmentHttpRequest({
+      ...input,
+      group: "orchestration",
+      method: "GET",
+      url: (urls) => urls.threadBoundedSnapshot(endpoint),
+      timeoutMs: input.timeoutMs ?? DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS,
+      request: ({ client, headers }) =>
+        client
+          .threadBoundedSnapshot({
+            ...endpoint,
+            headers: withOrchestrationProtocolHeader(headers),
+            responseMode: "response-only",
+          })
+          .pipe(Effect.flatMap(decodeSnapshotResponse)),
+    });
+  // Outside the request, so its timeout covers the network and not the decode.
+  const projection = yield* decodeProjectionRows(snapshot.projection, input.yieldToHost).pipe(
+    Effect.catch((cause) => failRemoteRequest(input.prepared.httpBaseUrl, cause)),
   );
+  return {
+    ...snapshot,
+    projection: boundedSnapshotProjection({ projection, turnItemsOmitLocalVisible }),
+  };
 });
 
 /**

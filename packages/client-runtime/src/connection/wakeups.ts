@@ -10,13 +10,14 @@ export type ConnectionWakeup =
   | "application-active-probe"
   | "application-active-long"
   | "application-focused"
+  | "application-background"
   /** An account signed in where there was none, as when a launch restores it. */
   | "credentials-loaded"
   /** The account signed out or was replaced. */
   | "credentials-changed"
   | "network-changed";
 
-function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
+export function isApplicationActiveWakeup(reason: ConnectionWakeup): boolean {
   return (
     reason === "application-active" ||
     reason === "application-active-probe" ||

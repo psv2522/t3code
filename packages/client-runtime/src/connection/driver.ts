@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -95,6 +96,11 @@ const NEARBY_ROUTE_GRACE_MS = 100;
 // A route that failed while others are still silent is tried once more this soon, so a relay that
 // fails once does not wait out the checks of a LAN the device has left and then a retry delay.
 const FAILED_ROUTE_RETRY_MS = 250;
+const LAN_ROUTE_CHECK_TIMEOUT_MS = 1_000;
+const LAN_ROUTE_ATTEMPT_TIMEOUT_MS = 8_000;
+
+const routeCheckTimeoutMs = (route: ConnectionRoute) =>
+  connectionRouteKind(route) === "lan" ? LAN_ROUTE_CHECK_TIMEOUT_MS : ROUTE_CHECK_TIMEOUT_MS;
 
 const TICKET_ADDRESS_TTL_NANOS = Duration.toNanosUnsafe("1 hour");
 // How long a socket with headers has to open before a socket with a ticket opens beside it. This is
@@ -169,10 +175,25 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
   let blocked: ConnectionAttemptError | undefined;
   let relayRefused: ConnectionAttemptError | undefined;
   const refusedRouteIds: Array<string> = [];
+  let attemptedRoutes = 0;
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
+    attemptedRoutes += 1;
+    const final = attemptedRoutes >= allRoutes.length;
     const routeScope = yield* Scope.fork(attemptScope);
     const result = yield* connectRoute(route).pipe(
+      final || connectionRouteKind(route) !== "lan"
+        ? identity
+        : Effect.timeoutOrElse({
+            duration: LAN_ROUTE_ATTEMPT_TIMEOUT_MS,
+            orElse: () =>
+              Effect.fail(
+                new ConnectionTransientError({
+                  reason: "timeout",
+                  detail: `${entry.target.label} did not finish connecting over the local network.`,
+                }),
+              ),
+          }),
       Scope.provide(routeScope),
       Effect.onError((cause) => Scope.close(routeScope, Exit.failCause(cause))),
       Effect.result,
@@ -502,11 +523,12 @@ export const make = Effect.gen(function* () {
     environmentId: string,
     keepsItsHost: boolean,
     checks?: AttemptChecks,
+    timeoutMs = ROUTE_CHECK_TIMEOUT_MS,
   ) {
     const network = networkChange;
     return yield* fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
-      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      timeoutMs,
       // Probe timeout is 2.5s while hedging waits 2s; a second request would only run for 500ms.
       hedge: false,
     }).pipe(
@@ -573,6 +595,7 @@ export const make = Effect.gen(function* () {
       entry.target.environmentId,
       routeKeepsItsHost(route),
       checks,
+      routeCheckTimeoutMs(route),
     ).pipe(
       Effect.withSpan("ConnectionDriver.checkRoute", {
         attributes: { "connection.target.kind": route.target._tag },

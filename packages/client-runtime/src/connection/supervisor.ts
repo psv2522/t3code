@@ -34,6 +34,7 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "./model.ts";
+import { ClientForeground } from "../rpc/foreground.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionPersistenceError } from "../platform/persistence.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -121,6 +122,7 @@ const HTTP_ORIGIN_CONFIG_REFRESH_TIMEOUT = "15 seconds";
 interface SupervisorIntent {
   readonly desired: boolean;
   readonly network: NetworkStatus;
+  readonly suspended: boolean;
 }
 
 type SupervisorSignal =
@@ -418,6 +420,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const connectivity = yield* Connectivity.Connectivity;
   const driver = yield* ConnectionDriver.ConnectionDriver;
   const wakeups = yield* ConnectionWakeups.ConnectionWakeups;
+  const clientForeground = yield* ClientForeground;
+  const foregroundRef = yield* Ref.make(true);
+  yield* clientForeground.pipe(
+    Stream.changes,
+    Stream.runForEach((foreground) => Ref.set(foregroundRef, foreground)),
+    Effect.forkScoped,
+  );
   // The primary environment served this client or runs beside it on loopback,
   // so the device reporting offline (often wrongly) never parks it. The report
   // still probes its live session, like any other network change.
@@ -426,6 +435,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const initialIntent: SupervisorIntent = {
     desired: options?.initiallyDesired ?? false,
     network: targetNetwork(yield* connectivity.status),
+    suspended: false,
   };
   const intent = yield* Ref.make(initialIntent);
   const signals = yield* Queue.unbounded<SupervisorSignal>();
@@ -769,6 +779,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   });
 
   const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
+    if (!(yield* Ref.get(foregroundRef))) return;
     const latest = yield* Ref.get(currentEntry);
     const current = yield* routeIndex(lease);
     if (current <= 0) return;
@@ -1317,6 +1328,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (next.reason === "application-active-long") {
             return true;
           }
+          if (next.reason === "application-background") {
+            return false;
+          }
           // Let a slow setup finish. If it fails on the old path, remember the wake it consumed.
           if (ConnectionWakeups.resetsRetryBackoff(next.reason)) {
             wokeDuringSetup = true;
@@ -1348,6 +1362,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (!(yield* upgradeTakesOver(next.routeId))) return undefined;
       replacementReady = true;
       return "reset" as const;
+    }
+    if (next._tag === "Wakeup" && next.reason === "application-background") {
+      return "end" as const;
     }
     // Only a session that signed in through T3 Connect holds the old account's credential. A
     // learned direct route does too.
@@ -1501,8 +1518,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
     // Ticks always run: the check skips the preferred route itself, and the
     // route list can grow while connected (learned routes).
-    yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
-      Stream.drop(1),
+    yield* clientForeground.pipe(
+      Stream.changes,
+      Stream.switchMap((foreground) =>
+        foreground
+          ? Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(Stream.drop(1))
+          : Stream.empty,
+      ),
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );
@@ -1868,7 +1890,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
     const active = establishment.exit.value;
     const currentIntent = yield* Ref.get(intent);
-    if (!currentIntent.desired || (currentIntent.network === "offline" && !ignoreOffline)) {
+    if (
+      !currentIntent.desired ||
+      currentIntent.suspended ||
+      (currentIntent.network === "offline" && !ignoreOffline)
+    ) {
       return {
         _tag: "Interrupted",
         established: false,
@@ -2059,7 +2085,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // The platform's offline report can stay wrong after the network is back,
       // so an explicit retry still tries instead of waiting for it to change.
       const ignoreOffline = replacing || retryRequested;
-      if (currentIntent.network === "offline" && !ignoreOffline) {
+      if (currentIntent.suspended || (currentIntent.network === "offline" && !ignoreOffline)) {
         yield* clearLease;
         yield* setState(offlineState(currentIntent, generation, failureCount + 1, latestFailure));
         const applicationActivated = yield* waitForSignal;
@@ -2284,7 +2310,18 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         reason === "application-active-long"
           ? forgetSilentRoutes
           : Effect.void
-        ).pipe(Effect.andThen(signal({ _tag: "Wakeup", reason }))),
+        ).pipe(
+          Effect.andThen(
+            Ref.update(intent, (current) =>
+              reason === "application-background"
+                ? { ...current, suspended: true }
+                : ConnectionWakeups.isApplicationActiveWakeup(reason)
+                  ? { ...current, suspended: false }
+                  : current,
+            ),
+          ),
+          Effect.andThen(signal({ _tag: "Wakeup", reason })),
+        ),
       ),
     ),
   );
