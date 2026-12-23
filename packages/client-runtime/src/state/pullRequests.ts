@@ -1403,6 +1403,11 @@ export function createLinkedThreadRefreshesAtomFamily<R, E>(
   return family;
 }
 
+export const pullRequestPollingEnabledAtom = Atom.make(true).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("environment-data:pull-requests:polling-enabled"),
+);
+
 export function createLinkedPullRequestSummaryAtomFamily<R, E>(
   runtime: PullRequestRefreshRuntime<R, E>,
   refreshes = createPullRequestRefreshAtomFamily(runtime),
@@ -1423,6 +1428,7 @@ export function createLinkedPullRequestSummaryAtomFamily<R, E>(
       execute: (input) => routedRequest(WS_METHODS.pullRequestsSummary, input),
       staleTimeMs: 60_000,
       refreshIntervalMs: 60_000,
+      refreshIntervalEnabled: pullRequestPollingEnabledAtom,
       idleTtlMs: LINKED_PULL_REQUEST_IDLE_TTL_MS,
       refreshTrigger: refRefreshTrigger,
       isFinal: (summary) => summary.state === "merged",

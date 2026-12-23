@@ -1019,6 +1019,7 @@ export function shellStreamItemsFromResumeSnapshot(input: {
 }
 
 const UNCHANGED_THREAD_SHELL_RESEND_MS = 5_000;
+export const BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS = 60_000;
 const MAX_SHELL_PATCH_FIELDS = 12;
 const MAX_TRACKED_SHELL_THREADS = 2_048;
 
@@ -1105,6 +1106,7 @@ interface ShellStreamWireOptions {
   readonly compactShell?: boolean;
   readonly compactIds?: boolean;
   readonly acceptShellDeltas?: boolean;
+  readonly isBackground?: (() => boolean) | undefined;
 }
 
 /**
@@ -1170,6 +1172,10 @@ export function applyShellStreamWireOptions<E, R>(
                   sent.push(fullItem);
                   break;
                 }
+                const resendMs =
+                  options.isBackground?.() === true
+                    ? BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS
+                    : UNCHANGED_THREAD_SHELL_RESEND_MS;
                 const previous = lastSent.get(item.thread.id);
                 if (previous !== undefined) {
                   const patch = diffThreadShell(previous.thread, item.thread);
@@ -1177,7 +1183,7 @@ export function applyShellStreamWireOptions<E, R>(
                     const patchKeys = Object.keys(patch);
                     if (
                       !acknowledgesCommand &&
-                      now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
+                      now - previous.sentAt < resendMs &&
                       (patchKeys.length === 0 ||
                         (patchKeys.length === 1 && patchKeys[0] === "updatedAt"))
                     ) {
@@ -1239,6 +1245,7 @@ function sameThreadShellIgnoringUpdatedAt(
 /** Resend unchanged shells after UNCHANGED_THREAD_SHELL_RESEND_MS so skipped deltas cannot leave resume cursors behind. */
 export function skipUnchangedThreadShells<E, R>(
   stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
+  options?: { readonly isBackground?: (() => boolean) | undefined },
 ): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
   return Stream.suspend(() => {
     const lastSent = new Map<
@@ -1258,11 +1265,15 @@ export function skipUnchangedThreadShells<E, R>(
             return true;
           }
           if (item.kind !== "thread.updated") return true;
+          const resendMs =
+            options?.isBackground?.() === true
+              ? BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS
+              : UNCHANGED_THREAD_SHELL_RESEND_MS;
           const previous = lastSent.get(item.thread.id);
           if (
             previous !== undefined &&
             !("acknowledgesCommand" in item) &&
-            now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&
+            now - previous.sentAt < resendMs &&
             sameThreadShellIgnoringUpdatedAt(item.thread, previous.thread)
           ) {
             return false;

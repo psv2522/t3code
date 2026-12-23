@@ -95,10 +95,12 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Headers from "effect/http/Headers";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Context from "effect/Context";
 import * as Ws from "./ws.ts";
 import type * as Rpc from "effect/rpc/Rpc";
@@ -116,6 +118,13 @@ import * as Statement from "effect/sql/Statement";
 
 import { layerTestAnalytics, makeTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
 import { AnalyticsService } from "./telemetry/AnalyticsService.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
+import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
+import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
+import * as ResourceAttribution from "./resourceTelemetry/ResourceAttribution.ts";
+import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
+import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import {
   applyThreadStreamItem,
   initialThreadStreamState,
@@ -1667,6 +1676,49 @@ it.live.each([
               scopes: [],
             }),
         }),
+        overrideService(SessionStore.SessionStore, {
+          markConnected: () => Effect.void,
+          markDisconnected: () => Effect.void,
+          awaitInvalidation: () => Effect.never,
+        }),
+        layerTestAnalytics,
+      ).pipe(Layer.provide(Layer.fresh(layerConfigSources)));
+      const route = Ws.makeWsRoute(() => RpcServer.make(RpcGroup.make(), WS_RPC_SERVER_OPTIONS));
+      const context = yield* Layer.build(
+        HttpRouter.serve(route, { disableListenLog: true }).pipe(
+          Layer.provideMerge(
+            NodeHttpServer.layer(NodeHttp.createServer, {
+              host: "127.0.0.1",
+              port: 0,
+              websocket: { perMessageDeflate: Ws.perMessageDeflate },
+            }),
+          ),
+          Layer.provide(services),
+        ),
+      );
+      const server = Context.get(context, HttpServer.HttpServer);
+      const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(
+          () =>
+            new WebSocket(
+              `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
+              {
+                origin: "t3code://app",
+                ...(host ? { headers: { host } } : {}),
+                // 0 offers `permessage-deflate` without `client_max_window_bits`, as OkHttp does.
+                ...(bareOffer ? { perMessageDeflate: { clientMaxWindowBits: 0 } } : {}),
+              },
+            ),
+        ),
+        (socket) => Effect.sync(() => socket.terminate()),
+      );
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            socket.once("open", resolve);
+            socket.once("error", reject);
+          }),
       );
       assert.equal(socket.extensions, extensions);
     }).pipe(Effect.scoped),
@@ -4934,4 +4986,222 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+it("isProxiedWsUpgradeRequest distinguishes direct connections from proxied or relayed upgrades", () => {
+  const makeRequest = (headers: Record<string, string>) =>
+    ({ headers }) as unknown as HttpServerRequest.HttpServerRequest;
+
+  assert.isFalse(Ws.isProxiedWsUpgradeRequest(makeRequest({ host: "192.168.1.10:3773" })));
+  assert.isFalse(Ws.isProxiedWsUpgradeRequest(makeRequest({ host: "100.64.0.5:3773" }), "direct"));
+  assert.isTrue(Ws.isProxiedWsUpgradeRequest(makeRequest({}), "relay"));
+
+  for (const header of [
+    "x-forwarded-for",
+    "forwarded",
+    "via",
+    "cf-ray",
+    "x-amzn-trace-id",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+  ] as const) {
+    assert.isTrue(Ws.isProxiedWsUpgradeRequest(makeRequest({ [header]: "present" })), header);
+  }
+});
+
+it.effect(
+  "coalesceWhileBackground passes foreground items, coalesces while backgrounded, and flushes latest on foreground return",
+  () =>
+    Effect.gen(function* () {
+      const background = yield* SubscriptionRef.make(false);
+      const source = yield* Queue.unbounded<number, Cause.Done>();
+      const out = yield* Queue.unbounded<number>();
+      const consumer = yield* Ws.coalesceWhileBackground(Stream.fromQueue(source), background).pipe(
+        Stream.runForEach((value) => Queue.offer(out, value)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      yield* Queue.offer(source, 1);
+      assert.strictEqual(yield* Queue.take(out), 1);
+
+      yield* SubscriptionRef.set(background, true);
+      yield* Effect.yieldNow;
+      yield* Queue.offer(source, 2);
+      yield* Queue.offer(source, 3);
+      yield* Queue.offer(source, 4);
+      yield* Effect.yieldNow;
+      assert.deepStrictEqual(yield* Queue.clear(out), []);
+
+      yield* SubscriptionRef.set(background, false);
+      assert.strictEqual(yield* Queue.take(out), 4);
+
+      yield* Queue.offer(source, 5);
+      assert.strictEqual(yield* Queue.take(out), 5);
+
+      // Returning from background with no pending item emits nothing.
+      yield* SubscriptionRef.set(background, true);
+      yield* Effect.yieldNow;
+      yield* SubscriptionRef.set(background, false);
+      yield* Effect.yieldNow;
+      assert.deepStrictEqual(yield* Queue.clear(out), []);
+
+      yield* Queue.end(source);
+      yield* Fiber.join(consumer);
+
+      // Empty streams complete cleanly even with a live background ref.
+      const empty = yield* Stream.runCollect(Ws.coalesceWhileBackground(Stream.empty, background));
+      assert.deepStrictEqual(Array.from(empty), []);
+    }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "serverReportClientActivity drives WsClientBackground to coalesce hostPressure updates while keeping settings live",
+  () =>
+    Effect.gen(function* () {
+      const clientBackground = yield* SubscriptionRef.make(false);
+      const pressureQueue = yield* Queue.unbounded<typeof CALM_HOST_PRESSURE>();
+      const responses = yield* Queue.unbounded<unknown>();
+      const sessionId = AuthSessionId.make("bg-activity-test");
+
+      const configRpcServices = Layer.mergeAll(
+        layerServerConfigRpcServices("bg-activity-test"),
+        overrideService(HostResources.HostResources, {
+          pressure: Stream.fromQueue(pressureQueue),
+        }),
+      );
+      const telemetryBase = Layer.mergeAll(
+        DesktopTelemetryReceiver.layerTest(),
+        NativeTelemetryClient.layerTest(),
+        ResourceAttribution.layer,
+      );
+      const lifecycleServices = Layer.mergeAll(
+        layerTestAnalytics,
+        ServerLifecycleEvents.layer,
+        BackgroundPolicy.layer.pipe(
+          Layer.provide(HostPowerMonitor.layer),
+          Layer.provide(telemetryBase),
+        ),
+        ResourceTelemetry.layer.pipe(Layer.provide(telemetryBase)),
+      );
+
+      const combinedGroup = Ws.ServerConfigWsRpcGroup.merge(
+        Ws.ServerLifecycleAndTelemetryWsRpcGroup,
+      );
+      const combinedLayer = Layer.mergeAll(
+        RpcAuthorization.layer(AuthEnvironmentScope.literals),
+        RpcInstrumentation.makeRpcInstrumentationLayer({
+          userAgent: undefined,
+          surface: undefined,
+        }),
+        makeServerConfigRpcLayer("bg-activity-test", AuthEnvironmentScope.literals).pipe(
+          Layer.provide(configRpcServices),
+        ),
+        Ws.layerServerLifecycleAndTelemetryWsRpc(sessionId).pipe(Layer.provide(lifecycleServices)),
+      );
+
+      const server = yield* RpcServer.makeNoSerialization(combinedGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Chunk"
+            ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                discard: true,
+              })
+            : response._tag === "Exit"
+              ? response.exit._tag === "Success"
+                ? Queue.offer(responses, response.exit.value)
+                : Queue.offer(responses, { _tag: "RpcFailure", exit: response.exit })
+              : Effect.void,
+      }).pipe(
+        Effect.provide(combinedLayer),
+        Effect.provideService(Ws.WsClientBackground, clientBackground),
+      );
+
+      const configRequest = RpcMessage.RequestId("config-bg");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: configRequest,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: { hostPressure: true },
+        headers: Headers.empty,
+      });
+      const snapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      assert.strictEqual(snapshot.type, "snapshot");
+      yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+      const reportActivity = (
+        id: string,
+        activity: {
+          readonly visible: boolean;
+          readonly appState?: "active" | "inactive" | "background" | "unknown";
+        },
+      ) =>
+        Effect.gen(function* () {
+          yield* server.write(0, {
+            _tag: "Request",
+            id: RpcMessage.RequestId(id),
+            tag: WS_METHODS.serverReportClientActivity,
+            payload: {
+              clientId: "android-phone",
+              clientKind: "mobile",
+              visible: activity.visible,
+              focused: activity.visible,
+              recentlyInteracted: activity.visible,
+              ...(activity.appState === undefined ? {} : { appState: activity.appState }),
+              scopes: [],
+              observedAt: DateTime.makeUnsafe("2026-10-25T00:00:00.000Z"),
+            },
+            headers: Headers.empty,
+          });
+          yield* Queue.take(responses);
+        });
+
+      // Transient inactive state keeps client foregrounded.
+      yield* reportActivity("act-inactive", { visible: false, appState: "inactive" });
+      assert.isFalse(yield* SubscriptionRef.get(clientBackground));
+
+      // Background appState marks the connection backgrounded and coalesces hostPressure.
+      yield* reportActivity("act-bg", { visible: false, appState: "background" });
+      assert.isTrue(yield* SubscriptionRef.get(clientBackground));
+
+      yield* Queue.offer(pressureQueue, { ...CALM_HOST_PRESSURE, memory: "elevated" });
+      yield* Queue.offer(pressureQueue, { ...CALM_HOST_PRESSURE, memory: "severe" });
+      yield* Effect.yieldNow;
+      assert.deepStrictEqual(yield* Queue.clear(responses), []);
+
+      // Settings updates still pass through immediately while backgrounded.
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("update-settings"),
+        tag: WS_METHODS.serverUpdateSettings,
+        payload: { patch: { defaultAutoPull: true } },
+        headers: Headers.empty,
+      });
+      const firstAfterSettings = yield* Queue.take(responses);
+      const secondAfterSettings = yield* Queue.take(responses);
+      const settingsEvent = [firstAfterSettings, secondAfterSettings].find(
+        (item): item is ServerConfigStreamEvent =>
+          typeof item === "object" &&
+          item !== null &&
+          "type" in item &&
+          item.type === "settingsUpdated",
+      );
+      assert.isDefined(settingsEvent);
+      yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+      // Foreground return flushes only the latest coalesced hostPressure snapshot.
+      yield* reportActivity("act-fg", { visible: true, appState: "active" });
+      assert.isFalse(yield* SubscriptionRef.get(clientBackground));
+
+      const flushed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      assert.strictEqual(flushed.type, "hostPressureUpdated");
+      if (flushed.type === "hostPressureUpdated") {
+        assert.strictEqual(flushed.payload.memory, "severe");
+      }
+
+      // Missing appState falls back to !visible.
+      yield* reportActivity("act-hidden-web", { visible: false });
+      assert.isTrue(yield* SubscriptionRef.get(clientBackground));
+
+      yield* server.write(0, { _tag: "Interrupt", requestId: configRequest, interruptors: [] });
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );

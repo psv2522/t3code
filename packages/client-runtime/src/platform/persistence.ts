@@ -6,9 +6,11 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import { MarkedText } from "../errors/translatable.ts";
 import type { ConnectionRegistration } from "../connection/catalog.ts";
@@ -184,5 +186,15 @@ export class EnvironmentOwnedDataCleanup extends Context.Reference<{
 }>("@t3tools/client-runtime/platform/persistence/EnvironmentOwnedDataCleanup", {
   defaultValue: () => ({
     clear: () => Effect.void,
+  }),
+}) {}
+
+export class CachePersistencePolicy extends Context.Reference<{
+  readonly interval: Duration.Input;
+  readonly flushes: Stream.Stream<void>;
+}>("@t3tools/client-runtime/platform/persistence/CachePersistencePolicy", {
+  defaultValue: () => ({
+    interval: "10 seconds",
+    flushes: Stream.never,
   }),
 }) {}

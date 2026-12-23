@@ -23,6 +23,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   applyShellStreamWireOptions,
+  BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS,
+  BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS,
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
@@ -900,6 +902,61 @@ describe("skipUnchangedThreadShells", () => {
       expect(sent).toEqual([1, 2, 4, 5]);
     }),
   );
+
+  it.effect(
+    "throttles unchanged shells to 60s while backgrounded while still forwarding status changes immediately",
+    () =>
+      Effect.gen(function* () {
+        let background = true;
+        const steps: ReadonlyArray<Step> = [
+          updated(1, shell("a", { updatedAt: at(0) })),
+          { advanceMs: 10_000 },
+          updated(2, shell("a", { updatedAt: at(10_000) })),
+          { advanceMs: BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS - 10_001 },
+          updated(3, shell("a", { updatedAt: at(59_999) })),
+          { advanceMs: 1 },
+          updated(4, shell("a", { updatedAt: at(60_000) })),
+          { advanceMs: 1_000 },
+          // Phase/status changes still emit immediately while backgrounded.
+          updated(5, shell("a", { updatedAt: at(61_000), runningSubagentCount: 1 })),
+        ];
+        const sent = yield* Stream.fromIterable(steps).pipe(
+          Stream.mapEffect((step) =>
+            "advanceMs" in step
+              ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+              : Effect.succeed(step),
+          ),
+          Stream.filter((item) => item !== null),
+          (stream) => skipUnchangedThreadShells(stream, { isBackground: () => background }),
+          Stream.runCollect,
+          Effect.map((items) =>
+            Array.from(items, (item) => ("sequence" in item ? item.sequence : -1)),
+          ),
+        );
+        expect(sent).toEqual([1, 4, 5]);
+
+        // Returning to foreground restores the 5s resend window.
+        background = false;
+        const fgSent = yield* Stream.fromIterable<Step>([
+          updated(1, shell("a", { updatedAt: at(0) })),
+          { advanceMs: 5_000 },
+          updated(2, shell("a", { updatedAt: at(5_000) })),
+        ]).pipe(
+          Stream.mapEffect((step) =>
+            "advanceMs" in step
+              ? TestClock.adjust(Duration.millis(step.advanceMs)).pipe(Effect.as(null))
+              : Effect.succeed(step),
+          ),
+          Stream.filter((item) => item !== null),
+          (stream) => skipUnchangedThreadShells(stream, { isBackground: () => background }),
+          Stream.runCollect,
+          Effect.map((items) =>
+            Array.from(items, (item) => ("sequence" in item ? item.sequence : -1)),
+          ),
+        );
+        expect(fgSent).toEqual([1, 2]);
+      }),
+  );
 });
 
 describe("diffThreadShell and applyShellStreamWireOptions", () => {
@@ -1013,6 +1070,7 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
       readonly compactShell?: boolean;
       readonly compactIds?: boolean;
       readonly acceptShellDeltas?: boolean;
+      readonly isBackground?: () => boolean;
     },
   ) =>
     applyShellStreamWireOptions(

@@ -1,5 +1,5 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
-import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
+import { ParsedJson, withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -4909,27 +4909,44 @@ export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
 });
 export type OrchestrationV2ThreadDetailSnapshot = typeof OrchestrationV2ThreadDetailSnapshot.Type;
 
+const ThreadBoundedSnapshotFields = Schema.Struct({
+  snapshotSequence: NonNegativeInt,
+  eventLogId: EventLogId,
+  projection: OrchestrationV2ThreadProjection,
+  historyCursor: Schema.NullOr(TrimmedNonEmptyString),
+  hasMoreHistory: Schema.Boolean,
+  latestLocalTurnOrdinal: Schema.NullOr(NonNegativeInt),
+  historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * Set only for clients that opted in: `projection.turnItems` omits the items
+   * of local visible rows, which lead the full list. Clients must restore them
+   * with `boundedSnapshotProjection` before using the projection.
+   */
+  turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
+  idTable: IdTableMarker,
+});
 /** Keep historyCursor opaque; resume events with afterSequence = snapshotSequence. */
 export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
-  Schema.Struct({
-    snapshotSequence: NonNegativeInt,
-    eventLogId: EventLogId,
-    projection: OrchestrationV2ThreadProjection,
-    historyCursor: Schema.NullOr(TrimmedNonEmptyString),
-    hasMoreHistory: Schema.Boolean,
-    latestLocalTurnOrdinal: Schema.NullOr(NonNegativeInt),
-    historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
-    /**
-     * Set only for clients that opted in: `projection.turnItems` omits the items
-     * of local visible rows, which lead the full list. Clients must restore them
-     * with `boundedSnapshotProjection` before using the projection.
-     */
-    turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
-    idTable: IdTableMarker,
-  }),
+  ThreadBoundedSnapshotFields,
   () => "projection",
 );
 export type OrchestrationV2ThreadBoundedSnapshot = typeof OrchestrationV2ThreadBoundedSnapshot.Type;
+
+const EncodedRows = Schema.Array(ParsedJson);
+/** The same wire form with its long row lists left encoded, for clients that decode them in slices. */
+export const OrchestrationV2ThreadBoundedSnapshotEncodedRows = withRecordIdTable(
+  ThreadBoundedSnapshotFields.mapFields((fields) => ({
+    ...fields,
+    projection: fields.projection.mapFields((projectionFields) => ({
+      ...projectionFields,
+      messages: EncodedRows,
+      runs: EncodedRows,
+      turnItems: EncodedRows,
+      visibleTurnItems: EncodedRows,
+    })),
+  })),
+  () => "projection",
+);
 
 export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
   Schema.Struct({

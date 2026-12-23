@@ -1,4 +1,4 @@
-import { EnvironmentHttpCommonError } from "@t3tools/contracts/environmentHttp";
+import type { EnvironmentHttpCommonError } from "@t3tools/contracts/environmentHttp";
 import { OrchestrationV2ShellResumable } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -8,12 +8,13 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
+import { failEnvironmentHttpResponse } from "../rpc/http.ts";
 import {
   executeAuthenticatedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
@@ -85,10 +86,6 @@ export const fetchEnvironmentShellSnapshot = Effect.fn(
   });
 });
 
-const decodeEnvironmentHttpCommonError = Schema.decodeUnknownEffect(
-  Schema.toCodecJson(EnvironmentHttpCommonError),
-);
-
 const isShellResumable = Schema.is(OrchestrationV2ShellResumable);
 
 const decodeShellSnapshotResponse = (
@@ -113,16 +110,7 @@ const decodeShellSnapshotResponse = (
       }),
     );
   }
-  const statusError = new HttpClientError.HttpClientError({
-    reason: new HttpClientError.StatusCodeError({ request: response.request, response }),
-  });
-  return response.json.pipe(
-    Effect.flatMap(decodeEnvironmentHttpCommonError),
-    Effect.matchEffect({
-      onFailure: () => Effect.fail(statusError),
-      onSuccess: Effect.fail,
-    }),
-  );
+  return failEnvironmentHttpResponse(response);
 };
 
 export class ShellSnapshotLoader extends Context.Service<

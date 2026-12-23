@@ -30,6 +30,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { ClientForeground } from "./foreground.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
@@ -122,6 +123,8 @@ export class EnvironmentRpcSubscriptionObserver extends Context.Reference<{
     observe: () => Effect.succeed(Effect.void),
   }),
 }) {}
+
+export { ClientForeground };
 
 export const isRpcClientError = Schema.is(RpcClientError.RpcClientError);
 
@@ -300,6 +303,18 @@ export function runStreamInSession<TTag extends EnvironmentStreamCommandRpcTag>(
   );
 }
 
+export interface SubscriptionAttempt {
+  /** The first attempt after `pauseInBackground` closed the subscription. */
+  readonly afterBackground: boolean;
+}
+
+type SubscriptionInput<TTag extends EnvironmentSubscriptionRpcTag> = (
+  session: RpcSession,
+  attempt: SubscriptionAttempt,
+) => Effect.Effect<EnvironmentRpcInput<TTag>>;
+
+const PAUSED = Symbol("paused");
+
 interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   /** Reports defects; the subscription then waits for the next session or resubscribe. */
   readonly onDefect?: (
@@ -311,14 +326,19 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   /** Runs when the inner subscription stream ends cleanly without failing or being interrupted. */
   readonly onComplete?: (session: RpcSession) => Effect.Effect<void, never, never>;
   readonly retryExpectedFailureAfter?: Duration.Input;
+  readonly transform?: (
+    stream: Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>,
+  ) => Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>;
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
   /** Start subscribing while the socket is synchronizing initial config, before `session` publishes. */
   readonly includeOpeningSession?: boolean;
+  /** Closes while `ClientForeground` is false and subscribes again on return. */
+  readonly pauseInBackground?: boolean;
 }
 
 function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: SubscriptionInput<TTag>,
   mapStream: (
     session: RpcSession,
     input: EnvironmentRpcInput<TTag>,
@@ -354,15 +374,30 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 (previous, next) => Option.getOrNull(previous) === Option.getOrNull(next),
               ),
             );
-      const sessions =
+      const liveSessions =
         options?.resubscribe === undefined
           ? sessionChanges
           : Stream.merge(sessionChanges, options.resubscribe.pipe(Stream.mapEffect(readSession)));
+      const sessions: Stream.Stream<Option.Option<RpcSession> | typeof PAUSED> =
+        options?.pauseInBackground === true
+          ? Stream.zipLatestWith(
+              liveSessions,
+              (yield* ClientForeground).pipe(Stream.changes),
+              (session, foreground) => (foreground ? session : PAUSED),
+            )
+          : liveSessions;
+      let pausedSinceAttempt = false;
       return sessions.pipe(
-        Stream.switchMap(
-          Option.match({
+        Stream.switchMap((next) => {
+          if (next === PAUSED) {
+            pausedSinceAttempt = true;
+            return Stream.empty;
+          }
+          return Option.match(next, {
             onNone: () => Stream.empty,
             onSome: (session) => {
+              let afterBackground = pausedSinceAttempt;
+              pausedSinceAttempt = false;
               const method = (
                 tag === WS_METHODS.subscribeServerConfig
                   ? session.subscribeServerConfig
@@ -380,7 +415,8 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 Stream.suspend(() =>
                   Stream.unwrap(
                     Effect.gen(function* () {
-                      const input = yield* makeInput(session);
+                      const input = yield* makeInput(session, { afterBackground });
+                      afterBackground = false;
                       const completeObservation = yield* observer.observe({
                         environmentId: supervisor.target.environmentId,
                         method: tag,
@@ -389,7 +425,10 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       const stream = mapStream(
                         session,
                         input,
-                        Stream.suspend(() => method(input)),
+                        Stream.suspend(() => {
+                          const source = method(input);
+                          return options?.transform?.(source) ?? source;
+                        }),
                       ).pipe(
                         Stream.onFirst(() =>
                           Effect.sync(() => {
@@ -515,8 +554,8 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 );
               return subscribeToSession();
             },
-          }),
-        ),
+          });
+        }),
       );
     }),
   ).pipe(
@@ -528,7 +567,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
 
 function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: SubscriptionInput<TTag>,
   options?: SubscriptionOptions<TTag>,
 ): Stream.Stream<
   EnvironmentRpcStreamValue<TTag>,
@@ -541,7 +580,7 @@ function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
 /** Tags each value before `switchMap` can buffer it across a session change. */
 export function subscribeDynamicWithSession<TTag extends EnvironmentSubscriptionRpcTag>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: SubscriptionInput<TTag>,
   options?: SubscriptionOptions<TTag>,
 ): Stream.Stream<
   readonly [session: RpcSession, value: EnvironmentRpcStreamValue<TTag>],
@@ -563,7 +602,7 @@ export function subscribeDynamicWithSession<TTag extends EnvironmentSubscription
  */
 export function subscribeDynamicWithInput<TTag extends EnvironmentSubscriptionRpcTag>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: SubscriptionInput<TTag>,
   options?: SubscriptionOptions<TTag>,
 ): Stream.Stream<
   readonly [input: EnvironmentRpcInput<TTag>, value: EnvironmentRpcStreamValue<TTag>],
@@ -592,6 +631,7 @@ export function subscribe<TTag extends EnvironmentSubscriptionRpcTag>(
 
 export const subscribeVcsBranch = (
   input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsBranch>,
+  options?: SubscriptionOptions<typeof WS_METHODS.subscribeVcsBranch>,
 ) =>
   subscribeDynamicMapped(
     WS_METHODS.subscribeVcsBranch,
@@ -621,6 +661,7 @@ export const subscribeVcsBranch = (
           ),
         ),
       ),
+    options,
   );
 
 export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(function* (
