@@ -50,6 +50,7 @@
     "./orchestrationProject": "./src/orchestrationProject.ts",
     "./orchestrationV2": "./src/orchestrationV2.ts",
     "./orchestratorMcp": "./src/orchestratorMcp.ts",
+    "./p2codeUpdate": "./src/p2codeUpdate.ts",
     "./peerLink": "./src/peerLink.ts",
     "./preview": "./src/preview.ts",
     "./previewAutomation": "./src/previewAutomation.ts",

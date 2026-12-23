@@ -34,7 +34,7 @@ T3 Code has 3 key app surfaces: **web**, **desktop**, and **mobile**.
 
 I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
-Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
+Channel both "measure twice, cut once" and "yagni". Fight scope creep. Honor the dev's intent in both a minimal and realistic fashion.
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
@@ -60,6 +60,7 @@ Use your judgment on defaults. If the developer's request conflicts with a rule 
 - For fresh history, stop the target dev server and check disk space first. Migration replaces the destination database with a filtered snapshot of `statev2.sqlite`. In a linked worktree, run `vp run migrate-dev-db`. In a plain clone or main checkout, run `vp run migrate-dev-db --base-dir .t3` then `vp run dev --home-dir .t3` from the repo root.
 - Keep servers, Metro and builds attached to your shell unless asked otherwise. Use the harness stop command (`vp` may leave children running). Never kill by name, path or pattern. Only kill a PID captured at launch or, on Linux, the owner of your port from `ss -H -ltnp` after verifying `/proc/<pid>/cwd` is your worktree.
 - Bound ad hoc build, bundle and replay loops. On Linux use `systemd-run --user --scope --quiet --collect --slice-inherit -p MemoryMax=4G -p MemorySwapMax=0 -- timeout -k 10 300 <command>`. Where unavailable, cap item count and runtime. After exit 137, shrink the job before retrying.
+- **Do not hijack Tailscale Serve.** An agent shell can inherit `T3CODE_TAILSCALE_SERVE=true` from the background service it runs under, so any server you start there repoints the machine's Serve mapping on port 443 at your throwaway port, and the user's saved environment then fails with an environment ID mismatch. Start every dev or sandbox server with `T3CODE_TAILSCALE_SERVE=false` (`T3CODE_TAILSCALE_SERVE=false vp run dev`, `T3CODE_TAILSCALE_SERVE=false node apps/server/src/bin.ts serve …`), never pass `--tailscale-serve` yourself, and check `tailscale serve status` after stopping it. If 443 no longer points at the real server, restore it with `tailscale serve --bg --https=443 http://127.0.0.1:3773` and tell the user.
 
 ## Working locally
 
@@ -108,3 +109,43 @@ Correct outdated guidance in place. Most changes need no new docs.
 
 - Keep `docs/internals/` for durable decisions, cross-component constraints and traps the code can't explain. Link to source. Skip field lists, control flow, file catalogs and PR summaries. Comment only on a constraint the code cannot show (1–4 lines).
 - `docs/user/` helps users accomplish tasks. Maintainer runbooks belong in `docs/operations/`. Track work in issues or project items. Keep plans, research and scratch files outside the worktree.
+
+## p2code: the owner's build
+
+This checkout carries `p2code/custom` on the public GitHub fork `psv2522/t3code` of `pingdotgg/t3code`. The owner builds it themselves and runs it as their own T3 Code: custom server as the background service plus a custom desktop app. Changes made here are for the owner's own use.
+
+### Branches and remotes
+
+- `origin` is `git@github.com:pingdotgg/t3code.git`; `fork` is `git@github.com:psv2522/t3code.git`.
+- Local `main` only mirrors `origin/main` (fast-forward only). Never commit to it.
+- Branches for upstream PRs start from `main`, are pushed to `fork`, and never contain `p2code/custom` commits.
+- All custom work lives on `p2code/custom`, always rebased onto `main`. It is pushed with `--force-with-lease`.
+- The carried stack is whatever `git log --oneline main..p2code/custom` lists: the p2code scripts and update flow, plus server, web, desktop and mobile changes. Drop a carried commit once upstream ships the equivalent.
+- Dependency bumps live in one `build(deps): bump carried dependencies` commit at the top of the stack. Fold new bumps into it (`git commit --fixup` plus `git rebase -i --autosquash main`) instead of adding commits, so a sync hits at most one lockfile conflict. Majors are carried too; in its conflicts keep the higher version of each package.
+- After the rebase, `scripts/p2code-deps-guard.py <pre-rebase> HEAD` compares lockfiles. A version the branch carried above upstream that the rebase lowered, or a second copy of any `prosemirror-*` package (two copies break the composer), stops the update, resets the branch to its pre-rebase head, and goes to the conflict thread like a conflict. Pin a duplicated package with an override in `pnpm-workspace.yaml`.
+- GitHub Actions are disabled on the fork. Do not re-enable them.
+- Keep custom changes small and local so rebasing stays cheap. The sync enables `rerere` and continues past a stop only when recorded resolutions cover every conflict or `pnpm-lock.yaml` is the only one, which it regenerates from upstream's copy; it prints each auto-resolution. Any other conflict aborts the sync and lists the files. Resolve by hand with `cd ~/Personal/Coding/t3code && git rebase main`; rerere records that resolution for the next sync.
+
+### Commands
+
+`p2code` is a zsh function in `~/.zshrc` that wraps the scripts. Open a new shell or `source ~/.zshrc` to pick it up.
+
+- `p2code update`: sync, rebase, check, push, build, install. Installs without a confirmation prompt, since the sidebar flow cannot answer one. Flags: `--sync-only`, `--no-install`, `--no-push`, `--force`, `--android`, `-v/--verbose`.
+- `p2code build` / `p2code install [--yes]` / `p2code rollback [--yes]` / `p2code setup-signing` / `p2code prune [--dry-run]` / `p2code version` / `p2code cd` / `p2code help`.
+- Output is one line per step. Full output goes to `~/.p2code/{sync,build,install,rollback}.log`; failures print the log tail and path. `-v` or `P2CODE_VERBOSE=1` shows everything.
+
+Update flow, build, install, rollback and Android APK details: [docs/operations/p2code.md](docs/operations/p2code.md). Read it before touching `scripts/p2code*.sh`, the update flow or a build.
+
+### Rules for agents
+
+- Never run `p2code install`, `p2code rollback`, `p2code update` (without `--no-install`), or `t3 update`/service restarts from inside T3 Code: agent sessions run under the background server that those commands restart and the desktop app they quit (`scripts/p2code.sh in-t3` detects this). The exception is `scripts/p2code-update.sh --launch`, which hands the whole update, install included, to launchd outside T3's process tree. Run it when the owner asks you to update (add `--relaunch` to reopen the desktop app), do not stop at a build, and check on it with `scripts/p2code-update.sh --status`. Only the conflict or fix thread adds `--resume`.
+- For a build without an install, run `p2code update --no-install` and tell the owner to run `p2code install` in a plain terminal.
+- Never use `sudo`; the scripts refuse to run as root. A root run creates a second T3 installation and root-owned files.
+- Commit before building. The build refuses a dirty tree. Do not run a build while rebasing or switching branches; the build reads the working tree.
+- Do not edit `scripts/p2code*.sh` while a run is in flight. Bash reads scripts incrementally and a mid-run change causes bogus syntax errors. Keep `main "$@"; exit $?` at the end of `p2code.sh` and the outer brace group with `exit 0` in `p2code-update.sh`.
+- Do not add database migrations or change relay contracts (`packages/contracts` relay surface, `infra/relay`) unless the owner asks. Migrations collide with upstream numbering, and the relay is T3's own service.
+- Use `pnpm` and `vp`, not `npm`. Tooling matches upstream: vite-plus comes from upstream's catalog (do not bump it here) and pnpm from `packageManager`. The owner's shell sets `pnpm_config_pm_on_fail=ignore`, which runs the global pnpm 12; `scripts/p2code-lib.sh` exports `download` instead. Set the same before `vp i` or regenerating `pnpm-lock.yaml` by hand. Node stays ours: the pointer-compressed build.
+- "Browser" means T3 Code's in-app browser (the `mcp__t3-code__preview_*` tools), not Chrome. Use Chrome only when the owner names it. Before giving up on a Chrome task because the extension looks disconnected, check whether Chrome is running (`pgrep -x "Google Chrome"`). If it is not, open it (`open -a "Google Chrome"`), wait a moment, and retry before stopping.
+- To inspect T3's state, use the `t3` CLI first (for example `t3 auth session list`), before reading its SQLite or data files under `~/.t3`.
+- This Mac has no `ss` and no `/proc`, so the port-owner check in "Protect the running app" cannot run as written. Find your port's listener with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, and confirm its working directory is your worktree with `lsof -a -p <pid> -d cwd -Fn` before you kill it.
+- Match the owner's commit style (Conventional Commits). Prefer no code comments unless a future editor would be misled without one.
