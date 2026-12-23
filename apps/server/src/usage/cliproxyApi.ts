@@ -20,6 +20,12 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import {
+  OPENCODE_GO_USAGE_URL,
+  OpenCodeGoUsageResponse,
+  openCodeGoUsageWindows,
+} from "@t3tools/provider-opencode/server/goUsage";
+
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
 import { codexPlanLabel, codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
@@ -52,6 +58,26 @@ const AuthFile = Schema.Struct({
 const AuthFiles = Schema.Struct({ files: Schema.Array(AuthFile) });
 const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
+});
+const PoolAuthFiles = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      provider: Schema.String,
+      disabled: Schema.optional(Schema.Boolean),
+      cooldowns: Schema.optional(
+        Schema.NullOr(
+          Schema.Array(
+            Schema.Struct({
+              scope: Schema.String,
+              model_key: Schema.optional(Schema.String),
+              reason: Schema.String,
+              retry_at: Schema.optional(Schema.String),
+            }),
+          ),
+        ),
+      ),
+    }),
+  ),
 });
 const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
 const isResetDelay = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)));
@@ -120,6 +146,7 @@ const CreditList = Schema.Struct({
 
 const decodeAuthFiles = Schema.decodeUnknownEffect(AuthFiles);
 const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
+const decodePoolAuthFiles = Schema.decodeUnknownEffect(PoolAuthFiles);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
@@ -190,6 +217,9 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 }
 
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
+const decodeOpenCodeGoUsage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OpenCodeGoUsageResponse),
+);
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
 // Hub responses can contain credentials; expose only failure kind, HTTP status or Node code.
@@ -418,6 +448,21 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
       }),
     },
   ],
+  [
+    "opencode-go",
+    {
+      driver: ProviderDriverKind.make("opencode"),
+      header: () => ({ Authorization: "Bearer $TOKEN$" }),
+      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
+        const usage = yield* decodeOpenCodeGoUsage(yield* call(OPENCODE_GO_USAGE_URL));
+        return {
+          ...listedIdentity(account),
+          plan: "OpenCode Go",
+          usageLimits: makeUsageLimits({ checkedAt, windows: openCodeGoUsageWindows(usage) }),
+        };
+      }),
+    },
+  ],
 ]);
 
 export const makeCliproxyApi = Effect.gen(function* () {
@@ -432,8 +477,8 @@ export const makeCliproxyApi = Effect.gen(function* () {
     const url = yield* Effect.try({
       try: () => {
         const base = new URL(hub.url);
-        // Users often paste the hub's web panel URL, which ends in management.html.
-        base.pathname = base.pathname.replace(/(\/management\.html)?\/?$/i, "/");
+        // Users often paste the web panel URL (management.html) or the API base (/v0/management).
+        base.pathname = base.pathname.replace(/(\/management\.html|\/v0\/management)?\/?$/i, "/");
         return new URL(`v0/management/${path}`, base).toString();
       },
       catch: () => new UsageLimitSourceError({ detail: "The hub URL is not valid." }),
@@ -472,6 +517,41 @@ export const makeCliproxyApi = Effect.gen(function* () {
     return (yield* decodeAuthFileModels(response)).models.flatMap(({ id }) =>
       id.trim() ? [id.trim()] : [],
     );
+  });
+
+  const readPoolResetAt = Effect.fn("CliproxyApi.readPoolResetAt")(function* (
+    hub: CliproxyHub,
+    provider: string,
+    model: string,
+  ) {
+    const response = yield* management(hub, "auth-files");
+    const files = yield* decodePoolAuthFiles(response).pipe(
+      Effect.mapError(
+        () => new UsageLimitSourceError({ detail: "The hub returned invalid cooldowns." }),
+      ),
+    );
+    const accounts = files.files.filter((file) => file.provider === provider && !file.disabled);
+    if (accounts.length === 0) return null;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    let earliest = Infinity;
+    for (const account of accounts) {
+      if (!account.cooldowns) return null;
+      let accountReset = -Infinity;
+      for (const cooldown of account.cooldowns) {
+        if (
+          cooldown.scope !== "credential" &&
+          !(cooldown.scope === "model" && cooldown.model_key === model)
+        )
+          continue;
+        if (cooldown.reason !== "quota" && cooldown.reason !== "credential_quota") return null;
+        const reset = Date.parse(cooldown.retry_at ?? "");
+        if (!Number.isFinite(reset) || reset <= now) return null;
+        accountReset = Math.max(accountReset, reset);
+      }
+      if (!Number.isFinite(accountReset)) return null;
+      earliest = Math.min(earliest, accountReset);
+    }
+    return DateTime.formatIso(DateTime.makeUnsafe(earliest));
   });
 
   const apiCall = Effect.fn("CliproxyApi.apiCall")(function* (
@@ -650,5 +730,5 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ),
     );
   });
-  return { readAccounts, consume };
+  return { readAccounts, readPoolResetAt, consume };
 });
