@@ -514,7 +514,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect((yield* link.linkState()).linkRevoked).toBe(true);
 
       expect(requests).toHaveLength(1);
-      expect(applyConfigCalls).toEqual([]);
+      expect(applyConfigCalls).toEqual([null]);
       expect(values.has(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)).toBe(true);
       expect(values.has(CLOUD_ENDPOINT_RUNTIME_CONFIG)).toBe(true);
     }).pipe(run);
@@ -715,6 +715,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
       const { applyConfigCalls, requests, run } = makeReleaseHarness([
         tunnelSecret,
         confirmedOriginSecret,
+        ...linkSecrets,
       ]);
 
       return Effect.gen(function* () {
@@ -727,11 +728,38 @@ describe("releaseManagedTunnelOnShutdown", () => {
   );
 
   it.effect.each([
+    { name: "signed out", missing: RELAY_ENVIRONMENT_CREDENTIAL_SECRET, revoked: false },
+    { name: "missing account", missing: CLOUD_LINKED_USER_ID, revoked: false },
+    { name: "missing relay", missing: RELAY_URL_SECRET, revoked: false },
+    { name: "revoked", missing: "", revoked: true },
+  ])("does not start a stored connector when $name", ({ missing, revoked }) => {
+    const entries: Array<readonly [string, string]> = [
+      tunnelSecret,
+      confirmedOriginSecret,
+      ...linkSecrets,
+    ];
+    if (revoked) entries.push([CLOUD_LINK_REVOKED, "true"]);
+    const { applyConfigCalls, run } = makeReleaseHarness(
+      entries.filter(([key]) => key !== missing),
+    );
+
+    return Effect.gen(function* () {
+      const link = yield* CloudLink.CloudLink;
+      expect(yield* link.startManagedTunnelIfOriginConfirmed("http://127.0.0.1:3773")).toBe(false);
+      expect(applyConfigCalls).toEqual([]);
+    }).pipe(run);
+  });
+
+  it.effect.each([
     { name: "missing", marker: [], origin: "http://127.0.0.1:3773" },
     { name: "stale", marker: [confirmedOriginSecret], origin: "http://127.0.0.1:4884" },
     { name: "moved-host", marker: [confirmedOriginSecret], origin: "http://[::1]:3773" },
   ])("does not start a connector with a $name origin marker", ({ marker, origin }) => {
-    const { applyConfigCalls, requests, run } = makeReleaseHarness([tunnelSecret, ...marker]);
+    const { applyConfigCalls, requests, run } = makeReleaseHarness([
+      tunnelSecret,
+      ...linkSecrets,
+      ...marker,
+    ]);
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -743,7 +771,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
 
   // regression: an unconfirmed fallback published whatever held the confirmed origin's old port
   it.effect("has no mode that starts the stored connector without a confirmed origin", () => {
-    const { applyConfigCalls, requests, run } = makeReleaseHarness([tunnelSecret]);
+    const { applyConfigCalls, requests, run } = makeReleaseHarness([tunnelSecret, ...linkSecrets]);
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
@@ -935,7 +963,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
       expect(error).toMatchObject({ _tag: "RelayRequestError", rejection });
       expect(CloudLink.shouldRetryCloudLink(error)).toBe(false);
       expect(requests).toHaveLength(1);
-      expect(applyConfigCalls).toEqual([]);
+      expect(applyConfigCalls).toEqual(status === 401 ? [null] : []);
     }).pipe(run);
   });
 
