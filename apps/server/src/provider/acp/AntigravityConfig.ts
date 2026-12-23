@@ -1,4 +1,5 @@
 import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/capabilities";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/sessionConfig";
 import type * as EffectAcpSchema from "effect-acp/compat";
@@ -42,6 +43,48 @@ export function antigravitySessionMode(
       : "default";
   }
   return modeId === "yolo" || modeId === "auto_edit" ? "default" : modeId;
+}
+
+export function isAntigravityOrchestrator(slug: string) {
+  return /(?:^|-)orchestrator(?:-|$)/i.test(slug);
+}
+
+export function antigravityPickerModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  planner: string | undefined,
+) {
+  const variants = models.filter((model) => isAntigravityOrchestrator(model.slug));
+  if (variants.length === 0) return models;
+  const family = planner
+    ?.replace(/^Gemini\s+/i, "")
+    .replace(/\s*\([^()]+\)$/, "")
+    .trim();
+  const effort = planner?.match(/\(([^()]+)\)$/)?.[1]?.toLowerCase();
+  const selected =
+    variants.find((model) => {
+      const label = /^Orchestrator \((.+)\)$/i.exec(model.name)?.[1];
+      return label && family?.toLowerCase().endsWith(label.toLowerCase());
+    }) ??
+    variants.find((model) => model.isDefault) ??
+    variants[0]!;
+  const name = family ? `Orchestrator(${family}${effort ? `, ${effort}` : ""})` : selected.name;
+  const aliases = variants.flatMap((model) => [
+    ...(model.slug === selected.slug ? [] : [model.slug]),
+    ...(model.aliases ?? []),
+  ]);
+  return models.flatMap((model) => {
+    if (!isAntigravityOrchestrator(model.slug)) return [model];
+    if (model !== selected) return [];
+    return [
+      {
+        ...model,
+        name,
+        shortName: name,
+        aliases,
+        ...(variants.some((variant) => variant.isDefault) ? { isDefault: true } : {}),
+      },
+    ];
+  });
 }
 
 export function antigravityModelOptions(

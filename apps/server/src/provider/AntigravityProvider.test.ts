@@ -31,6 +31,7 @@ import {
   makeAntigravityProvider,
 } from "./AntigravityProvider.ts";
 import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
+import { antigravityPickerModels } from "./acp/AntigravityConfig.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const instanceId = ProviderInstanceId.make("antigravity-test");
@@ -208,6 +209,31 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
 });
 
 describe("Antigravity model catalog", () => {
+  it("keeps normal models and selects only the configured orchestrator family", () => {
+    const models = buildAntigravityModelsFromSession({
+      configOptions: [
+        {
+          ...modelConfig,
+          currentValue: "gemini-pro-orchestrator",
+          options: [
+            { value: "gemini-test", name: "Gemini Test" },
+            { value: "gemini-pro-orchestrator", name: "Orchestrator (Other)" },
+            { value: "gemini-pro-orchestrator-test", name: "Orchestrator (Test)" },
+          ],
+        },
+      ],
+    });
+    expect(antigravityPickerModels(models, "Gemini Test (XHigh)")).toEqual([
+      models[0],
+      expect.objectContaining({
+        slug: "gemini-pro-orchestrator-test",
+        name: "Orchestrator(Test, xhigh)",
+        isDefault: true,
+        aliases: expect.arrayContaining([ANTIGRAVITY_DEFAULT_MODEL, "gemini-pro-orchestrator"]),
+      }),
+    ]);
+  });
+
   it("flattens native option groups without combining distinct model IDs", () => {
     const models = buildAntigravityModelsFromSession({
       configOptions: [

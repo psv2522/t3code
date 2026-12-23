@@ -360,6 +360,7 @@ const makeAgyProfile = Effect.fn("makeAgyProfile")(function* (prefix = "t3-agy-"
 });
 
 interface OpenAgyOptions {
+  readonly defaultSubagentModel?: string;
   readonly instanceId?: ProviderInstanceId;
   readonly threadId?: ThreadId;
   readonly cwd?: string;
@@ -449,7 +450,12 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         });
         controllers.push(fake.controller);
         yield* Effect.addFinalizer(() => fake.controller.close());
-        return fake.attach(runtimeInput);
+        return {
+          ...fake.attach(runtimeInput),
+          ...(options.defaultSubagentModel
+            ? { defaultSubagentModel: options.defaultSubagentModel }
+            : {}),
+        };
       }),
   };
 
@@ -534,6 +540,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   options: {
     readonly profileDirectory?: string;
     readonly detachedChild?: boolean;
+    readonly defaultSubagentModel?: string;
     readonly agentVersion?: string;
     readonly holdsFirstPrompt?: boolean;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
@@ -563,6 +570,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   }> = [];
 
   const agy = yield* openAgyHarness({
+    ...(options.defaultSubagentModel ? { defaultSubagentModel: options.defaultSubagentModel } : {}),
     ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}),
     ...(options.agentVersion ? { agentVersion: options.agentVersion } : {}),
     ...(options.hasPendingReply
@@ -2696,16 +2704,30 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           tStep(2, "GENERIC", "Created At: 2026-11-26T02:00:00+01:00\n1: old line"),
           tStep(3, "GENERIC", "Updated README.md"),
         ];
-        yield* profile.writeTranscript("child-1", baseSteps);
+        yield* profile.writeTranscript("child-1", [
+          baseSteps[0]!,
+          tStep(1, "PLANNER_RESPONSE", undefined, { model: "gemini-pro-orchestrator-test" }),
+        ]);
 
         const agy = yield* openRunningCommand(
           {},
-          { profileDirectory: profile.dir, detachedChild: true },
+          {
+            profileDirectory: profile.dir,
+            detachedChild: true,
+            defaultSubagentModel: "Gemini Test (High)",
+          },
         );
         const turn = yield* agy.thread.startTurn("research");
         yield* agy.awaitPromptSettled();
         const childThreadId = agy.harness.eventsOf("app_thread.created")[0]?.appThread.id;
         assert.isDefined(childThreadId);
+        yield* TestClock.adjust("1 second");
+        assert.equal(agy.harness.subagents().at(-1)?.model, "Gemini Test (High)");
+        assert.equal(
+          agy.harness.eventsOf("app_thread.created")[0]?.appThread.modelSelection.model,
+          "Gemini Test (High)",
+        );
+        yield* profile.writeTranscript("child-1", baseSteps);
         yield* TestClock.adjust("1 second");
 
         yield* profile.writeTranscript("child-1", [

@@ -1741,6 +1741,7 @@ export class ServerProviderUpdateError extends Schema.TaggedError<ServerProvider
     reason: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
   },
+  { httpApiStatus: 503 },
 ) {
   override get message(): string {
     return `Provider update failed for ${this.provider}: ${this.reason}`;
