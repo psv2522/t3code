@@ -5,12 +5,11 @@ import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
   isClaudeUltrathinkPrompt,
+  selectableProviderOptionChoices as offeredProviderOptionChoices,
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
-
-export { selectableProviderOptionChoices } from "@t3tools/shared/model";
 
 /** The model's reasoning control: a known effort id, or a select its agent marked as reasoning. */
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {
@@ -56,6 +55,36 @@ export function getDescriptorStringValue(
   }
   const value = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
   return typeof value === "string" ? value : null;
+}
+
+const HIGHEST_REASONING_EFFORTS: ReadonlySet<string> = new Set([
+  "max",
+  "ultra",
+  "ultracode",
+  "ultrathink",
+]);
+
+export function selectableProviderOptionChoices(
+  descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
+  showHighestReasoningEfforts = true,
+) {
+  return offeredProviderOptionChoices(descriptor).filter(
+    (option) =>
+      showHighestReasoningEfforts ||
+      !isReasoningSelect(descriptor) ||
+      !HIGHEST_REASONING_EFFORTS.has(option.id),
+  );
+}
+
+// An Ultracode that is already on stays listed so it can still be turned off.
+export function selectableProviderOptionToggles<
+  T extends { readonly id: string; readonly currentValue?: unknown },
+>(descriptors: ReadonlyArray<T>, showHighestReasoningEfforts = true) {
+  return showHighestReasoningEfforts
+    ? descriptors
+    : descriptors.filter(
+        (descriptor) => descriptor.id !== "ultracode" || descriptor.currentValue === true,
+      );
 }
 
 export function getPromptControlledTraits(
