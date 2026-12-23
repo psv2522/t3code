@@ -13,7 +13,7 @@ import {
   AuthTerminalReadScope,
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_TERMINAL_ID, type TerminalWriteInput } from "@t3tools/contracts/terminal";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
@@ -49,7 +49,7 @@ import { EnvironmentConnectionNotice } from "../../ui/EnvironmentConnectionNotic
 import { type MenuItem, NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { alert, confirm } from "../../ui/uikit.ts";
-import { useAppearanceTypography } from "../../ui/fonts.ts";
+import { MOBILE_TERMINAL_FONT_FAMILY, useAppearanceTypography } from "../../ui/fonts.ts";
 import { useTheme } from "../../ui/theme.ts";
 import {
   type PendingTerminalLaunch,
@@ -130,11 +130,13 @@ function useTerminalAccess(environmentId: EnvironmentId) {
 function useTerminalThread(threadRef: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly draftProjectId?: ProjectId | undefined;
 }) {
   const shell = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const thread = useAtomValue(environmentThreadDetails.threadAtom(threadRef));
   const detailWorktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const projectId = shell?.projectId ?? thread?.projection.thread.projectId ?? null;
+  const projectId =
+    shell?.projectId ?? thread?.projection.thread.projectId ?? threadRef.draftProjectId ?? null;
   const project = useAtomValue(projectAtomOrNone(threadRef.environmentId, projectId));
   return {
     project,
@@ -161,6 +163,7 @@ export function ThreadTerminalScreen(props?: {
   const environmentId = inspector?.environmentId ?? routeParams.environmentId;
   const threadId = inspector?.threadId ?? routeParams.threadId;
   const rawTerminalId = inspector !== undefined ? inspector.terminalId : routeParams.terminalId;
+  const draftProjectId = inspector === undefined ? routeParams.draftProjectId : undefined;
   const access = useTerminalAccess(environmentId);
   const knownSessions = useKnownTerminalSessions({ environmentId, threadId });
   const requestedTerminalId = rawTerminalId?.trim() ? rawTerminalId : null;
@@ -187,6 +190,7 @@ export function ThreadTerminalScreen(props?: {
       environmentId={environmentId}
       threadId={threadId}
       terminalId={terminalId}
+      draftProjectId={draftProjectId}
       hasExplicitTerminalId={explicitTerminalId !== null}
       access={access}
       knownSessions={knownSessions}
@@ -218,6 +222,7 @@ function ThreadTerminal(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly terminalId: string;
+  readonly draftProjectId?: ProjectId | undefined;
   readonly hasExplicitTerminalId: boolean;
   readonly access: ReturnType<typeof useTerminalAccess>;
   readonly knownSessions: ReturnType<typeof useKnownTerminalSessions>;
@@ -251,7 +256,11 @@ function ThreadTerminal(props: {
   const { project, threadShellWorktreePath, threadDetailWorktreePath } = useTerminalThread({
     environmentId,
     threadId,
+    draftProjectId: props.draftProjectId,
   });
+  const draftRouteParams = {
+    ...(props.draftProjectId === undefined ? {} : { draftProjectId: props.draftProjectId }),
+  };
   const workspaceRoot = project?.workspaceRoot ?? null;
   const terminalKey = `${environmentId}:${threadId}:${terminalId}`;
   const activeKnownSession =
@@ -278,6 +287,7 @@ function ThreadTerminal(props: {
   const exitNavigation = useTerminalExitNavigation({
     environmentId,
     threadId,
+    ...draftRouteParams,
     readFallbackTerminalId: () =>
       previousLiveTerminalId({
         sessions: readLiveTerminalSessions(environmentId, threadId, m),
@@ -482,7 +492,12 @@ function ThreadTerminal(props: {
       props.inspector.onSelectTerminalId(nextTerminalId);
       return;
     }
-    navigation.replace("ThreadTerminal", { environmentId, threadId, terminalId: nextTerminalId });
+    navigation.replace("ThreadTerminal", {
+      environmentId,
+      threadId,
+      ...draftRouteParams,
+      terminalId: nextTerminalId,
+    });
   };
 
   const openNewTerminal = () => {
@@ -715,7 +730,7 @@ function ThreadTerminal(props: {
         output={terminal.version === 0 ? null : terminal.output}
         grid={terminal.grid}
         fontSize={fontSize}
-        fontFamily={typography.nativeMonoFont}
+        fontFamily={MOBILE_TERMINAL_FONT_FAMILY}
         theme={terminalTheme}
         appearance={appearance}
         readOnly={!canOperate}

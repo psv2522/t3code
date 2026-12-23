@@ -28,6 +28,7 @@ import {
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
+  CloudSpeechEndpoint,
   CloudSpeechModelId,
   CloudSpeechKeyProvider,
   CloudSpeechProvider,
@@ -68,9 +69,11 @@ import {
   type CloudVoiceDestination,
   getNativeVoice,
   installVoiceModel,
+  linkVoiceModels,
   pendingCloudVoiceChoice,
   removeVoiceModel,
   selectVoiceModel,
+  setCloudVoiceEndpoint,
   setCloudVoiceKey,
   unloadVoiceModel,
   voiceBenchmarksAtom,
@@ -81,10 +84,11 @@ import {
 } from "../../state/voice.ts";
 import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { SwipeActions } from "../../ui/SwipeActions.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { alert, chooseOption, confirmAlert, promptSecret } from "../../ui/uikit.ts";
+import { alert, chooseOption, confirmAlert, promptSecret, promptSecrets } from "../../ui/uikit.ts";
 import {
   isMicrophoneDevice,
   type MicrophoneEntry,
@@ -108,6 +112,7 @@ const isDownloading = (model: EnvironmentSpeechModel) =>
   model.state === "downloading" || model.state === "verifying";
 
 const isApiKey = Schema.is(CloudSpeechApiKey);
+const isEndpoint = Schema.is(CloudSpeechEndpoint);
 const isModelId = Schema.is(CloudSpeechModelId);
 const MODEL_ROWS = 6;
 
@@ -1109,6 +1114,7 @@ export function CloudVoiceScreen() {
   const reloadModels = useAtomRefresh(catalogAtom);
 
   const [draft, setDraft] = useState("");
+  const [urlDraft, setUrlDraft] = useState("");
   const [model, setModel] = useState("");
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1141,7 +1147,12 @@ export function CloudVoiceScreen() {
     }
   };
 
-  const beginEdit = (provider: CloudSpeechProvider, enable: boolean) => {
+  const beginEditCustom = (enable: boolean) => {
+    setUrlDraft(serverConfig?.settings.cloudSpeechCustomUrl ?? "");
+    setEditing({ provider: "custom", enable });
+  };
+
+  const beginEdit = (provider: CloudSpeechKeyProvider, enable: boolean) => {
     const stored = serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const ref =
       isSecretReference(stored) && sources.some((candidate) => candidate.id === stored.provider)
@@ -1151,6 +1162,30 @@ export function CloudVoiceScreen() {
     setDraft(ref?.reference ?? "");
     setModel(provider === "openrouter" ? (activeModel ?? "") : "");
     setEditing({ provider, enable });
+  };
+
+  const changeUrl = async (value: string | null) => {
+    if (!connection || !canManage || saving) return;
+    const commit =
+      value !== null && (editing?.enable ?? false)
+        ? pendingCloudVoiceChoice(environmentId, "custom")
+        : null;
+    setSaving(true);
+    const result = await runAtomCommand(appAtomRegistry, setCloudVoiceEndpoint, {
+      prepared: connection,
+      url: value,
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      alert(
+        m(msg("Could not update the speech server")),
+        m(msg("Check the environment connection and your settings permissions.")),
+      );
+      return;
+    }
+    if (commit) await commitGrant(commit);
+    reloadKeys();
+    navigation.goBack();
   };
 
   const changeKey = async (
@@ -1213,61 +1248,155 @@ export function CloudVoiceScreen() {
           {CloudSpeechProvider.literals.map((provider) => {
             const label = CLOUD_SPEECH_LABELS[provider];
             const routed = provider === "openrouter";
+            const custom = provider === "custom";
             const key = saved[provider];
             const isActive = active?.provider === provider;
             const description =
               key === undefined
                 ? m(msg("Update the environment to use this provider"))
-                : isActive && routed
-                  ? canManage
-                    ? m(msg`${{ model: activeModel ?? "" }} · Tap to change model or key`)
-                    : m(msg`${{ model: activeModel ?? "" }} · Tap to change model`)
-                  : isActive && key && canManage
-                    ? m(msg("Tap to manage key"))
-                    : key
-                      ? routed
-                        ? m(msg("API key saved · choose a model to use it"))
-                        : m(msg("API key saved"))
-                      : canManage
-                        ? m(msg("Add an API key to use this provider"))
-                        : m(msg("Ask an environment administrator to add an API key"));
+                : custom
+                  ? key
+                    ? isActive && canManage
+                      ? m(msg("Tap to manage the server URL"))
+                      : m(msg("Server URL saved"))
+                    : canManage
+                      ? m(msg("Add the URL of an OpenAI-compatible speech server"))
+                      : m(msg("Ask an environment administrator to set a server URL"))
+                  : isActive && routed
+                    ? canManage
+                      ? m(msg`${{ model: activeModel ?? "" }} · Tap to change model or key`)
+                      : m(msg`${{ model: activeModel ?? "" }} · Tap to change model`)
+                    : isActive && key && canManage
+                      ? m(msg("Tap to manage key"))
+                      : key
+                        ? routed
+                          ? m(msg("API key saved · choose a model to use it"))
+                          : m(msg("API key saved"))
+                        : canManage
+                          ? m(msg("Add an API key to use this provider"))
+                          : m(msg("Ask an environment administrator to add an API key"));
+            const onPress = () => {
+              if (custom && canManage) {
+                beginEditCustom(!isActive);
+                return;
+              }
+              if (custom && !key) return;
+              if (routed) {
+                beginEdit(provider, !isActive);
+                return;
+              }
+              if (!key) {
+                if (provider !== "custom") beginEdit(provider, true);
+                return;
+              }
+              if (isActive) {
+                if (canManage && provider !== "custom") beginEdit(provider, false);
+                return;
+              }
+              void confirmAlert({
+                title: m(msg`Use ${{ provider: label }} for dictation?`),
+                message: m(
+                  msg`${{ disclosure: cloudSpeechDisclosure(provider, envLabel, m) }} Select This device to stop sharing.`,
+                ),
+                confirmTitle: m(msg`Use ${{ provider: label }}`),
+              }).then((confirmed) => {
+                if (confirmed) {
+                  void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(() =>
+                    navigation.goBack(),
+                  );
+                }
+              });
+            };
+            const rowDisabled = key === undefined || (!key && !canManage) || saving;
+            if (custom) {
+              return (
+                <GroupedRow
+                  key={provider}
+                  icon="server.rack"
+                  title={label}
+                  subtitle={description}
+                  disabled={rowDisabled}
+                  accessory={
+                    isActive ? (
+                      <Icon name="checkmark" size={17} color={theme.primaryText} />
+                    ) : undefined
+                  }
+                  onPress={onPress}
+                />
+              );
+            }
             return (
               <ChoiceRow
                 key={provider}
                 title={label}
                 description={description}
                 selected={isActive}
-                disabled={key === undefined || (!key && !canManage) || saving}
-                onPress={() => {
-                  if (routed) {
-                    beginEdit(provider, !isActive);
-                    return;
-                  }
-                  if (!key) {
-                    beginEdit(provider, true);
-                    return;
-                  }
-                  if (isActive) {
-                    if (canManage) beginEdit(provider, false);
-                    return;
-                  }
-                  void confirmAlert({
-                    title: m(msg`Use ${{ provider: label }} for dictation?`),
-                    message: m(
-                      msg`${{ disclosure: cloudSpeechDisclosure(provider, envLabel, m) }} Select This device to stop sharing.`,
-                    ),
-                    confirmTitle: m(msg`Use ${{ provider: label }}`),
-                  }).then((confirmed) => {
-                    if (confirmed) {
-                      void commitGrant(pendingCloudVoiceChoice(environmentId, provider)).then(() =>
-                        navigation.goBack(),
-                      );
-                    }
-                  });
-                }}
+                disabled={rowDisabled}
+                onPress={onPress}
               />
             );
           })}
+        </GroupedSection>
+      </SettingsPage>
+    );
+  }
+
+  if (editing.provider === "custom") {
+    const url = urlDraft.trim();
+    const stored = serverConfig?.settings.cloudSpeechCustomUrl ?? "";
+    const isActive = active?.provider === "custom";
+    const valid = isEndpoint(url) && (!isActive || url !== stored);
+    return (
+      <SettingsPage lazy>
+        <Note>{cloudSpeechDisclosure("custom", envLabel, m)}</Note>
+        {canManage ? (
+          <GroupedSection
+            title={m(msg("Server URL"))}
+            footer={m(
+              msg`An OpenAI-compatible server reachable from ${{ environment: envLabel }}. Recordings are posted to its /audio/transcriptions endpoint.`,
+            )}
+          >
+            <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 6 }}>
+              <TextInput
+                defaultValue={urlDraft}
+                placeholder="http://127.0.0.1:8765/v1"
+                onTextChanged={(change) => setUrlDraft(change.text)}
+                layout={{ height: 42 }}
+              />
+            </View>
+          </GroupedSection>
+        ) : null}
+        {canManage ? (
+          <GroupedSection>
+            <ActionRow
+              icon="checkmark.circle"
+              title={isActive ? m(msg("Save")) : m(msg("Save and enable"))}
+              busy={saving}
+              disabled={!valid}
+              onPress={() => void changeUrl(url)}
+            />
+            {stored ? (
+              <ConfirmRow
+                icon="trash"
+                title={m(msg("Remove server URL"))}
+                confirmTitle={m(msg`Remove the server URL from ${{ environment: envLabel }}?`)}
+                destructive
+                disabled={saving}
+                onConfirm={() => void changeUrl(null)}
+              />
+            ) : null}
+          </GroupedSection>
+        ) : null}
+        <GroupedSection>
+          <ActionRow
+            icon="chevron.left"
+            title={m(msg("Back to providers"))}
+            disabled={saving}
+            onPress={() => {
+              setUrlDraft("");
+              setEditing(null);
+            }}
+          />
         </GroupedSection>
       </SettingsPage>
     );
@@ -1522,6 +1651,8 @@ export function VoiceModelsScreen() {
   const refreshModels = useAtomRefresh(modelsAtom);
   const refreshStatus = useAtomRefresh(voiceStatusAtom(environmentId));
   const canManage = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const envLabel = presentation?.entry.target.label ?? String(environmentId);
   const [requested, setRequested] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1536,7 +1667,42 @@ export function VoiceModelsScreen() {
   }, [downloading, refreshModels]);
 
   const ready = connection !== null && status?.supported === true && canManage;
+  const canLink = ready && status?.supportsModelLinking === true && canReadFiles;
   const disabled = !ready || busy !== null || downloading;
+  const link = async () => {
+    if (!canLink || disabled) return;
+    const values = await promptSecrets({
+      title: m(msg("Use an existing model")),
+      message: m(msg`Path to a model file or folder on ${{ environment: envLabel }}.`),
+      fields: [
+        {
+          label: m(msg("Model path")),
+          placeholder: "/Users/you/models/model.bin",
+          secure: false,
+        },
+      ],
+      confirmText: m(msg("Use model")),
+    });
+    const path = values?.[0]?.trim();
+    if (!path || !ready || busy !== null || downloading) return;
+    setBusy("link");
+    setError(null);
+    const result = await runAtomCommand(appAtomRegistry, linkVoiceModels, {
+      prepared: connection,
+      path,
+    });
+    setBusy(null);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error
+          ? (errorDisplayMessage(failure) ?? failure.message)
+          : String(failure),
+      );
+    }
+    refreshModels();
+    refreshStatus();
+  };
   const run = async <A, E>(
     action: "download" | "cancel" | "select" | "remove",
     command: AtomCommand<
@@ -1728,6 +1894,19 @@ export function VoiceModelsScreen() {
           );
         })}
       </GroupedSection>
+      {canManage && canLink ? (
+        <GroupedSection>
+          <GroupedRow
+            icon="folder"
+            title={m(msg("Use existing model"))}
+            subtitle={m(
+              msg`Already downloaded? Enter the model file or folder path on ${{ environment: envLabel }}.`,
+            )}
+            disabled={disabled}
+            onPress={() => void link()}
+          />
+        </GroupedSection>
+      ) : null}
       {error === null ? null : <Note tone="danger">{error}</Note>}
     </SettingsPage>
   );

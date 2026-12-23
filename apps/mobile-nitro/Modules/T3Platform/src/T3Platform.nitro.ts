@@ -284,6 +284,27 @@ export declare class T3Platform extends HybridObject {
   /** Opens Android 16+ Live Update / promoted notification settings; returns false when unsupported. */
   openAndroidLiveUpdateSettings(): boolean;
 
+  /** Enables or disables Android local (non-relay) Live Updates driven by open sockets. */
+  setAndroidLocalUpdatesEnabled(enabled: boolean, scheme: string): void;
+
+  /** Updates the Android Live Updates card and alerts from local environment state. */
+  showAndroidLocalActivity(scheme: string, data: Record<string, string>): void;
+
+  /** Starts the Android foreground watch service so environment sockets survive backgrounding. */
+  startAndroidBackgroundWatch(): boolean;
+
+  /** Stops the Android foreground watch service. */
+  stopAndroidBackgroundWatch(): void;
+
+  /** Calls `listener` on each native Android background-watch tick; pass `undefined` to stop. */
+  setAndroidBackgroundWatchTickListener(listener: (() => void) | undefined): void;
+
+  /** Whether Android has exempted the app from battery optimizations. */
+  isAndroidIgnoringBatteryOptimizations(): boolean;
+
+  /** Prompts Android to exempt the app from battery optimizations; returns false if unavailable. */
+  requestAndroidIgnoreBatteryOptimizations(): boolean;
+
   /** Returns pending payloads handed off by the iOS Share Extension or Android Share Intent. */
   getIncomingSharePayloads(): IncomingSharePayload[];
 

@@ -54,6 +54,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { ActionRow, ConfirmRow, Note, TextBlock } from "./controls.tsx";
 import { checkEnvironmentUpdate } from "./environmentUpdate.ts";
+import { P2codeUpdateSection } from "./P2codeUpdateSection.tsx";
 
 function failureText(
   result: AtomCommandResult<unknown, unknown>,
@@ -221,6 +222,7 @@ export function ServerUpdateSection(props: {
   readonly outdated: boolean;
 }) {
   const m = useMessages();
+  const presentation = useAtomValue(environmentPresentations.presentationAtom(props.environmentId));
   const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
   const state = useAtomValue(serverEnvironment.updateStateAtom(props.environmentId));
   const canMaintain = useEnvironmentScope(props.environmentId, AuthEnvironmentMaintainScope);
@@ -303,6 +305,20 @@ export function ServerUpdateSection(props: {
         : release.targetVersion === null
           ? m(msg("You are up to date."))
           : m(msg`Version ${{ version: release.targetVersion }} is available.`);
+
+  if (!props.outdated && capabilities?.p2codeUpdate === true) {
+    return (
+      <P2codeUpdateSection
+        environmentId={props.environmentId}
+        label={
+          presentation?.entry.target.label ?? config?.environment.label ?? m(msg("this machine"))
+        }
+        version={version ?? undefined}
+        connected={props.connected}
+        allowed={canMaintain}
+      />
+    );
+  }
 
   const failureMessage =
     error ?? (state.status === "failed" ? serverUpdateFailureText(state, m) : null);

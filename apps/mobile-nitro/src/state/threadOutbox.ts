@@ -37,6 +37,10 @@ import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
 import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttachments.ts";
+import {
+  releaseSavedRuntimeModePick as releaseComposerDraftRuntimeMode,
+  waitForComposerDraftsLoaded,
+} from "./composerDrafts.ts";
 import { environmentShell } from "./environments.ts";
 import { alert } from "../ui/uikit.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -45,6 +49,7 @@ import { workspaceConnections } from "./threadList.ts";
 import {
   environmentThreadShells,
   releaseSavedModelPick,
+  releaseSavedRuntimeModePick,
   threadEnvironment,
   undeliveredThreadKeysAtom,
 } from "./threads.ts";
@@ -315,7 +320,10 @@ function pruneDelivered() {
   }
 }
 
-function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] = chat.attachments) {
+async function finish(
+  chat: QueuedNewChat,
+  attachments: DeliveredChat["attachments"] = chat.attachments,
+) {
   releaseSavedModelPick(chat, chat.modelSelection);
   const { environmentId, threadId, messageId, text, createdAt } = chat;
   appAtomRegistry.set(deliveredChatsAtom, [
@@ -327,6 +335,25 @@ function finish(chat: QueuedNewChat, attachments: DeliveredChat["attachments"] =
     pruneDelivered,
   );
   pruneDelivered();
+  // Loading restores the saved draft for a key this release empties, so it must finish first.
+  const draftsLoaded = await waitForComposerDraftsLoaded().then(
+    () => true,
+    () => false,
+  );
+  const threadKey = chatThreadKey(chat);
+  // A newer pick can share this mode while another queued message still moves the thread off it.
+  const modeChangeQueued = appAtomRegistry
+    .get(threadOutboxAtom)
+    .some(
+      (other) =>
+        chatThreadKey(other) === threadKey &&
+        other.messageId !== chat.messageId &&
+        other.runtimeMode !== chat.runtimeMode,
+    );
+  if (draftsLoaded && !modeChangeQueued) {
+    releaseSavedRuntimeModePick(chat, chat.runtimeMode);
+    releaseComposerDraftRuntimeMode(threadKey, chat.runtimeMode);
+  }
   return settleChats((current) => current.messageId === chat.messageId);
 }
 

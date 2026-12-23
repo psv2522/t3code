@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import * as Atom from "effect/reactivity/Atom";
 import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectScript } from "@t3tools/contracts/project";
@@ -40,31 +42,54 @@ import {
   resolveProjectScriptTerminalId,
 } from "./terminalMenu.ts";
 
+const NO_VALUE = Atom.make(null).pipe(Atom.withLabel("nitro:thread-terminal-menu:none"));
+
 /**
  * apps/mobile's thread Terminal menu (threadTerminalMenu): the thread's live shells and a new one
  * first, then the project's scripts, as rows of the thread bar's menu. Empty without terminal
  * access.
  */
 export function useThreadTerminalMenu(input: {
-  readonly threadRef: ScopedThreadRef;
+  readonly threadRef: ScopedThreadRef | null;
   readonly navigation: StackNavigationProp<DetailRoutes>;
+  readonly draft?: {
+    readonly project: EnvironmentProject;
+  };
   readonly onOpenTerminal?: (terminalId?: string) => void;
 }): ReadonlyArray<MenuItem> {
-  const { threadRef, navigation } = input;
-  const { environmentId, threadId } = threadRef;
+  const { threadRef, navigation, draft } = input;
+  const environmentId = threadRef?.environmentId ?? null;
+  const threadId = threadRef?.threadId ?? null;
   const m = useMessages();
   const canRead = useEnvironmentScope(environmentId, AuthTerminalReadScope);
   const canOperate = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
-  const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
-  const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
-  const detailWorktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const project = useAtomValue(
-    projectAtomOrNone(environmentId, shell?.projectId ?? thread?.projection.thread.projectId),
+  const shell = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadShells.quietThreadShellAtom(threadRef),
   );
+  const thread = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadDetails.threadOutlineAtom(threadRef),
+  );
+  const detailWorktreePath = useAtomValue(
+    threadRef === null ? NO_VALUE : environmentThreadDetails.worktreePathAtom(threadRef),
+  );
+  const savedProject = useAtomValue(
+    environmentId === null
+      ? NO_VALUE
+      : projectAtomOrNone(environmentId, shell?.projectId ?? thread?.projection.thread.projectId),
+  );
+  const project = savedProject ?? draft?.project ?? null;
   const settings = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings;
   const { sessions } = useKnownTerminalSessions({ environmentId, threadId });
   const workspaceRoot = project?.workspaceRoot ?? null;
-  if (workspaceRoot === null || project === null || (!canRead && !canOperate)) return [];
+  if (
+    environmentId === null ||
+    threadId === null ||
+    workspaceRoot === null ||
+    project === null ||
+    (!canRead && !canOperate)
+  ) {
+    return [];
+  }
 
   const menuSessions = buildTerminalMenuSessions(
     { knownSessions: sessions ?? [], workspaceRoot },
@@ -84,6 +109,11 @@ export function useThreadTerminalMenu(input: {
     navigation.push("ThreadTerminal", {
       environmentId,
       threadId,
+      ...(draft === undefined
+        ? {}
+        : {
+            draftProjectId: draft.project.id,
+          }),
       ...(terminalId === undefined ? {} : { terminalId }),
     });
   };

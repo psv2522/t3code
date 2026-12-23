@@ -32,7 +32,7 @@ import { preferencesAtom } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
-import { environmentThreadShells } from "../../state/threads.ts";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -127,7 +127,7 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const context = useNewChatContext(props.draft);
   const { allProjects, environmentId, targets } = context;
-  const threads = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);
+  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
   const [query, setQuery] = useState("");
@@ -263,7 +263,13 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
             <PickerRow
               leading={<Icon name="text.bubble" size={18} color={theme.iconMuted} />}
               title={m(msg("No project"))}
-              subtitle={m(msg("Start a task without a project"))}
+              subtitle={
+                context.scratchStatus === "unavailable"
+                  ? m(msg("Not available on this environment"))
+                  : context.scratchStatus === "pending"
+                    ? m(msg("Waiting for your environment"))
+                    : m(msg("Start a task without a project"))
+              }
               disabled={!context.scratchReady}
               onPress={() => void startScratch()}
             />

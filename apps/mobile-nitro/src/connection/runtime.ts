@@ -6,14 +6,21 @@ import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-reques
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import {
   BoundedThreadSnapshotLoader,
+  InlineWorkItemLimit,
+  MountedThreadRowLimit,
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as References from "effect/References";
+import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
 import { Platform } from "nitro-ui-core";
 
 import { RELAY_URL } from "../cloud/config.ts";
 import * as Crypto from "../platform/crypto.ts";
+import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { platformFetch } from "../platform/globals.ts";
 import { t3Platform } from "../platform/native.ts";
 import { markStartupPhase, startupTraceIsActive } from "../platform/startupTrace.ts";
@@ -161,29 +168,61 @@ export const serverConfigOptions = {
   modelCapabilityProfiles: true,
 } as const;
 
+const MOBILE_INLINE_WORK_ITEM_LIMIT = 40;
+const MOBILE_MOUNTED_THREAD_ROW_LIMIT = 600;
+// A phone has less memory to spare and reopens fewer threads within the idle TTL.
+const MOBILE_THREAD_RETENTION_LIMITS = { maxIdle: 6, maxIdleRows: 6_000 };
+
+// Paused at once: with the screen off, Android JS timers stall, so a grace timer may never fire.
+const clientForegroundChanges = Stream.callback<boolean>((queue) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      Queue.offerUnsafe(queue, currentAppState() !== "background");
+      return onAppStateChange((state) => {
+        Queue.offerUnsafe(queue, state !== "background");
+      });
+    }),
+    (remove) => Effect.sync(remove),
+  ).pipe(Effect.asVoid),
+);
+
+const layerClientForeground = Layer.succeed(ClientForeground, clientForegroundChanges);
+
+const layerSnapshotLoader = Layer.mergeAll(
+  ShellSnapshotLoader.layer,
+  BoundedThreadSnapshotLoader.layer,
+  PullRequestDiffLoader.layer,
+  ThreadHistoryController.layer,
+).pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      Layer.succeed(InlineWorkItemLimit, MOBILE_INLINE_WORK_ITEM_LIMIT),
+      Layer.succeed(MountedThreadRowLimit, MOBILE_MOUNTED_THREAD_ROW_LIMIT),
+      Layer.succeed(ThreadSnapshotDecodeYield, yieldToHostTimer),
+      Layer.succeed(ThreadRetentionLimits, MOBILE_THREAD_RETENTION_LIMITS),
+    ),
+  ),
+);
+
 const layerClientState = ClientState.layer();
 
 // Background-work leases ride on the environment connections, like apps/mobile's.
 const layerConnection = layerClientState.pipe(
-  Layer.provideMerge(
-    Layer.mergeAll(
-      BackgroundActivity.layerReporter,
-      ShellSnapshotLoader.layer,
-      BoundedThreadSnapshotLoader.layer,
-      PullRequestDiffLoader.layer,
-      ThreadHistoryController.layer,
-    ),
-  ),
+  Layer.provideMerge(Layer.mergeAll(BackgroundActivity.layerReporter, layerSnapshotLoader)),
   Layer.provideMerge(
     Connection.layerWithOptions({
       routeOrder: Platform.OS === "android" ? "saved" : "responsive",
       ...serverConfigOptions,
       directWebSocketHeaders: true,
-      pingInterval: "10 seconds",
+      pingInterval: "25 seconds",
+      backgroundPingInterval: "55 seconds",
+      directBackgroundPingInterval: "195 seconds",
       onInitialConfig: () => markStartupPhase("Initial server config decoded"),
     }),
   ),
-  Layer.provideMerge(Layer.mergeAll(layerHostWithRelay, BackgroundActivity.layerObserver)),
+  Layer.provideMerge(
+    Layer.mergeAll(layerHostWithRelay, BackgroundActivity.layerObserver, layerClientForeground),
+  ),
 );
 
 export const connectionAtomRuntime = Atom.runtime(layerConnection);

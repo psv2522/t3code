@@ -365,12 +365,12 @@ function ComposerSurface(props: { readonly radius: number; readonly children: Re
   const theme = useTheme();
   return (
     <View
+      layout={Platform.OS === "android" ? { borderWidth: 1 } : undefined}
       style={{
         cornerRadius: props.radius,
         ...(Platform.OS === "android"
           ? {
               background: theme.composerSurface,
-              borderWidth: 1,
               borderColor: theme.composerBorder,
             }
           : {
@@ -1908,22 +1908,6 @@ export const Composer = memo(function Composer(props: {
       }}
       layout={outerLayout}
     >
-      <ComposerCommandMenu
-        threadRef={props.threadRef}
-        draftKey={draftKey}
-        trigger={editable ? trigger : null}
-        atPromptStart={trigger !== null && isTriggerAtPromptStart(draft, trigger)}
-        expandsSkillText={trigger?.kind === "skill" && draft[trigger.rangeStart] === ":"}
-        hasThread={props.run !== undefined}
-        picks={picks}
-        local={local}
-        project={project}
-        cwd={cwd}
-        onEdit={menuEdit}
-        onSettle={menuSettle}
-        onExpandSkill={menuExpandSkill}
-        onAddSecret={canAddSecret ? addSecret : null}
-      />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
       {props.run?.userInput ? (
@@ -2034,6 +2018,22 @@ export const Composer = memo(function Composer(props: {
           {message}
         </Text>
       )}
+      <ComposerCommandMenu
+        threadRef={props.threadRef}
+        draftKey={draftKey}
+        trigger={editable ? trigger : null}
+        atPromptStart={trigger !== null && isTriggerAtPromptStart(draft, trigger)}
+        expandsSkillText={trigger?.kind === "skill" && draft[trigger.rangeStart] === ":"}
+        hasThread={props.run !== undefined}
+        picks={picks}
+        local={local}
+        project={project}
+        cwd={cwd}
+        onEdit={menuEdit}
+        onSettle={menuSettle}
+        onExpandSkill={menuExpandSkill}
+        onAddSecret={canAddSecret ? addSecret : null}
+      />
       <ComposerSurface radius={pillRadius}>
         {showAttachmentStrip ? (
           <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}>

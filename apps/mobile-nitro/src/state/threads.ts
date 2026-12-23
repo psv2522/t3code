@@ -320,6 +320,13 @@ export function releaseSavedModelPick(ref: ThreadRef, saved: ModelSelection) {
   );
 }
 
+/** Lets the thread's mode show again once a send applied this pick, so later changes elsewhere hold. */
+export function releaseSavedRuntimeModePick(ref: ThreadRef, runtimeMode: RuntimeMode) {
+  updateComposerSettings(ref, ({ runtimeMode: current, ...rest }) =>
+    current === runtimeMode ? rest : { ...rest, ...(current ? { runtimeMode: current } : {}) },
+  );
+}
+
 // A successful answer may have steered a running turn instead of consuming the pick.
 // Wait for its commit in the live shell, even if the user has left the thread.
 export function reconcileAnswerModel(ref: ThreadRef, pick: ModelSelection, sequence: number) {

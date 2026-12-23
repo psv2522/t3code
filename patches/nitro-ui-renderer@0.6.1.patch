@@ -3778,6 +3778,18 @@ index 0b230f0fe6b88ff2fae3830f334e3affc6bf7723..07c9100e590bc06f677b1c1b80ed9672
      if (!nativeView.isAttachedToWindow) return
      val value = rootState.safeAreaInsets
      val previous = lastSafeAreaInsets
+diff --git a/android/src/main/java/com/margelo/nitro/renderer/MaskedViewGroup.kt b/android/src/main/java/com/margelo/nitro/renderer/MaskedViewGroup.kt
+index 63f5b99dcf6e8a2879300af3d899b5cabfd8eb4e..f9aac21510e9003959895347a3c40a51af917539 100644
+--- a/android/src/main/java/com/margelo/nitro/renderer/MaskedViewGroup.kt
++++ b/android/src/main/java/com/margelo/nitro/renderer/MaskedViewGroup.kt
+@@ -12,6 +12,7 @@ class MaskedViewGroup(context: Context) : NitroViewGroup(context) {
+ 
+   init {
+     maskPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
++    setWillNotDraw(false)
+   }
+ 
+   override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
 diff --git a/android/src/main/java/com/margelo/nitro/renderer/NativeTextInputView.kt b/android/src/main/java/com/margelo/nitro/renderer/NativeTextInputView.kt
 index dddd9caf2c9c9981fb8ea73f9e1edef44eea9aa6..d8c38197b2acc30fcdbbdb1052c40fe97846a4f4 100644
 --- a/android/src/main/java/com/margelo/nitro/renderer/NativeTextInputView.kt
@@ -3879,10 +3891,18 @@ index dddd9caf2c9c9981fb8ea73f9e1edef44eea9aa6..d8c38197b2acc30fcdbbdb1052c40fe9
  
    val markedRange: TextRange?
 diff --git a/android/src/main/java/com/margelo/nitro/renderer/NitroViewGroup.kt b/android/src/main/java/com/margelo/nitro/renderer/NitroViewGroup.kt
-index 1fdd6db1f29c8de284a8b6a234690ba7922e2989..63141b2e9c039e45c2d4406aa65458eb96c9c33d 100644
+index 1fdd6db1f29c8de284a8b6a234690ba7922e2989..a5a9f9596d94bc6fb10c21645ae875e916540f8a 100644
 --- a/android/src/main/java/com/margelo/nitro/renderer/NitroViewGroup.kt
 +++ b/android/src/main/java/com/margelo/nitro/renderer/NitroViewGroup.kt
-@@ -172,7 +172,13 @@ open class NitroViewGroup(context: Context) : ViewGroup(context), GestureHost {
+@@ -25,6 +25,7 @@ open class NitroViewGroup(context: Context) : ViewGroup(context), GestureHost {
+       if (shadows?.matches(options, useRenderEffectForOutsets) == true) return
+       shadows = BoxShadowRenderer(options, useRenderEffectForOutsets)
+       paintAlpha = (alpha * 255).toInt()
++      setWillNotDraw(false)
+     }
+     val state = tag as ViewState
+     state.updateClipping()
+@@ -172,7 +173,13 @@ open class NitroViewGroup(context: Context) : ViewGroup(context), GestureHost {
      }
    }
  

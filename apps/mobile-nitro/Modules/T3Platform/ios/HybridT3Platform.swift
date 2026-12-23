@@ -435,6 +435,20 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func openAndroidLiveUpdateSettings() throws -> Bool { false }
 
+  func setAndroidLocalUpdatesEnabled(enabled: Bool, scheme: String) throws {}
+
+  func showAndroidLocalActivity(scheme: String, data: Dictionary<String, String>) throws {}
+
+  func startAndroidBackgroundWatch() throws -> Bool { false }
+
+  func stopAndroidBackgroundWatch() throws {}
+
+  func setAndroidBackgroundWatchTickListener(listener: (any Callback<(), Void>)?) throws {}
+
+  func isAndroidIgnoringBatteryOptimizations() throws -> Bool { false }
+
+  func requestAndroidIgnoreBatteryOptimizations() throws -> Bool { false }
+
   func getIncomingSharePayloads() throws -> [IncomingSharePayload] {
     T3AppGroupStore.getIncomingSharePayloads()
   }

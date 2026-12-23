@@ -1,6 +1,8 @@
 import type { Wakeups } from "@t3tools/client-runtime/connection";
 
 export const NITRO_LONG_BACKGROUND_AFTER_MS = 10_000;
+export const ANDROID_BACKGROUND_PAUSE_AFTER_MS = 30_000;
+export const ANDROID_BACKGROUND_RECONNECT_AFTER_MS = 60_000;
 /** A process that becomes active this soon after it started is launching, not returning. */
 export const NITRO_LAUNCH_ACTIVATION_WITHIN_MS = 5_000;
 
@@ -21,6 +23,9 @@ export function resolveNitroApplicationActiveWakeup(input: {
   readonly nowMs: number;
   /** When the process started, until its first activation; `null` after that. */
   readonly launchedAtMs?: number | null;
+  readonly os?: "ios" | "android";
+  /** Android's background watch kept the socket open and serviced the whole time. */
+  readonly watchedThroughBackground?: boolean;
 }): NitroApplicationActiveWakeup | null {
   // A launch starts in `background` and has nothing to check yet: its connections are just
   // opening. A process the system started in the background and showed later is a return.
@@ -30,18 +35,24 @@ export function resolveNitroApplicationActiveWakeup(input: {
   ) {
     return null;
   }
+  const longBackgroundAfterMs =
+    input.os === "android" ? ANDROID_BACKGROUND_RECONNECT_AFTER_MS : NITRO_LONG_BACKGROUND_AFTER_MS;
   if (
     input.nativeBackgroundDurationMs !== undefined &&
     Number.isFinite(input.nativeBackgroundDurationMs) &&
     input.nativeBackgroundDurationMs >= 0
   ) {
-    return input.nativeBackgroundDurationMs >= NITRO_LONG_BACKGROUND_AFTER_MS
+    // A watched socket kept receiving, so its data is current: probe it instead of
+    // replacing a healthy socket on unlock.
+    if (input.watchedThroughBackground) return "application-active-probe";
+    return input.nativeBackgroundDurationMs >= longBackgroundAfterMs
       ? "application-active-long"
       : "application-active-probe";
   }
   // iOS goes inactive without suspending for Control Center, alerts, and the app switcher.
   if (input.fallbackBackgroundedAtMs === null) return null;
-  return input.nowMs - input.fallbackBackgroundedAtMs >= NITRO_LONG_BACKGROUND_AFTER_MS
+  if (input.watchedThroughBackground) return "application-active-probe";
+  return input.nowMs - input.fallbackBackgroundedAtMs >= longBackgroundAfterMs
     ? "application-active-long"
     : "application-active-probe";
 }

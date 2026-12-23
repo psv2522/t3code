@@ -140,6 +140,8 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly terminalId?: string;
+    /** A draft has no saved thread to resolve its project from. */
+    readonly draftProjectId?: ProjectId;
   };
   /** apps/mobile's TerminalContextSheet: picks lines of captured output to attach to the draft. */
   ThreadTerminalOutput: {
