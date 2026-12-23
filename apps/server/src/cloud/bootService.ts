@@ -27,6 +27,7 @@ import {
   publishServiceLauncher,
   restoreMarkerPath,
   serviceLauncherDir,
+  serviceLauncherIsCurrent,
   serviceLauncherIsRunning,
   serviceLauncherLockPath,
   serviceTaskName,
@@ -554,7 +555,8 @@ function launchdManager(input: {
       },
     ],
     finalize: [],
-    // TCC keys the launch agent's privacy grants to its program path, so it must not change.
+    // TCC keys the launch agent's privacy grants to its program path, or to the bundle identifier
+    // when the program is in a signed bundle, so the path must not change.
     launcherDir: serviceLauncherDir(input.baseDir),
   };
 }
@@ -1291,7 +1293,6 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       installBinDir || serviceUnitEnvironmentValueOf(unit, "T3CODE_INSTALL_BIN_DIR");
     return effectiveInstallBinDir ? { ...plan, installBinDir: effectiveInstallBinDir } : plan;
   };
-  // `__service-launcher` loads only Node built-ins, so the executable alone is the launcher.
   const publishLauncher = Effect.tryPromise({
     try: () =>
       publishServiceLauncher(launcherPaths.versionDir, runtimePaths.entryPath, input.cliVersion),
@@ -1963,7 +1964,15 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     const [unit, runtimeIsCurrent, launcherIsCurrent, stateText] = yield* Effect.all([
       readUnit(),
       runtimeCurrent(runtimePaths),
-      runtimeCurrent(launcherPaths),
+      manager.launcherDir === undefined
+        ? Effect.succeed(true)
+        : Effect.promise(() =>
+            serviceLauncherIsCurrent(
+              launcherPaths.versionDir,
+              runtimePaths.entryPath,
+              input.cliVersion,
+            ),
+          ),
       fs.readFileString(statePath).pipe(Effect.option),
     ]);
     const state = Option.isSome(stateText) ? parseServiceState(stateText.value) : undefined;

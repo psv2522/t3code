@@ -815,7 +815,6 @@ export const recordPinnedRuntimeLauncher = Effect.fn("cloud.pinned_runtime.recor
   },
 );
 
-/** Whether `candidate` is a version's own executable, `<versionsDir>/<version>/t3[.exe]`. */
 export function isVersionExecutable(
   path: Path.Path,
   versionsDir: string,
@@ -824,10 +823,16 @@ export function isVersionExecutable(
   const relative = path.relative(versionsDir, path.resolve(candidate));
   // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`. Split on
   // the host separator only: on POSIX a backslash is part of a filename.
-  const [version, executable, ...rest] = relative.split(path.sep);
+  const [version, ...rest] = relative.split(path.sep);
+  const executable = rest.pop();
+  const bundled =
+    rest.length === 3 &&
+    /^T3 Code Service\.app$/i.test(rest[0]!) &&
+    rest[1] === "Contents" &&
+    rest[2] === "MacOS";
   return (
     !path.isAbsolute(relative) &&
-    rest.length === 0 &&
+    (rest.length === 0 || bundled) &&
     !!version &&
     !version.startsWith("..") &&
     !version.includes("\\") &&
@@ -881,7 +886,10 @@ export const findPosixLaunchers = Effect.fn("cloud.pinned_runtime.find_posix_lau
       fs.realPath(file).pipe(Effect.orElseSucceed(() => undefined));
     const realVersionsDir = yield* realPath(input.versionsDir);
     const linkTarget = yield* fs.readLink(input.launchedAs).pipe(Effect.option);
-    if (Option.isSome(linkTarget)) {
+    if (
+      Option.isSome(linkTarget) &&
+      !isVersionExecutable(path, input.versionsDir, input.launchedAs)
+    ) {
       const resolved = path.resolve(path.dirname(input.launchedAs), linkTarget.value);
       // The link and the T3 home may name the same directory through different symlinks.
       const realDir = yield* realPath(path.dirname(resolved));
@@ -1012,14 +1020,16 @@ const shellLauncherTargets = Effect.fn("cloud.pinned_runtime.shell_launcher_targ
         ? resolved
         : yield* fs.realPath(scriptTarget).pipe(Effect.orElseSucceed(() => scriptTarget));
     // A runtime's own entry, on the macOS service PATH or recorded by an earlier prune, is no launcher.
-    // It is named as `versions/<version>/t3`, and neither it nor its directory is a link.
     const entryDir = path.dirname(path.resolve(launcher));
-    const parent = path.dirname(entryDir);
+    const parent = yield* fs
+      .realPath(path.dirname(entryDir))
+      .pipe(Effect.orElseSucceed(() => path.dirname(entryDir)));
     if (
       platform !== "win32" &&
       scriptTarget === undefined &&
       (parent === versionsDir || parent === realVersionsDir) &&
-      target === path.join(realVersionsDir, path.basename(entryDir), path.basename(launcher))
+      isVersionExecutable(path, realVersionsDir, target) &&
+      launcherOwnsVersionsDir(path, path.join(realVersionsDir, path.basename(entryDir)), target)
     ) {
       continue;
     }
