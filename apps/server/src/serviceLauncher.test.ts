@@ -24,6 +24,7 @@ import {
   databaseBackupBlocker,
   Launcher,
   main,
+  publishServiceLauncher,
   readServiceEnvironment,
   readServiceState,
   registerServiceTask,
@@ -79,6 +80,32 @@ const writeFakeRuntime = (
     yield* fs.writeFileString(
       path.join(versionDir, ".install-complete"),
       `${path.basename(versionDir)}\n`,
+    );
+    return entryPath;
+  });
+
+/** The layout scripts/p2code-cli-bundle.py gives a macOS runtime. */
+const writeFakeBundledRuntime = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  versionDir: string,
+  childSource = "",
+) =>
+  Effect.gen(function* () {
+    const entryPath = yield* writeFakeRuntime(fs, path, versionDir, childSource);
+    const contents = path.join(versionDir, "T3 Code Service.app", "Contents");
+    for (const directory of ["MacOS", "Resources/client", "_CodeSignature"]) {
+      yield* fs.makeDirectory(path.join(contents, directory), { recursive: true });
+    }
+    yield* fs.rename(entryPath, path.join(contents, "MacOS", "t3"));
+    yield* fs.symlink("T3 Code Service.app/Contents/MacOS/t3", entryPath);
+    yield* fs.symlink("../Resources/client", path.join(contents, "MacOS", "client"));
+    const version = path.basename(versionDir);
+    yield* fs.writeFileString(path.join(contents, "Resources", "client", "index.html"), version);
+    yield* fs.writeFileString(path.join(contents, "Info.plist"), `plist ${version}`);
+    yield* fs.writeFileString(
+      path.join(contents, "_CodeSignature", "CodeResources"),
+      `seal ${version}`,
     );
     return entryPath;
   });
@@ -544,6 +571,136 @@ process.exit(0);
 
       assert.isTrue(yield* fs.exists(path.join(versionDir("1.0.0"), "started")));
       assert.isFalse(yield* fs.exists(path.join(versionDir("1.1.0"), "started")));
+    }),
+  );
+
+  it.effect("publishes a bundled runtime whole and swaps it without touching the running one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-bundle-" });
+      const versionDir = (version: string) => path.join(root, "runtime", "versions", version);
+      const launcherDir = path.join(root, "runtime", "launcher");
+      const program = path.join(launcherDir, "t3");
+      const publish = (entryPath: string, version: string) =>
+        Effect.promise(() => publishServiceLauncher(launcherDir, entryPath, version));
+      const publishedContents = Effect.gen(function* () {
+        const executable = yield* fs.realPath(program);
+        const contents = path.dirname(path.dirname(executable));
+        assert.isTrue(executable.startsWith(`${yield* fs.realPath(launcherDir)}${path.sep}`));
+        assert.isTrue(contents.endsWith(path.join("T3 Code Service.app", "Contents")));
+        return contents;
+      });
+      const assertWhole = (contents: string, version: string) =>
+        Effect.gen(function* () {
+          assert.equal(
+            yield* fs.readFileString(path.join(contents, "Info.plist")),
+            `plist ${version}`,
+          );
+          assert.equal(
+            yield* fs.readFileString(path.join(contents, "_CodeSignature", "CodeResources")),
+            `seal ${version}`,
+          );
+          assert.equal(
+            yield* fs.readLink(path.join(contents, "MacOS", "client")),
+            "../Resources/client",
+          );
+          assert.equal(
+            yield* fs.readFileString(path.join(contents, "MacOS", "client", "index.html")),
+            version,
+          );
+        });
+      const marker = fs.readFileString(path.join(launcherDir, ".install-complete"));
+
+      const bare = yield* writeFakeRuntime(fs, path, versionDir("1.0.0"), "");
+      yield* publish(bare, "1.0.0");
+      assert.isTrue(NodeFS.lstatSync(program).isFile());
+      assert.equal(yield* fs.readFileString(program), yield* fs.readFileString(bare));
+
+      yield* publish(yield* writeFakeBundledRuntime(fs, path, versionDir("1.1.0")), "1.1.0");
+      const running = yield* publishedContents;
+      yield* assertWhole(running, "1.1.0");
+      assert.equal(yield* marker, "1.1.0\n");
+
+      yield* publish(yield* writeFakeBundledRuntime(fs, path, versionDir("1.2.0")), "1.2.0");
+      const replacement = yield* publishedContents;
+      assert.notEqual(replacement, running);
+      yield* assertWhole(replacement, "1.2.0");
+      yield* assertWhole(running, "1.1.0");
+      assert.equal(yield* marker, "1.2.0\n");
+
+      const broken = yield* writeFakeBundledRuntime(fs, path, versionDir("1.3.0"));
+      yield* fs.chmod(path.join(path.dirname(yield* fs.realPath(broken)), "../Info.plist"), 0);
+      yield* Effect.promise(() =>
+        expect(publishServiceLauncher(launcherDir, broken, "1.3.0")).rejects.toThrow("EACCES"),
+      );
+      assert.equal(yield* publishedContents, replacement);
+      assert.equal(yield* marker, "1.2.0\n");
+      assert.lengthOf(
+        (yield* fs.readDirectory(launcherDir)).filter((name) => /^(bundle-|\.staging-)/.test(name)),
+        2,
+      );
+    }),
+  );
+
+  it.effect("repairs a bare launcher copy of a bundled runtime at the same version, once", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-repair-" });
+      const versionDir = path.join(root, "runtime", "versions", "1.0.0");
+      const launcherDir = path.join(root, "runtime", "launcher");
+      const started = path.join(root, "started");
+      const entryPath = yield* writeFakeBundledRuntime(
+        fs,
+        path,
+        versionDir,
+        `require("node:fs").writeFileSync(${JSON.stringify(started)}, ""); process.exit(0);\n`,
+      );
+      yield* Effect.promise(() =>
+        writeServiceState(path.join(root, "runtime", "service-state.json"), {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      const plistPath = path.join(root, "Library", "LaunchAgents", "t3code.plist");
+      const plist = renderBootServicePlist(
+        {
+          ...unitPlan(root, "1.0.0"),
+          program: [`${launcherDir}/t3`, "__service-launcher"],
+        },
+        { homeDir: root, environmentPath: "/usr/bin" },
+      );
+      yield* fs.makeDirectory(path.dirname(plistPath), { recursive: true });
+      yield* fs.writeFileString(plistPath, plist);
+      const abandoned = path.join(launcherDir, "bundle-old");
+      const foreign = path.join(launcherDir, "T3 Code Service.app");
+      yield* fs.makeDirectory(abandoned, { recursive: true });
+      yield* fs.makeDirectory(foreign);
+      yield* fs.copyFile(entryPath, path.join(launcherDir, "t3"));
+      yield* fs.writeFileString(path.join(launcherDir, ".install-complete"), "1.0.0\n");
+      const start = Effect.promise(async () => {
+        vi.stubEnv("HOME", root);
+        vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
+        return runLauncher(root).then(
+          () => "exited for launchd to restart it",
+          (cause: unknown) => String(cause),
+        );
+      });
+
+      assert.equal(yield* start, "exited for launchd to restart it");
+      assert.isFalse(yield* fs.exists(started));
+      const repaired = yield* fs.realPath(path.join(launcherDir, "t3"));
+      assert.isTrue(
+        yield* fs.exists(path.join(path.dirname(path.dirname(repaired)), "Info.plist")),
+      );
+      assert.isFalse(yield* fs.exists(abandoned));
+      assert.isTrue(yield* fs.exists(foreign));
+
+      assert.include(yield* start, "Active child exited unexpectedly (0)");
+      assert.isTrue(yield* fs.exists(started));
+      assert.equal(yield* fs.realPath(path.join(launcherDir, "t3")), repaired);
+      assert.equal(yield* fs.readFileString(plistPath), plist);
     }),
   );
 
