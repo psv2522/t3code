@@ -1148,6 +1148,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
+    if (item.kind === "snapshot-required") return;
     yield* applyEventsLocked([item], false);
   });
 
@@ -1170,7 +1171,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.gen(function* () {
         let completes = false;
         for (const [input, item] of received) {
-          if (input !== attempt) continue;
+          if (input !== attempt || item.kind === "snapshot-required") continue;
           catchUp.push(item);
           if (item.kind === "synchronized") {
             completes = true;
@@ -1741,6 +1742,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // A stream defect parks the subscription until something resubscribes it.
   const resubscribes = yield* Queue.unbounded<void>();
+  // The server refused a socket snapshot for a resume; the next attempt reloads over HTTP.
+  const httpSnapshotRequired = yield* Ref.make(false);
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
@@ -1803,7 +1806,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           !(yield* Ref.getAndSet(socketOpenTried, true));
         yield* Ref.set(socketOnlyOpen, socketOnly);
 
-        if (Option.isNone(current.data) && !socketOnly) {
+        const reloadOverHttp =
+          !recheckDeletion && (yield* Ref.getAndSet(httpSnapshotRequired, false));
+        if ((Option.isNone(current.data) && !socketOnly) || reloadOverHttp) {
           const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
             Effect.flatMap(
               Option.match({
@@ -1866,6 +1871,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             }
             case "unavailable": {
               if (recheckDeletion) return yield* Effect.never;
+              // Without HTTP, a refused resume must take the socket snapshot instead.
+              if (reloadOverHttp) yield* Ref.set(forceSnapshot, true);
               break;
             }
           }
@@ -1885,6 +1892,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               threadId,
               ...(canResume ? { afterSequence: sequence } : {}),
               ...(canResume && eventLogId !== undefined ? { eventLogId } : {}),
+              // A cursor from the HTTP snapshot just loaded takes the socket snapshot, so a refusal cannot loop.
+              ...(canResume && !reloadOverHttp ? { httpSnapshotFallback: true as const } : {}),
               requestCompletionMarker: true as const,
               ...(acceptBoundedSnapshot
                 ? {
@@ -1895,6 +1904,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     acceptCompactIds: true as const,
                     acceptPrunedOffWindowMessages: true as const,
                     ...(historyGap ? { acceptHistoryGap: true as const } : {}),
+                    ...(inlineWorkItemLimit === undefined ? {} : { inlineWorkItemLimit }),
                   }
                 : {}),
               acceptDedupedBodies: true as const,

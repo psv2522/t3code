@@ -29,7 +29,9 @@ import {
   dedupeShellEnrichment,
   diffThreadShell,
   guardShellChains,
+  COUNTER_ONLY_SHELL_REFRESH_MS,
   loadSubscriberShellSnapshot,
+  makeTokenStreamGate,
   omitIdleSubagentShells,
   omitOlderSettledShells,
   shellStreamItemFromEnrichmentRefresh,
@@ -1380,4 +1382,179 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "throttles unchanged/updatedAt-only deltas to 60s while backgrounded but emits status changes and acks immediately",
+    () =>
+      Effect.gen(function* () {
+        const base = fullShell("bg");
+        const updatedAtOnly1 = fullShell("bg", { updatedAt: at(10_000) });
+        const updatedAtOnly2 = fullShell("bg", { updatedAt: at(59_999) });
+        const updatedAtFloor = fullShell("bg", { updatedAt: at(60_000) });
+        const statusChanged = fullShell("bg", {
+          updatedAt: at(61_000),
+          status: "completed",
+        });
+        const emitted = yield* runWithOptions(
+          [
+            {
+              kind: "snapshot",
+              snapshot: { ...emptyShellSnapshot, snapshotSequence: 1, threads: [base] },
+            },
+            { advanceMs: 10_000 },
+            { kind: "thread.updated", sequence: 2, location: "active", thread: updatedAtOnly1 },
+            { advanceMs: BACKGROUND_UNCHANGED_THREAD_SHELL_RESEND_MS - 10_001 },
+            { kind: "thread.updated", sequence: 3, location: "active", thread: updatedAtOnly2 },
+            { advanceMs: 1 },
+            { kind: "thread.updated", sequence: 4, location: "active", thread: updatedAtFloor },
+            { advanceMs: 1_000 },
+            { kind: "thread.updated", sequence: 5, location: "active", thread: statusChanged },
+            {
+              kind: "thread.updated",
+              sequence: 6,
+              location: "active",
+              thread: statusChanged,
+              acknowledgesCommand: true,
+            } as OrchestrationV2ShellStreamItem,
+          ],
+          { acceptShellDeltas: true, isBackground: () => true },
+        );
+
+        expect(emitted).toEqual([
+          {
+            kind: "snapshot",
+            snapshot: { ...emptyShellSnapshot, snapshotSequence: 1, threads: [base] },
+          },
+          {
+            kind: "thread.patched",
+            sequence: 4,
+            location: "active",
+            threadId: base.id,
+            patch: { updatedAt: at(60_000) },
+          },
+          {
+            kind: "thread.patched",
+            sequence: 5,
+            location: "active",
+            threadId: base.id,
+            patch: { updatedAt: at(61_000), status: "completed" },
+          },
+          { kind: "cursor", sequence: 6 },
+        ]);
+      }),
+  );
+});
+
+describe("token stream gate", () => {
+  const thread = ThreadId.make("streaming");
+  const stored = (sequence: number, type: string, payload: object): ApplicationStoredEvent =>
+    ({ sequence, event: { threadId: thread, type, payload } }) as ApplicationStoredEvent;
+  const token = (sequence: number, id = "m1") =>
+    stored(sequence, "message.updated", { id, role: "assistant", streaming: true });
+  const threadShell = (archivedAt: unknown = null) =>
+    ({ id: thread, archivedAt }) as unknown as OrchestrationV2ThreadShell;
+  const coalesced = (events: ReadonlyArray<ApplicationStoredEvent>) =>
+    coalesceShellApplicationEvents(events.map(toShellApplicationEvent)) as ReadonlyArray<
+      Extract<ReturnType<typeof toShellApplicationEvent>, { readonly event: unknown }>
+    >;
+
+  it("tags only token updates and keeps the tag only when every coalesced event has one", () => {
+    expect(coalesced([token(1)])[0]?.tokenStreams).toEqual(["message:m1"]);
+    expect(
+      coalesced([
+        token(1),
+        stored(2, "turn-item.updated", { id: "r1", type: "reasoning", streaming: true }),
+        token(3),
+      ])[0]?.tokenStreams,
+    ).toEqual(["message:m1", "item:r1"]);
+    expect(
+      coalesced([
+        token(1),
+        stored(2, "turn-item.updated", { id: "c1", type: "command_execution" }),
+      ])[0],
+    ).toMatchObject({ tokenStreams: ["message:m1"], counterOnly: true });
+    expect(
+      coalesced([
+        stored(1, "turn-item.updated", { id: "c1", type: "command_execution" }),
+        stored(2, "run.updated", {}),
+      ])[0],
+    ).not.toHaveProperty("counterOnly");
+    expect(
+      coalesced([token(1), stored(2, "message.updated", { id: "m1", streaming: false })])[0],
+    ).not.toHaveProperty("tokenStreams");
+    expect(
+      coalesced([stored(1, "message.updated", { id: "u1", role: "user", streaming: true })])[0],
+    ).not.toHaveProperty("tokenStreams");
+    expect(
+      coalesced([
+        stored(1, "turn-item.updated", { id: "a", type: "assistant_message", streaming: false }),
+      ])[0],
+    ).not.toHaveProperty("tokenStreams");
+  });
+
+  it("answers from the held shell only after a read counted the streaming message", () => {
+    const gate = makeTokenStreamGate();
+    const [first] = coalesced([token(1)]);
+    expect(gate.shellFor(first!, 0)).toBeUndefined();
+    const shell = threadShell();
+    gate.record(first!, shell, 0);
+    const [next] = coalesced([token(2)]);
+    expect(gate.shellFor(next!, 0)).toBe(shell);
+    const [other] = coalesced([token(3, "m2")]);
+    expect(gate.shellFor(other!, 0)).toBeUndefined();
+    const [plain] = coalesced([stored(4, "run.updated", {})]);
+    expect(gate.shellFor(plain!, 0)).toBeUndefined();
+  });
+
+  it("throttles counter-only tool updates to the refresh window", () => {
+    const gate = makeTokenStreamGate();
+    const tool = (sequence: number) =>
+      coalesced([
+        stored(sequence, "turn-item.updated", { id: `c${sequence}`, type: "file_change" }),
+      ])[0]!;
+    expect(gate.shellFor(tool(1), 0)).toBeUndefined();
+    const shell = threadShell();
+    gate.record(tool(1), shell, 0);
+    expect(gate.shellFor(tool(2), 1_000)).toBe(shell);
+    gate.record(tool(2), shell, 1_000);
+    expect(gate.shellFor(tool(3), COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
+    gate.record(tool(3), { ...shell, blockedOnThreadWait: true }, COUNTER_ONLY_SHELL_REFRESH_MS);
+    expect(gate.shellFor(tool(4), COUNTER_ONLY_SHELL_REFRESH_MS + 1)).toBeUndefined();
+  });
+
+  it("extends counter-only tool throttling to 60s while backgrounded without delaying wait/status changes", () => {
+    let background = true;
+    const gate = makeTokenStreamGate({ isBackground: () => background });
+    const tool = (sequence: number) =>
+      coalesced([
+        stored(sequence, "turn-item.updated", { id: `c${sequence}`, type: "file_change" }),
+      ])[0]!;
+    const shell = threadShell();
+    gate.record(tool(1), shell, 0);
+    // Past foreground 3s window but within 60s background window: still gated.
+    expect(gate.shellFor(tool(2), COUNTER_ONLY_SHELL_REFRESH_MS + 1_000)).toBe(shell);
+    expect(gate.shellFor(tool(3), BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS - 1)).toBe(shell);
+    // At 60s background window: refreshes.
+    expect(gate.shellFor(tool(4), BACKGROUND_COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
+    // Non-counter-only status/phase changes always bypass the gate immediately.
+    expect(gate.shellFor(coalesced([stored(5, "run.updated", {})])[0]!, 1_000)).toBeUndefined();
+    // Blocking thread waits always bypass the gate immediately even while backgrounded.
+    gate.record(tool(6), { ...shell, blockedOnThreadWait: true }, 0);
+    expect(gate.shellFor(tool(7), 1_000)).toBeUndefined();
+    // Returning to foreground restores the 3s window immediately.
+    gate.record(tool(8), shell, 0);
+    background = false;
+    expect(gate.shellFor(tool(9), COUNTER_ONLY_SHELL_REFRESH_MS)).toBeUndefined();
+  });
+
+  it("forgets an archived or removed thread's shell", () => {
+    const gate = makeTokenStreamGate();
+    const [first] = coalesced([token(1)]);
+    gate.record(first!, threadShell(), 0);
+    gate.record(first!, threadShell("2026-01-01"), 0);
+    expect(gate.shellFor(coalesced([token(2)])[0]!, 0)).toBeUndefined();
+    gate.record(first!, threadShell(), 0);
+    gate.record(first!, null, 0);
+    expect(gate.shellFor(coalesced([token(3)])[0]!, 0)).toBeUndefined();
+  });
 });
