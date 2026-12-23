@@ -22,7 +22,7 @@ import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { workspaceConnections } from "../../state/threadList.ts";
-import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
+import { environmentProjects, steadyNavigationThreadShellsAtom } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 
 const NO_RESULT = Atom.make(AsyncResult.initial<never>()).pipe(
@@ -38,6 +38,7 @@ export const newChatTargetsAtom = Atom.make((get) =>
             environmentId: environment.environmentId,
             label: environment.environmentLabel,
             connected: environment.connectionState === "connected",
+            unsupported: environment.connectionState === "unsupported",
             pinned: environment.isPinned,
           },
         ]
@@ -110,7 +111,7 @@ export function useNewChatContext(draft: NewChatDraft) {
   const projects = environmentAllProjects.filter(
     (project) => !isScratchProject(project, config?.scratchWorkspaceRoot),
   );
-  const threads = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);
+  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const fallbackProject = newChatFallbackProject({
     environmentId,
     projects,
@@ -146,8 +147,17 @@ export function useNewChatContext(draft: NewChatDraft) {
             (ref) => ref.environmentId === project.environmentId && ref.projectId === project.id,
           ),
         )?.title ?? project.title);
-  const scratchOffered = (config?.scratchWorkspaceRoot ?? null) !== null;
-  const scratchReady = scratchOffered && target?.connected === true;
+  // Any environment that can answer reserves the row so the list never shifts.
+  const scratchOffered = target !== null && !target.unsupported;
+  const scratchStatus: "ready" | "pending" | "unavailable" =
+    target === null || target.unsupported
+      ? "unavailable"
+      : target.connected && config !== null
+        ? (config.scratchWorkspaceRoot ?? null) !== null
+          ? "ready"
+          : "unavailable"
+        : "pending";
+  const scratchReady = scratchStatus === "ready";
 
   const branchesResult = useAtomValue(
     environmentId !== null && project !== null && !isScratchDraft && project.workspaceRoot !== ""
@@ -187,6 +197,7 @@ export function useNewChatContext(draft: NewChatDraft) {
     config,
     projects,
     scratchOffered,
+    scratchStatus,
     scratchReady,
     isScratchDraft,
     fallbackProject,

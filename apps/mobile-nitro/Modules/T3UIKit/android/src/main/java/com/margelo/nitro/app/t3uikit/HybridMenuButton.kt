@@ -1,5 +1,6 @@
 package com.margelo.nitro.app.t3uikit
 
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import com.margelo.nitro.core.Callback
@@ -35,10 +36,13 @@ private constructor(
     onPressListener = listener
   }
 
+  private var touchRawX = -1f
+
   private fun showPopup() {
     val sections = filterMenuSections(items.toList())
     val view = nativeState.view
-    val menu = T3Menu.show(view, sections, onDismiss = { feedback.open = false }) { id ->
+    val gravity = if (touchRawX > view.resources.displayMetrics.widthPixels / 2f) Gravity.END else Gravity.START
+    val menu = T3Menu.show(view, sections, gravity = gravity, onDismiss = { feedback.open = false }) { id ->
       onSelectListener?.callAndForget(id)
     }
     if (menu != null) feedback.open = true
@@ -72,7 +76,10 @@ private constructor(
     // JavaScript shares the main thread, so a busy app can take the release before Android's
     // long-press timer. The touch's own times still tell a hold from a tap.
     view.setOnTouchListener { _, event ->
-      if (event.actionMasked == MotionEvent.ACTION_DOWN) longPressed = false
+      if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+        longPressed = false
+        touchRawX = event.rawX
+      }
       val lateHold =
         event.actionMasked == MotionEvent.ACTION_UP &&
           opensOnLongPress &&

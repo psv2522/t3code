@@ -3,6 +3,7 @@ import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import {
   isReasoningSelect,
   selectableProviderOptionChoices,
+  selectableProviderOptionToggles,
 } from "@t3tools/client-runtime/model-traits";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
@@ -54,6 +55,7 @@ import {
   defaultNewThreadRuntimeMode,
   newChatDraftAtom,
 } from "../../state/newChat.ts";
+import { preferencesAtom } from "../../state/preferences.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import {
   type ComposerSettings,
@@ -215,6 +217,7 @@ type PickerActions = {
 
 type OptionsState = {
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
+  readonly showHighestReasoningEfforts: boolean;
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModes: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }>;
@@ -527,8 +530,13 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
   const runtimeTitle = m(msg({ context: "agent permission mode setting" })`Runtime`);
 
   const rows: Array<{ readonly key: string; readonly node: ReactNode }> = [];
-  for (const item of state.descriptors) {
-    if (item.type === "select" && item.options.length > 0) {
+  for (const item of selectableProviderOptionToggles(
+    state.descriptors,
+    state.showHighestReasoningEfforts,
+  )) {
+    if (item.type === "select") {
+      const choices = selectableProviderOptionChoices(item, state.showHighestReasoningEfforts);
+      if (choices.length === 0) continue;
       const selectedValue = getProviderOptionCurrentValue(item, state.selection) as
         | string
         | undefined;
@@ -540,7 +548,7 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
           <OptionMenuRow
             label={item.label}
             value={valueLabel}
-            items={selectableProviderOptionChoices(item).map((option) => ({
+            items={choices.map((option) => ({
               id: option.id,
               title: option.label,
               on: option.id === selectedValue,
@@ -658,6 +666,8 @@ function ModelPickerContent() {
   const bottomInset = useBottomInset();
   const sheetSize = useViewControllerSize(useRootContext());
   const target = useAtomValue(targetAtom);
+  const showHighestReasoningEfforts =
+    useAtomValue(preferencesAtom).showHighestReasoningEfforts !== false;
   const query = useAtomValue(queryAtom);
   const expandedLegacy = useAtomValue(expandedLegacyAtom);
   const railChoice = useAtomValue(railAtom);
@@ -850,6 +860,7 @@ function ModelPickerContent() {
   const optionsSignature = [
     current?.key ?? "",
     currentInVisibleRail ? "1" : "0",
+    showHighestReasoningEfforts ? "1" : "0",
     runtimeMode,
     runtimeModes.map((choice) => choice.mode).join(","),
     descriptors
@@ -861,6 +872,7 @@ function ModelPickerContent() {
 
   const optionsState: OptionsState = {
     descriptors,
+    showHighestReasoningEfforts,
     selection,
     runtimeMode,
     runtimeModes,

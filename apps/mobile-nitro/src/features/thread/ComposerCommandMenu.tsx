@@ -77,7 +77,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import { Platform } from "nitro-ui-core";
-import { LiquidGlassView } from "nitro-ui-glass";
+import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { openModelPicker, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
@@ -117,6 +117,7 @@ const PATH_SEARCH_DEBOUNCE_MS = 200;
 const PATH_SEARCH_LIMIT = 20;
 const PULL_REQUEST_SEARCH_DEBOUNCE_MS = 180;
 const MAX_LIST_HEIGHT = 180;
+const glassSupported = Platform.OS === "ios" && isLiquidGlassSupported;
 
 type CommandItem =
   | {
@@ -1009,13 +1010,11 @@ function MenuPopover(props: {
     <View
       style={{
         cornerRadius: 16,
-        ...(Platform.OS === "android"
-          ? { background: theme.glassFallback, borderWidth: 1, borderColor: theme.border }
-          : {}),
+        ...(glassSupported ? {} : { background: theme.glassFallback, borderColor: theme.border }),
       }}
-      layout={{ overflow: "hidden" }}
+      layout={{ overflow: "hidden", ...(glassSupported ? {} : { borderWidth: 1 }) }}
     >
-      {Platform.OS === "android" ? null : (
+      {glassSupported ? (
         <LiquidGlassView
           effect="clear"
           tintColor={theme.glassSurface}
@@ -1023,7 +1022,7 @@ function MenuPopover(props: {
           isUserInteractionEnabled={false}
           layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
         />
-      )}
+      ) : null}
       {label === null ? null : (
         <Text
           fontSize={11}

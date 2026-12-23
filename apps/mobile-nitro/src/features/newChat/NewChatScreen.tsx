@@ -56,6 +56,7 @@ import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { changeRequestTermKind } from "../pull-requests/pullRequestPresentation.ts";
+import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { Composer } from "../thread/Composer.tsx";
 import { useNewChatContext } from "./newChatContext.ts";
 import { ProjectCloneBanner } from "./ProjectCloneBanner.tsx";
@@ -181,6 +182,24 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const cloning = clone !== null && clone !== "pending" && clone.phase !== "done";
   const environmentReady = environmentId !== null && readEnvironmentReady(environmentId);
   const gitMenu = useDraftGitMenu(isScratchDraft ? null : project, navigation);
+  const terminalMenuItems = useThreadTerminalMenu({
+    threadRef: environmentId === null ? null : { environmentId, threadId: draft.threadId },
+    navigation,
+    ...(project !== null && project.workspaceRoot !== "" ? { draft: { project } } : {}),
+  });
+  const menus = [
+    ...(gitMenu === null ? [] : [gitMenu]),
+    ...(terminalMenuItems.length === 0
+      ? []
+      : [
+          {
+            id: "terminal",
+            title: m(msg("Terminal")),
+            icon: "terminal",
+            items: terminalMenuItems,
+          },
+        ]),
+  ];
   const screenFocused = useIsFocused();
   // The model chip and picker read the draft's project for its default model. A pushed picker may
   // be choosing No project, so the fallback waits until this screen is focused again.
@@ -520,7 +539,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
               },
             }
           : {})}
-        {...(gitMenu === null ? {} : { menus: [gitMenu] })}
+        {...(menus.length === 0 ? {} : { menus })}
         androidMenuButtons
         // Android lists Open files first; so does the menu the Duo's rail folds both into.
         menusFirst={Platform.OS === "ios" && !posture.startsWith("duo")}

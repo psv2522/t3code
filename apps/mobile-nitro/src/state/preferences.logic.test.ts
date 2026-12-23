@@ -12,6 +12,8 @@ describe("decodePreferences", () => {
   it("defaults a missing or unreadable file", () => {
     expect(DEFAULT_PREFERENCES.streamingHapticsEnabled).toBe(false);
     expect(DEFAULT_PREFERENCES.resizeImageAttachments).toBe(true);
+    expect(DEFAULT_PREFERENCES.backgroundWatchEnabled).toBe(false);
+    expect(DEFAULT_PREFERENCES.backgroundWatchAlerts).toBe(false);
     expect(decodePreferences(undefined)).toEqual(DEFAULT_PREFERENCES);
     expect(decodePreferences(JSON.stringify({})).streamingHapticsEnabled).toBe(false);
     expect(decodePreferences("{not json")).toEqual(DEFAULT_PREFERENCES);
@@ -146,10 +148,16 @@ describe("decodePreferences", () => {
       rawAudioEnabled: true,
       liveActivitiesEnabled: false,
       notificationsOnlyWhenNeeded: true,
+      backgroundWatchEnabled: true,
+      backgroundWatchAlerts: true,
       streamingHapticsEnabled: true,
       resizeImageAttachments: false,
       openThreadsAtLastUserMessage: true,
       usageLimitsShowUsed: true,
+      showHighestReasoningEfforts: false,
+      mathRenderingEnabled: true,
+      settingsSyncEnabled: true,
+      settingsSyncTimestamps: { usageLimitsShowUsed: 1_760_000_000_000 },
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });

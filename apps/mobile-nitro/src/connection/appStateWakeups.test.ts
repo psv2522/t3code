@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  ANDROID_BACKGROUND_RECONNECT_AFTER_MS,
   createForegroundReturnTracker,
   NITRO_LONG_BACKGROUND_AFTER_MS,
   resolveNitroApplicationActiveWakeup,
@@ -68,6 +69,82 @@ describe("resolveNitroApplicationActiveWakeup", () => {
     expect(resolveNitroApplicationActiveWakeup({ ...input, nowMs: launchedAtMs + 60_000 })).toBe(
       "application-active-long",
     );
+  });
+
+  it("uses the longer Android reconnect threshold", () => {
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: undefined,
+        fallbackBackgroundedAtMs: 1_000,
+        nowMs: 1_000 + ANDROID_BACKGROUND_RECONNECT_AFTER_MS - 1,
+        os: "android",
+      }),
+    ).toBe("application-active-probe");
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: undefined,
+        fallbackBackgroundedAtMs: 1_000,
+        nowMs: 1_000 + ANDROID_BACKGROUND_RECONNECT_AFTER_MS,
+        os: "android",
+      }),
+    ).toBe("application-active-long");
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: ANDROID_BACKGROUND_RECONNECT_AFTER_MS - 1,
+        fallbackBackgroundedAtMs: 0,
+        nowMs: 120_000,
+        os: "android",
+      }),
+    ).toBe("application-active-probe");
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: ANDROID_BACKGROUND_RECONNECT_AFTER_MS,
+        fallbackBackgroundedAtMs: 0,
+        nowMs: 120_000,
+        os: "android",
+      }),
+    ).toBe("application-active-long");
+  });
+
+  it("probes instead of reconnecting when watched through a long background", () => {
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: 10 * 60_000,
+        fallbackBackgroundedAtMs: 0,
+        nowMs: 10 * 60_000,
+        os: "android",
+        watchedThroughBackground: true,
+      }),
+    ).toBe("application-active-probe");
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: undefined,
+        fallbackBackgroundedAtMs: 1_000,
+        nowMs: 1_000 + 10 * 60_000,
+        os: "android",
+        watchedThroughBackground: true,
+      }),
+    ).toBe("application-active-probe");
+    // Launch and inactive guards still apply when watchedThroughBackground is true.
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: undefined,
+        fallbackBackgroundedAtMs: null,
+        nowMs: 60_000,
+        os: "android",
+        watchedThroughBackground: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveNitroApplicationActiveWakeup({
+        nativeBackgroundDurationMs: undefined,
+        fallbackBackgroundedAtMs: 1_000,
+        nowMs: 1_300,
+        launchedAtMs: 1_000,
+        os: "android",
+        watchedThroughBackground: true,
+      }),
+    ).toBeNull();
   });
 });
 

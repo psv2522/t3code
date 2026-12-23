@@ -6,7 +6,6 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { ClientCapabilities, PlatformConnectionSource } from "@t3tools/client-runtime/platform";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,12 +21,12 @@ import { m as mNow } from "../i18n/messages.ts";
 import {
   currentAppState,
   currentNetworkPath,
-  lastBackgroundDurationMs,
   onAppStateChange,
   onNetworkPathChange,
 } from "../platform/deviceSignals.ts";
 import { appAtomRegistry } from "../state/registry.ts";
-import { resolveNitroApplicationActiveWakeup } from "./appStateWakeups.ts";
+import { backgroundWatch } from "./backgroundWatch.ts";
+import type { BackgroundWatchWakeup } from "./backgroundWatch.logic.ts";
 import * as EnvironmentCache from "./cache.ts";
 import * as EnvironmentOwnedData from "./environmentOwnedData.ts";
 
@@ -62,41 +61,40 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
-/** Wake on interface moves too; online/offline alone misses Wi-Fi to cellular. */
+const holdPathWakeups = () => currentAppState() === "background" && !backgroundWatch.isActive();
+const pathKey = (path: NetworkPath) => `${path.kind}:${path.network}`;
+
+/** Wake on network moves too; online/offline alone misses Wi-Fi to cellular or to other Wi-Fi. */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
     Effect.sync(() => {
-      let previous = currentNetworkPath();
-      return onNetworkPathChange((path) => {
-        if (
-          path.status === "online" &&
-          previous.status === "online" &&
-          path.kind !== previous.kind
-        ) {
+      const initial = currentNetworkPath();
+      let previousKey: string | undefined =
+        initial.status === "online" ? pathKey(initial) : undefined;
+      let heldKey: string | undefined;
+      let stopForeground: (() => void) | null = null;
+      const releaseForeground = () => {
+        stopForeground?.();
+        stopForeground = null;
+      };
+      const advance = (key: string) => {
+        if (previousKey !== undefined && key !== previousKey) {
           Queue.offerUnsafe(queue, "network-changed");
         }
-        previous = path;
-      });
-    }),
-    (stop) => Effect.sync(stop),
-  ).pipe(Effect.asVoid),
-);
-
-// This module loads with the app, so it stands for when the process started.
-const processStartedAtMs = Date.now();
-
-const applicationActiveChanges = Stream.callback<
-  "application-active-probe" | "application-active-long"
->((queue) =>
-  Effect.acquireRelease(
-    Effect.gen(function* () {
-      const nowMs = yield* Clock.currentTimeMillis;
-      let backgroundedAtMs = currentAppState() === "background" ? nowMs : null;
-      // Only while the launch's own activation is still to come.
-      let launchedAtMs: number | null = currentAppState() === "active" ? null : processStartedAtMs;
-      return onAppStateChange((state) => {
-        if (state === "background") {
-          backgroundedAtMs = Date.now();
+        previousKey = key;
+      };
+      const stopNetwork = onNetworkPathChange((path) => {
+        if (path.status !== "online") return;
+        // Only the watch service keeps sockets alive in the background; otherwise a path move can wait.
+        if (holdPathWakeups()) {
+          heldKey = pathKey(path);
+          stopForeground ??= onAppStateChange((state) => {
+            if (state === "background") return;
+            releaseForeground();
+            const moved = heldKey;
+            heldKey = undefined;
+            if (moved !== undefined) advance(moved);
+          });
           return;
         }
         if (state !== "active") return;
@@ -110,6 +108,10 @@ const applicationActiveChanges = Stream.callback<
         launchedAtMs = null;
         if (wakeup !== null) Queue.offerUnsafe(queue, wakeup);
       });
+      return () => {
+        releaseForeground();
+        stopNetwork();
+      };
     }),
     (stop) => Effect.sync(stop),
   ).pipe(Effect.asVoid),
@@ -118,7 +120,16 @@ const applicationActiveChanges = Stream.callback<
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      applicationActiveChanges,
+      Stream.callback<BackgroundWatchWakeup>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            backgroundWatch.subscribeWakeups((wakeup) => {
+              Queue.offerUnsafe(queue, wakeup);
+            }),
+          ),
+          (stop) => Effect.sync(stop),
+        ).pipe(Effect.asVoid),
+      ),
       networkPathChanges,
       managedRelayAccountChanges(appAtomRegistry).pipe(
         Stream.map(() => "credentials-changed" as const),

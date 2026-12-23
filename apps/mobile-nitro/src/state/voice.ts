@@ -7,10 +7,12 @@ import {
   getEnvironmentSpeechModels,
   getEnvironmentSpeechStatus,
   installEnvironmentSpeechModel,
+  linkEnvironmentSpeechModels,
   prewarmEnvironmentSpeech,
   removeEnvironmentSpeechModel,
   requireCloudSpeechKey,
   selectEnvironmentSpeechModel,
+  setCloudSpeechEndpoint,
   setCloudSpeechKey,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
@@ -378,6 +380,17 @@ export const unloadVoiceModel = createRuntimeCommand(connectionAtomRuntime, {
   execute: (prepared: PreparedConnection) => unloadEnvironmentSpeechModel(prepared),
 });
 
+interface LinkVoiceModelTarget {
+  readonly prepared: PreparedConnection;
+  readonly path: string;
+}
+
+export const linkVoiceModels = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:voice:link-models",
+  execute: ({ prepared, path }: LinkVoiceModelTarget) =>
+    linkEnvironmentSpeechModels(prepared, path),
+});
+
 interface CloudKeyTarget {
   readonly prepared: PreparedConnection;
   readonly provider: CloudSpeechKeyProvider;
@@ -388,4 +401,14 @@ export const setCloudVoiceKey = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:voice:set-cloud-key",
   execute: ({ prepared, provider, value }: CloudKeyTarget) =>
     setCloudSpeechKey(prepared, provider, value),
+});
+
+interface CloudEndpointTarget {
+  readonly prepared: PreparedConnection;
+  readonly url: string | null;
+}
+
+export const setCloudVoiceEndpoint = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:voice:set-cloud-endpoint",
+  execute: ({ prepared, url }: CloudEndpointTarget) => setCloudSpeechEndpoint(prepared, url),
 });

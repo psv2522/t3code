@@ -30,15 +30,40 @@ class T3AgentActivityExpiryReceiver : BroadcastReceiver() {
   }
 }
 
+private class PrefsBatch(val prefs: SharedPreferences) {
+  private var editor: SharedPreferences.Editor? = null
+
+  private fun edit(): SharedPreferences.Editor = editor ?: prefs.edit().also { editor = it }
+
+  fun putLongIfChanged(key: String, current: Long, value: Long) {
+    if (current != value) edit().putLong(key, value)
+  }
+
+  fun putStringIfChanged(key: String, current: String?, value: String?) {
+    if (current != value) edit().putString(key, value)
+  }
+
+  fun putBooleanIfChanged(key: String, current: Boolean, value: Boolean) {
+    if (current != value) edit().putBoolean(key, value)
+  }
+
+  fun apply() {
+    editor?.apply()
+    editor = null
+  }
+}
+
 /** Handles relay `t3_kind=agent_activity` FCM data pushes natively, matching apps/mobile. */
 object T3AgentNotifications {
   private const val STORE = "t3-agent-notifications"
   private const val ACTIVITY_CHANNEL = "agent-activity"
   private const val ALERT_CHANNEL = "agent-alerts"
+  private const val WATCH_CHANNEL = "agent-watch"
   private const val ACTIVITY_TAG = "t3-agent-activity"
   private const val ALERT_TAG = "t3-agent-alert"
   private const val ALERT_THREAD_TAG = "$ALERT_TAG-thread:"
   private const val ACTIVITY_ID = 73001
+  const val WATCH_ID = 73002
   private const val MAX_MESSAGE_AGE_MS = 10 * 60 * 1000L
   private const val RUNNING_LIFETIME_MS = 2 * 60 * 60 * 1000L
   private const val MAX_LIFETIME_MS = 24 * 60 * 60 * 1000L
@@ -74,7 +99,11 @@ object T3AgentNotifications {
   @Synchronized
   fun clear(context: Context) {
     cancelActivity(context)
-    context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply()
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    val local = prefs.getBoolean("localEnabled", false)
+    val localScheme = prefs.getString("localScheme", null)
+    prefs.edit().clear().putBoolean("localEnabled", local).putString("localScheme", localScheme)
+      .apply()
     val manager = manager(context)
     manager.activeNotifications.filter {
       it.tag == ACTIVITY_TAG || it.tag == ALERT_TAG ||
@@ -146,6 +175,42 @@ object T3AgentNotifications {
   private fun userHash(userId: String, deviceId: String): String =
     MessageDigest.getInstance("SHA-256").digest("$userId:$deviceId".toByteArray())
       .joinToString("") { "%02x".format(it) }
+
+  /** Local updates come from the app's own environment connections, not from the relay. */
+  @Synchronized
+  fun setLocalEnabled(context: Context, enabled: Boolean, scheme: String) {
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    prefs.edit().putBoolean("localEnabled", enabled).putString("localScheme", scheme).apply()
+    if (!enabled && !prefs.getBoolean("enabled", false)) cancelActivity(context)
+  }
+
+  @Synchronized
+  fun receiveLocal(context: Context, scheme: String, data: Map<String, String>) {
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    if (
+      !prefs.getBoolean("localEnabled", false) ||
+      !NotificationManagerCompat.from(context).areNotificationsEnabled()
+    ) {
+      return
+    }
+    channels(context)
+    val alerted = showAlert(context, prefs, scheme, data)
+    updateActivity(context, prefs, data, System.currentTimeMillis(), alerted, ongoing = true)
+  }
+
+  fun watchNotification(context: Context): Notification {
+    channels(context)
+    val scheme = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+      .getString("localScheme", null) ?: "t3nitro"
+    return base(context, WATCH_CHANNEL)
+      .setPriority(NotificationCompat.PRIORITY_MIN)
+      .setContentTitle("Watching agent activity")
+      .setContentText("Connected to your environments")
+      .setOngoing(true).setSilent(true)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setContentIntent(contentIntent(context, scheme, "/", WATCH_ID))
+      .build()
+  }
 
   private fun showAlert(
     context: Context,
@@ -256,31 +321,48 @@ object T3AgentNotifications {
     data: Map<String, String>,
     updatedAt: Long,
     alerted: Boolean,
+    ongoing: Boolean = prefs.getBoolean("ongoing", false),
   ) {
+    val batch = PrefsBatch(prefs)
+    val prevLastUpdate = prefs.getLong("lastUpdate", 0)
+    val prevLastTerminal = prefs.getString("lastTerminal", null)
     val terminal = singleTerminal(data)
+    // Only a one-row card on the alert's own thread is known to show nothing more
+    // than the alert. Grouped alerts and cards with other rows stay visible.
     val covered = terminal?.takeIf { alerted && data["alert_path"] == data["activity_path"] }
-    if (covered != null) coverTerminal(prefs, covered, updatedAt)
-    if (updatedAt < prefs.getLong("lastUpdate", 0)) {
-      if (isCovered(prefs, prefs.getString("lastTerminal", null))) cancelActivity(context)
+    val coveredTerminal = coverTerminal(batch, covered, updatedAt, prevLastUpdate, prevLastTerminal)
+    if (updatedAt < prevLastUpdate) {
+      batch.apply()
+      // A newer replay of this same finish may already show the card.
+      if (isCovered(coveredTerminal, prevLastTerminal)) cancelActivity(context)
       return
     }
-    prefs.edit().putLong("lastUpdate", updatedAt).putString("lastTerminal", terminal).apply()
+    batch.putLongIfChanged("lastUpdate", prevLastUpdate, updatedAt)
+    batch.putStringIfChanged("lastTerminal", prevLastTerminal, terminal)
     val active = data["active"] == "true"
     val expiresAt = data["activity_expires_at"]?.toLongOrNull()
       ?: if (active) updatedAt + RUNNING_LIFETIME_MS else 0L
     val remainingMs = (expiresAt - System.currentTimeMillis()).coerceAtMost(MAX_LIFETIME_MS)
     val wasActive = prefs.getBoolean("lastActive", false)
-    prefs.edit().putBoolean("lastActive", active).apply()
-    if (remainingMs <= 0 || !prefs.getBoolean("ongoing", false)) {
+    batch.putBooleanIfChanged("lastActive", wasActive, active)
+    var dismissed = prefs.getBoolean("dismissed", false)
+    if (remainingMs <= 0 || !ongoing) {
+      batch.putBooleanIfChanged("dismissed", dismissed, false)
+      batch.apply()
       cancelActivity(context)
-      prefs.edit().putBoolean("dismissed", false).apply()
       return
     }
-    if (active && !wasActive) prefs.edit().putBoolean("dismissed", false).apply()
-    if (prefs.getBoolean("dismissed", false) || isCovered(prefs, terminal)) {
+    // Dismissing a run includes its finished card. A new run, or toggling
+    // activity off/on, arms it again; terminal replays stay dismissed.
+    if (active && !wasActive) {
+      batch.putBooleanIfChanged("dismissed", dismissed, false)
+      dismissed = false
+    }
+    batch.apply()
+    if (dismissed || isCovered(coveredTerminal, terminal)) {
       cancelActivity(context)
     } else {
-      val scheme = prefs.getString("scheme", "t3nitro") ?: "t3nitro"
+      val scheme = prefs.getString("scheme", null) ?: prefs.getString("localScheme", null) ?: "t3nitro"
       showActivity(context, scheme, data, active, remainingMs)
     }
   }
@@ -294,15 +376,23 @@ object T3AgentNotifications {
       .takeIf { finished && single && expiresAt != null }
   }
 
-  private fun isCovered(prefs: SharedPreferences, terminal: String?) =
-    terminal != null && terminal == prefs.getString("coveredTerminal", null)
+  private fun isCovered(coveredTerminal: String?, terminal: String?) =
+    terminal != null && terminal == coveredTerminal
 
-  private fun coverTerminal(prefs: SharedPreferences, terminal: String?, updatedAt: Long) {
-    if (
-      updatedAt >= prefs.getLong("lastUpdate", 0) ||
-      prefs.getString("lastTerminal", null) == terminal
-    ) {
-      prefs.edit().putString("coveredTerminal", terminal).apply()
+  private fun coverTerminal(
+    batch: PrefsBatch,
+    terminal: String?,
+    updatedAt: Long,
+    prevLastUpdate: Long,
+    prevLastTerminal: String?,
+  ): String? {
+    val prevCovered = batch.prefs.getString("coveredTerminal", null)
+    if (terminal == null) return prevCovered
+    return if (updatedAt >= prevLastUpdate || prevLastTerminal == terminal) {
+      batch.putStringIfChanged("coveredTerminal", prevCovered, terminal)
+      terminal
+    } else {
+      prevCovered
     }
   }
 
@@ -333,9 +423,6 @@ object T3AgentNotifications {
       .setContentIntent(openThread)
       .setDeleteIntent(dismissIntent)
     presentation.applyTo(builder, context)
-    val action = presentation.action
-    if (action != null && openThread != null) builder.addAction(0, action, openThread)
-    if (ongoing) builder.addAction(0, "Dismiss", dismissIntent)
     manager(context).notify(ACTIVITY_TAG, ACTIVITY_ID, builder.build())
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       val expiresAt = System.currentTimeMillis() + remainingMs
@@ -372,6 +459,11 @@ object T3AgentNotifications {
             ACTIVITY_CHANNEL,
             "Ongoing agent activity",
             NotificationManager.IMPORTANCE_LOW,
+          ),
+          NotificationChannel(
+            WATCH_CHANNEL,
+            "Background connection",
+            NotificationManager.IMPORTANCE_MIN,
           ),
         ),
       )

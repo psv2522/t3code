@@ -134,6 +134,10 @@ function appUrlScheme(bundleId: string): string {
   return bundleId.endsWith(".dev") ? "t3nitro-dev" : "t3nitro";
 }
 
+export function currentAppUrlScheme(): string {
+  return appUrlScheme(t3Platform().getAppBuild().bundleId);
+}
+
 /** Resolves false only when the relay rejected this registration. */
 async function registerOnce(overrideLiveActivities?: boolean): Promise<boolean> {
   const current = session;

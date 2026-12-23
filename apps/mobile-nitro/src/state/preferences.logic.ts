@@ -302,6 +302,10 @@ const Preferences = Schema.Struct({
   liveActivitiesEnabled: Schema.Boolean,
   /** Push only approvals, questions and failures; finished turns stay quiet. */
   notificationsOnlyWhenNeeded: Schema.Boolean,
+  /** Device-local Android foreground service that keeps direct connections open in the background. */
+  backgroundWatchEnabled: Schema.Boolean,
+  /** Device-local flag for Android local agent completion/failure/attention alerts. */
+  backgroundWatchAlerts: Schema.Boolean,
   /** Whether haptic ticks play while assistant replies stream in. */
   streamingHapticsEnabled: Schema.Boolean,
   /** Scale attached images down to 2000px on the longest edge. */
@@ -310,6 +314,14 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  /** Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers. */
+  showHighestReasoningEfforts: Schema.Boolean,
+  /** Stored for cross-device settings sync parity with web, desktop, and apps/mobile. */
+  mathRenderingEnabled: Schema.Boolean,
+  /** Replicate synced client settings across connected environments. */
+  settingsSyncEnabled: Schema.Boolean,
+  /** Last-write timestamps for synced client settings, keyed by synced setting key. */
+  settingsSyncTimestamps: Schema.Record(Schema.String, Schema.Number),
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -365,10 +377,16 @@ export const DEFAULT_PREFERENCES: Preferences = {
   rawAudioEnabled: null,
   liveActivitiesEnabled: true,
   notificationsOnlyWhenNeeded: false,
+  backgroundWatchEnabled: false,
+  backgroundWatchAlerts: false,
   streamingHapticsEnabled: false,
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  showHighestReasoningEfforts: true,
+  mathRenderingEnabled: false,
+  settingsSyncEnabled: false,
+  settingsSyncTimestamps: {},
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -617,6 +635,14 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.notificationsOnlyWhenNeeded,
       DEFAULT_PREFERENCES.notificationsOnlyWhenNeeded,
     ),
+    backgroundWatchEnabled: boolOr(
+      record.backgroundWatchEnabled,
+      DEFAULT_PREFERENCES.backgroundWatchEnabled,
+    ),
+    backgroundWatchAlerts: boolOr(
+      record.backgroundWatchAlerts,
+      DEFAULT_PREFERENCES.backgroundWatchAlerts,
+    ),
     streamingHapticsEnabled: boolOr(
       record.streamingHapticsEnabled,
       DEFAULT_PREFERENCES.streamingHapticsEnabled,
@@ -633,6 +659,29 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
     ),
+    showHighestReasoningEfforts: boolOr(
+      record.showHighestReasoningEfforts,
+      DEFAULT_PREFERENCES.showHighestReasoningEfforts,
+    ),
+    mathRenderingEnabled: boolOr(
+      record.mathRenderingEnabled,
+      DEFAULT_PREFERENCES.mathRenderingEnabled,
+    ),
+    settingsSyncEnabled: boolOr(
+      record.settingsSyncEnabled,
+      DEFAULT_PREFERENCES.settingsSyncEnabled,
+    ),
+    settingsSyncTimestamps:
+      typeof record.settingsSyncTimestamps === "object" &&
+      record.settingsSyncTimestamps !== null &&
+      !Array.isArray(record.settingsSyncTimestamps)
+        ? Object.fromEntries(
+            Object.entries(record.settingsSyncTimestamps).filter(
+              (entry): entry is [string, number] =>
+                typeof entry[1] === "number" && Number.isFinite(entry[1]),
+            ),
+          )
+        : DEFAULT_PREFERENCES.settingsSyncTimestamps,
   };
 }
 

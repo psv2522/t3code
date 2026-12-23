@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -23,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.Trace
 import android.provider.Settings
@@ -588,6 +590,46 @@ class HybridT3Platform : HybridT3PlatformSpec() {
 
   override fun openAndroidLiveUpdateSettings(): Boolean =
     T3AgentNotifications.openLiveUpdateSettings(AndroidHost.context)
+
+  override fun setAndroidLocalUpdatesEnabled(enabled: Boolean, scheme: String) {
+    T3AgentNotifications.setLocalEnabled(AndroidHost.context, enabled, scheme)
+  }
+
+  override fun showAndroidLocalActivity(scheme: String, data: Map<String, String>) {
+    T3AgentNotifications.receiveLocal(AndroidHost.context, scheme, data)
+  }
+
+  override fun startAndroidBackgroundWatch(): Boolean =
+    T3AgentWatchService.start(AndroidHost.context)
+
+  override fun stopAndroidBackgroundWatch() {
+    T3AgentWatchService.stop(AndroidHost.context)
+  }
+
+  override fun setAndroidBackgroundWatchTickListener(listener: Callback<() -> Unit>?) {
+    T3AgentWatchService.onTick = listener?.let { cb -> { cb.callAndForget() } }
+  }
+
+  override fun isAndroidIgnoringBatteryOptimizations(): Boolean {
+    val context = AndroidHost.context
+    return context.getSystemService(PowerManager::class.java)
+      ?.isIgnoringBatteryOptimizations(context.packageName) == true
+  }
+
+  override fun requestAndroidIgnoreBatteryOptimizations(): Boolean {
+    val context = AndroidHost.context
+    return try {
+      context.startActivity(
+        Intent(
+          Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+          Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+      )
+      true
+    } catch (_: ActivityNotFoundException) {
+      false
+    }
+  }
 
   override fun getIncomingSharePayloads(): Array<IncomingSharePayload> =
     T3AndroidIncomingShareStore.getPayloads(AndroidHost.context)

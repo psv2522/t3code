@@ -211,7 +211,6 @@ export function CommentComposer(props: {
           ...(Platform.OS === "android"
             ? {
                 background: theme.composerSurface,
-                borderWidth: 1,
                 borderColor: theme.composerBorder,
               }
             : {}),
@@ -225,6 +224,7 @@ export function CommentComposer(props: {
           paddingTop: 6,
           paddingBottom: 6,
           gap: 8,
+          ...(Platform.OS === "android" ? { borderWidth: 1 } : {}),
         }}
       >
         <TextInput

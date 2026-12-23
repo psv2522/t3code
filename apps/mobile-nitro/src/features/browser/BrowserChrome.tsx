@@ -85,7 +85,6 @@ function BrowserBar(
           ...(Platform.OS === "android"
             ? {
                 background: themeColorWithAlpha(ink, scheme === "dark" ? 0.1 : 0.06),
-                borderWidth: 1,
                 borderColor: themeColorWithAlpha(ink, scheme === "dark" ? 0.14 : 0.1),
               }
             : {}),
@@ -97,6 +96,7 @@ function BrowserBar(
           flexDirection: "row",
           alignItems: "center",
           paddingLeft: 14,
+          ...(Platform.OS === "android" ? { borderWidth: 1 } : {}),
         }}
       >
         {props.editable ? (
@@ -165,7 +165,6 @@ export function RoundButton(props: {
         ...(Platform.OS === "android"
           ? {
               background: themeColorWithAlpha(props.ink, props.scheme === "dark" ? 0.1 : 0.06),
-              borderWidth: 1,
               borderColor: themeColorWithAlpha(props.ink, props.scheme === "dark" ? 0.14 : 0.1),
             }
           : {}),
@@ -175,6 +174,7 @@ export function RoundButton(props: {
         height: ROUND_BUTTON,
         alignItems: "center",
         justifyContent: "center",
+        ...(Platform.OS === "android" ? { borderWidth: 1 } : {}),
       }}
     >
       <Icon name={props.icon} size={17} color={props.ink} />

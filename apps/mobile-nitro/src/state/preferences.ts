@@ -12,6 +12,7 @@ import {
   type Preferences,
 } from "./preferences.logic.ts";
 import { appAtomRegistry } from "./registry.ts";
+import { stampPreferencesPatch } from "./settings-sync.logic.ts";
 
 /**
  * The RN app keeps these in its own SQLite store, not in client-runtime, so the trial keeps them as
@@ -29,6 +30,11 @@ export const preferencesLoadedAtom = Atom.make(false).pipe(
   Atom.withLabel("nitro:preferences-loaded"),
 );
 
+export const preferencesSavingAtom = Atom.make(false).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:preferences-saving"),
+);
+
 /** The device's languages in preference order, for the "system" language setting. */
 function systemLocales(): ReadonlyArray<string> {
   const locales: string[] = [];
@@ -43,6 +49,7 @@ function systemLocales(): ReadonlyArray<string> {
 }
 
 let loaded = false;
+let pendingWrites = 0;
 let writes: Promise<void> = Promise.resolve();
 
 /**
@@ -71,17 +78,27 @@ export function readPreferences(): Preferences {
   return appAtomRegistry.get(preferencesAtom);
 }
 
-/** Applies `patch` now and writes the file after any earlier save. */
-export function savePreferences(patch: Partial<Preferences>): Promise<void> {
-  const next = { ...readPreferences(), ...patch };
+/** Applies `patch` or a transform now and writes the file after any earlier save. */
+export function savePreferences(
+  update: Partial<Preferences> | ((current: Preferences) => Partial<Preferences>),
+): Promise<void> {
+  const current = readPreferences();
+  const patch = typeof update === "function" ? update(current) : update;
+  const next = stampPreferencesPatch(current, patch, Date.now());
   appAtomRegistry.set(preferencesAtom, next);
   if (patch.theme !== undefined) Appearance.setColorScheme(patch.theme);
   if (patch.language !== undefined) void applyLanguage(patch.language, systemLocales());
   if (patch.connectionTracesEnabled !== undefined) {
     setConnectionTracesEnabled(patch.connectionTracesEnabled);
   }
+  pendingWrites += 1;
+  appAtomRegistry.set(preferencesSavingAtom, true);
   writes = writes
     .catch(() => undefined)
-    .then(() => t3Platform().writeCacheFile(PREFERENCES_FILE, encodePreferences(next)));
+    .then(() => t3Platform().writeCacheFile(PREFERENCES_FILE, encodePreferences(readPreferences())))
+    .finally(() => {
+      pendingWrites -= 1;
+      if (pendingWrites === 0) appAtomRegistry.set(preferencesSavingAtom, false);
+    });
   return writes;
 }

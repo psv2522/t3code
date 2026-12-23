@@ -7,6 +7,7 @@ import type {
   ReorderPinnedThreadInput,
   SetThreadAutoSettleInput,
   SetThreadGroupInput,
+  SetThreadRuntimeModeInput,
   SnoozeThreadInput,
   UnsettleThreadInput,
   UpdateThreadMetadataInput,
@@ -144,3 +145,7 @@ export const remove =
   (input: Pick<DeleteThreadInput, "onlyIfUnused">): ThreadShellUpdate =>
   (thread, now) =>
     input.onlyIfUnused === true ? thread : { ...thread, archivedAt: now };
+
+export const setRuntimeMode =
+  (input: Pick<SetThreadRuntimeModeInput, "runtimeMode">): ThreadShellUpdate =>
+  (thread) => ({ ...thread, runtimeMode: input.runtimeMode });

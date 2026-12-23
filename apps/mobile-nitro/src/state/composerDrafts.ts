@@ -289,6 +289,18 @@ export function forgetNewChatTarget(key: string): void {
   update(key, ({ text, records }) => ({ text, records }));
 }
 
+/** Lets the thread's mode show again once a send applied this pick, so later changes elsewhere hold. */
+export function releaseSavedRuntimeModePick(key: string, runtimeMode: RuntimeMode): void {
+  const existing = readComposerDraft(key);
+  // A different pick made after this message was queued still waits for its own send.
+  if (existing.newChatPicks?.runtimeMode !== runtimeMode) return;
+  update(key, (draft) => {
+    if (draft.newChatPicks?.runtimeMode !== runtimeMode) return draft;
+    const { runtimeMode: _runtimeMode, ...newChatPicks } = draft.newChatPicks;
+    return { ...draft, newChatPicks };
+  });
+}
+
 export function setComposerDraftText(key: string, text: string): void {
   if (readComposerDraft(key).text === text) return;
   update(key, (draft) => ({ ...draft, text }));

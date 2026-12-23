@@ -15,7 +15,7 @@ import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { pullRequestStackAtom } from "../../state/forge.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
-import { environmentThreadShells } from "../../state/threads.ts";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads.ts";
 import { changeRequestTerm, changeRequestTermKind } from "./pullRequestActions.ts";
 import { pullRequestTarget, type PullRequestParams } from "./pullRequestDiff.ts";
 
@@ -43,7 +43,7 @@ export function usePullRequestStack(params: PullRequestParams, pr: PullRequestDe
     value: null,
   });
   const saved = useAtomValue(
-    environmentThreadShells.navigationThreadShellsAtom,
+    steadyNavigationThreadShellsAtom,
     useCallback(
       (threads) => {
         const next = savedPullRequestStack(

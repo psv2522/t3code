@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import {
   T3_TOOLS_TITLE,
@@ -33,6 +34,7 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
+import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
   readEnvironmentScope,
@@ -444,6 +446,7 @@ export function ServerSettingsScreen() {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const theme = useTheme();
   const m = useMessages();
+  const preferences = useAtomValue(preferencesAtom);
   const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
     useSettingsScopeFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
@@ -823,6 +826,20 @@ export function ServerSettingsScreen() {
                 </View>
               </GroupedSection>
             ) : null}
+            <GroupedSection title={m(msg("Reasoning"))}>
+              <ToggleRow
+                title={m(msg("Show highest reasoning levels"))}
+                description={m(
+                  msg(
+                    "Show Max, Ultra, Ultracode, and Ultrathink in reasoning pickers for all models on this device.",
+                  ),
+                )}
+                value={preferences.showHighestReasoningEfforts}
+                onChange={(showHighestReasoningEfforts) =>
+                  void savePreferences({ showHighestReasoningEfforts })
+                }
+              />
+            </GroupedSection>
           </>
         ) : null}
 

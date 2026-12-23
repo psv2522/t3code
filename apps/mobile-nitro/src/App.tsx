@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { setClockPaused } from "@t3tools/client-runtime/clock";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useEffect, useLayoutEffect, useState } from "react";
@@ -26,15 +27,13 @@ import { WelcomeCoordinator } from "./features/connection/WelcomeCoordinator.tsx
 import { HomeScreen } from "./features/home/HomeScreen.tsx";
 import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
-import { ForgeListScreen } from "./features/forge/forgeList.tsx";
-import { SettingsTab } from "./features/settings/SettingsTab.tsx";
+import { installLocalAgentWatch } from "./features/notifications/localAgentWatch.ts";
 import { installIncomingShareRuntime } from "./features/sharing/incomingShareRuntime.ts";
 import { installAgentThreadRowLayout } from "./features/home/agentThreadRowLayout.ts";
 import { installAppShortcuts } from "./features/shortcuts/appShortcutsRuntime.ts";
 import { installAppIntents } from "./features/intents/intentsRuntime.ts";
 import { GlobalVoiceInputControl } from "./features/voice/GlobalVoiceInputControl.tsx";
-import { UsageAccountScreen } from "./features/usage/UsageAccountScreen.tsx";
-import { UsageScreen } from "./features/usage/UsageScreen.tsx";
+import { SettingsSyncCoordinator } from "./state/SettingsSyncCoordinator.tsx";
 import { WidgetSyncCoordinator } from "./widgets/WidgetSyncCoordinator.tsx";
 import { useMessages } from "./i18n/messages.ts";
 import { createSheetSplitNavigator } from "./navigation/createSheetSplitNavigator.tsx";
@@ -62,7 +61,7 @@ import { installIdleThreadPages } from "./state/threads.ts";
 import { appAtomRegistry } from "./state/registry.ts";
 import { workspaceConnections } from "./state/threadList.ts";
 import { installMovedThreadDrafts } from "./state/threadRun.ts";
-import { onAppStateChange } from "./platform/deviceSignals.ts";
+import { currentAppState, onAppStateChange } from "./platform/deviceSignals.ts";
 import { flushComposerDrafts } from "./state/composerDrafts.ts";
 import { useAppearanceTypography } from "./ui/fonts.ts";
 import { buildAndroidChromeConfigJson, useTheme } from "./ui/theme.ts";
@@ -167,11 +166,14 @@ export function App() {
   useEffect(() => {
     installAppLinks();
     void restoreUnsentNewChats();
+    setClockPaused(currentAppState() === "background");
     // iOS can suspend the app before a debounced draft save runs.
-    const stopDraftFlush = onAppStateChange((state) => {
+    const stopAppState = onAppStateChange((state) => {
+      setClockPaused(state === "background");
       if (state === "active") void restoreUnsentNewChats();
       else void flushComposerDrafts();
     });
+    const stopLocalAgentWatch = installLocalAgentWatch();
     const stopShortcuts = installAppShortcuts();
     const stopIntents = installAppIntents();
     const stopShares = installIncomingShareRuntime();
@@ -184,7 +186,9 @@ export function App() {
       stopMovedThreadDrafts();
       stopIdleThreadPages();
       stopStoreUpdateChecks();
-      stopDraftFlush();
+      stopLocalAgentWatch();
+      stopAppState();
+      setClockPaused(false);
       stopAgentRowLayout();
       stopShortcuts();
       stopIntents();
@@ -196,6 +200,7 @@ export function App() {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <ConnectDeviceApprovalCoordinator />
+      <SettingsSyncCoordinator />
       <WidgetSyncCoordinator />
       <NavigationContainer
         ref={attachRootNavigation}
