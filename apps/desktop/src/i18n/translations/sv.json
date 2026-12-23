@@ -127,8 +127,6 @@
   "fd5639b545281ae6": "Kunde inte söka efter uppdateringar.",
   "e370358afa225f8f": ["Den här ", ["build"], "-versionen kan inte uppdatera sig själv från spåret ", ["saved"], ". Byt tillbaka uppdateringsspåret till ", ["build"], ", eller använd Granska bredvid Uppdateringsspår för att försöka byta till ", ["saved"], " igen."],
   "1f5f812f6dfbddce": "Ett okänt fel inträffade. Försök igen senare.",
-  "21f3082feec7a4a3": "Uppdateringar är inte tillgängliga",
-  "f50c240922fc42a6": "Automatiska uppdateringar är inte tillgängliga just nu.",
   "461d2709ee66419a": ["Om ", ["appName"]],
   "7899be6b2ab267c9": "Sök efter uppdateringar...",
   "87111169e6f002e4": "Inställningar...",
