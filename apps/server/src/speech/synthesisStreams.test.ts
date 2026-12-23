@@ -62,6 +62,7 @@ const withSource = (
             }),
           models: Effect.succeed([]),
           setKey: () => Effect.void,
+          setCustomUrl: () => Effect.void,
           transcribe: () => Effect.succeed(""),
         }),
       ),

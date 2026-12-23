@@ -24,6 +24,7 @@ import type { VoiceTranscriptionDestination } from "@t3tools/contracts/settings"
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import {
   DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  type CloudSpeechKeyProvider,
   type CloudSpeechModelId,
   type CloudSpeechProvider,
 } from "@t3tools/contracts/speech";
@@ -393,7 +394,7 @@ export const unloadVoiceModel = createRuntimeCommand(connectionAtomRuntime, {
 
 interface CloudKeyTarget {
   readonly prepared: PreparedConnection;
-  readonly provider: CloudSpeechProvider;
+  readonly provider: CloudSpeechKeyProvider;
   readonly value: SettingsSecretValue | null;
 }
 

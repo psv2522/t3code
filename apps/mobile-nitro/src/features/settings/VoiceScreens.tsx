@@ -29,6 +29,7 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechApiKey,
   CloudSpeechModelId,
+  CloudSpeechKeyProvider,
   CloudSpeechProvider,
   type CloudSpeechModel,
   type EnvironmentSpeechModel,
@@ -1153,7 +1154,7 @@ export function CloudVoiceScreen() {
   };
 
   const changeKey = async (
-    provider: CloudSpeechProvider,
+    provider: CloudSpeechKeyProvider,
     value: SettingsSecretValue | null,
     chosen?: CloudSpeechModelId,
   ) => {

@@ -27,6 +27,7 @@ import {
   DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   CLOUD_SPEECH_LABELS,
   CLOUD_SPEECH_PROVIDER_NAMES,
+  type CloudSpeechKeyProvider,
   type CloudSpeechModel,
   type CloudSpeechProvider,
 } from "@t3tools/contracts/speech";
@@ -63,6 +64,7 @@ import {
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { OpenRouterSignIn } from "./OpenRouterSignIn";
+import { CustomVoiceConfiguration } from "./CustomVoiceConfiguration";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
 
@@ -169,14 +171,28 @@ export function OpenRouterDictationModel({
   );
 }
 
-export function CloudVoiceConfiguration({
+export function CloudVoiceConfiguration(props: {
+  environment: Pick<EnvironmentPresentation, "environmentId" | "label" | "serverConfig">;
+  provider: CloudSpeechProvider;
+  active: boolean;
+  close: () => void;
+}) {
+  const { provider, ...rest } = props;
+  return provider === "custom" ? (
+    <CustomVoiceConfiguration {...rest} />
+  ) : (
+    <KeyedCloudVoiceConfiguration provider={provider} {...rest} />
+  );
+}
+
+function KeyedCloudVoiceConfiguration({
   environment,
   provider,
   active,
   close,
 }: {
   environment: Pick<EnvironmentPresentation, "environmentId" | "label" | "serverConfig">;
-  provider: CloudSpeechProvider;
+  provider: CloudSpeechKeyProvider;
   active: boolean;
   close: () => void;
 }) {

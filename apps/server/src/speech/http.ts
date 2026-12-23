@@ -37,6 +37,7 @@ import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+import { customTranscriptionUrl } from "./CloudSpeech.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
@@ -384,6 +385,17 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
               headers: SIGN_IN_PAGE_HEADERS,
             },
           );
+        }),
+      )
+      .handle(
+        "setCloudEndpoint",
+        Effect.fn("environment.voice.setCloudEndpoint")(function* (args) {
+          yield* guard(args.endpoint.name, AuthSettingsWriteScope);
+          if (args.payload.url !== null && customTranscriptionUrl(args.payload.url) === null)
+            return yield* failEnvironmentInvalidRequest("invalid_endpoint");
+          yield* cloud
+            .setCustomUrl(args.payload.url)
+            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
         }),
       )
       .handle(
