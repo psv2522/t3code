@@ -53,8 +53,7 @@ import {
 import { useAccessEnvironment } from "./useAccessEnvironment";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
-import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
-import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -315,7 +314,6 @@ function ConnectionsSettingsContent({
     readonly sharing: PairingLinkSharing;
   }) => ReactNode;
 }) {
-  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
@@ -1637,11 +1635,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
 
   return (
     <SettingsPageContainer>
-      {desktopBridge ? (
-        <SettingsSection {...subsection("this-app")}>
-          <LocalEnvironmentSetting />
-        </SettingsSection>
-      ) : null}
       <SettingsSection
         {...searchableSetting("remote-environments")}
         title={gt`Environments`}
