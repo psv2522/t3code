@@ -12,6 +12,7 @@ import android.widget.ImageView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.RecyclerView
 import com.margelo.nitro.renderer.AndroidHost
 import com.margelo.nitro.renderer.EndAnchoredList
 import com.margelo.nitro.renderer.HybridListView
@@ -64,6 +65,14 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   // How far the riding children currently lift for the keyboard.
   private var imeBottomPx = 0
   private var boundList: EndAnchoredList? = null
+  private var boundShell: HybridListView.ListViewShell? = null
+  private var imeAnimations = 0
+  // While the keyboard moves, the list keeps this padding and rides by translation instead of
+  // laying out again each frame; -1 when it is not held.
+  private var heldListBottomPx = -1
+  private var appliedListBottomPx = 0
+  private var listOverflowPx = 0
+  private var ridingList: RecyclerView? = null
 
   var anchorsToEnd: Boolean = false
     set(value) {
@@ -95,6 +104,16 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     ViewCompat.setWindowInsetsAnimationCallback(
       this,
       object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+          if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) imeAnimations++
+        }
+
+        override fun onEnd(animation: WindowInsetsAnimationCompat) {
+          if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0 || imeAnimations == 0) return
+          imeAnimations--
+          if (imeAnimations == 0) releaseHeldList()
+        }
+
         override fun onProgress(
           insets: WindowInsetsCompat,
           runningAnimations: MutableList<WindowInsetsAnimationCompat>,
@@ -179,26 +198,38 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     return (imeWindowPx - belowView - lowestGap + (8 * density).roundToInt()).coerceAtLeast(0)
   }
 
-  private fun findEndAnchoredList(root: ViewGroup): EndAnchoredList? {
+  private fun findListShell(root: ViewGroup): HybridListView.ListViewShell? {
     for (i in 0 until root.childCount) {
       val child = root.getChildAt(i)
       if (child === scrollToEndButton) continue
-      if (child is HybridListView.ListViewShell) {
-        return child.endAnchoredList
-      }
+      if (child is HybridListView.ListViewShell) return child
       if (child is ViewGroup) {
-        val found = findEndAnchoredList(child)
+        val found = findListShell(child)
         if (found != null) return found
       }
     }
     return null
   }
 
+  private fun findRecyclerView(view: View): RecyclerView? {
+    if (view is RecyclerView) return view
+    if (view !is ViewGroup) return null
+    for (i in 0 until view.childCount) {
+      val found = findRecyclerView(view.getChildAt(i))
+      if (found != null) return found
+    }
+    return null
+  }
+
   private fun syncBoundList() {
-    val found = findEndAnchoredList(this)
+    val shell = findListShell(this)
+    val found = shell?.endAnchoredList
     if (found !== boundList) {
       boundList?.setOnScrollDistanceFromEndChanged(null)
+      dropHeldList()
       boundList = found
+      boundShell = shell
+      appliedListBottomPx = -1
       if (found != null) {
         found.anchorsToEnd = anchorsToEnd
         found.setOnScrollDistanceFromEndChanged { distPx ->
@@ -242,7 +273,58 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     positionScrollToEndButton(listBottom)
   }
 
-  private fun positionScrollToEndButton(overlayHeight: Int) {
+  private fun setListBottom(pixels: Int) {
+    appliedListBottomPx = pixels
+    boundList?.setExtraBottomPaddingPx(pixels)
+  }
+
+  private fun applyListBottom(listBottom: Int) {
+    val list = boundList ?: return
+    val recycler = boundShell?.let(::findRecyclerView)
+    if (imeAnimations == 0 || recycler == null || appliedListBottomPx < 0) {
+      setListBottom(listBottom)
+      return
+    }
+    if (heldListBottomPx < 0) {
+      heldListBottomPx = appliedListBottomPx
+      listOverflowPx = measureListOverflowPx(list, recycler)
+      ridingList = recycler
+    }
+    // Padding only shrinks while held, so the list never rides down and opens a gap at its top.
+    if (listBottom < heldListBottomPx) {
+      heldListBottomPx = listBottom
+      setListBottom(listBottom)
+    }
+    val rise = max(0, listOverflowPx + listBottom) - max(0, listOverflowPx + heldListBottomPx)
+    recycler.translationY = -rise.toFloat()
+  }
+
+  // Where a pinned list's content ends past its padded end without the extra padding: once the
+  // padding outgrows it, each pixel more scrolls the content one pixel further.
+  private fun measureListOverflowPx(list: EndAnchoredList, recycler: RecyclerView): Int {
+    if (!list.isPinnedToEnd || recycler.childCount == 0) return Int.MIN_VALUE / 2
+    var contentEnd = 0
+    for (i in 0 until recycler.childCount) contentEnd = max(contentEnd, recycler.getChildAt(i).bottom)
+    return recycler.computeVerticalScrollOffset() + contentEnd - recycler.height +
+      recycler.paddingBottom - appliedListBottomPx
+  }
+
+  private fun releaseHeldList() {
+    if (heldListBottomPx < 0) return
+    heldListBottomPx = -1
+    applyInsetsToChildren()
+    // The list scrolls to its new end in a message after this layout; ride until it has.
+    val recycler = ridingList ?: return
+    recycler.post { if (heldListBottomPx < 0) recycler.translationY = 0f }
+  }
+
+  private fun dropHeldList() {
+    heldListBottomPx = -1
+    ridingList?.translationY = 0f
+    ridingList = null
+  }
+
+  private fun positionScrollToEndButton(coveredPx: Int) {
     if (width <= 0 || height <= 0) return
     val left = width - scrollToEndSizePx - scrollToEndMarginPx
     val bottomClearance = coveredPx + (12 * density).roundToInt()
@@ -261,6 +343,12 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     super.onAttachedToWindow()
     ViewCompat.requestApplyInsets(this)
     post { applyInsetsToChildren() }
+  }
+
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    imeAnimations = 0
+    dropHeldList()
   }
 
   override fun onViewAdded(child: View?) {

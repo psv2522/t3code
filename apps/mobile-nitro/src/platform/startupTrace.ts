@@ -47,7 +47,7 @@ export function markEnvironmentShellSubmitted(environmentId: string, registratio
 }
 
 export function markStartupPhase(phase: string): void {
-  if (!liveShellSubmitted) sink?.markStartupPhase(phase);
+  if (startupTraceIsActive()) sink?.markStartupPhase(phase);
 }
 
 export function markFirstThreadRowsSubmitted(): void {
@@ -87,6 +87,10 @@ export function markLiveThreadShellSubmitted(): void {
   });
 }
 
+// An enabled host that never answers keeps the live thread list from ever being submitted.
+const STARTUP_TRACE_LIMIT_MS = 20_000;
+const traceEndsAtMs = Date.now() + STARTUP_TRACE_LIMIT_MS;
+
 export function startupTraceIsActive(): boolean {
-  return !liveShellSubmitted;
+  return !liveShellSubmitted && Date.now() < traceEndsAtMs;
 }

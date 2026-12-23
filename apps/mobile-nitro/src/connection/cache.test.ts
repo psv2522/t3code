@@ -70,6 +70,44 @@ describe("createEnvironmentQueryStore", () => {
       expect(yield* queryStore.store.load(envA, key)).toEqual(Option.none());
     }),
   );
+
+  it.effect("bounds memory by size, still writes evicted payloads and prunes disk once", () =>
+    Effect.gen(function* () {
+      const files = new Map<string, string>();
+      const prunes: Array<string> = [];
+      let reads = 0;
+      const queryStore = createEnvironmentQueryStore({
+        readFile: async (path) => {
+          reads += 1;
+          return files.get(path);
+        },
+        writeFile: async (path, contents) => {
+          files.set(path, contents);
+        },
+        pruneFiles: async (directory) => {
+          prunes.push(directory);
+        },
+        maxChars: 10,
+      });
+
+      yield* queryStore.store.save(envA, "small", "12345");
+      yield* queryStore.store.save(envA, "large", "123456789012");
+      yield* queryStore.store.save(envA, "other", "678901");
+      yield* queryStore.store.save(envB, "small", "1");
+
+      expect(files.size).toBe(4);
+      expect(prunes).toEqual([
+        `${encodeURIComponent(envA)}/queries`,
+        `${encodeURIComponent(envB)}/queries`,
+      ]);
+      expect(yield* queryStore.store.load(envA, "other")).toEqual(Option.some("678901"));
+      expect(reads).toBe(0);
+      expect(yield* queryStore.store.load(envA, "large")).toEqual(Option.some("123456789012"));
+      expect(reads).toBe(1);
+      expect(yield* queryStore.store.load(envA, "small")).toEqual(Option.some("12345"));
+      expect(reads).toBe(2);
+    }),
+  );
 });
 
 describe("createImageStore", () => {

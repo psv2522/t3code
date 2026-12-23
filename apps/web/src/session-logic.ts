@@ -1,4 +1,8 @@
-import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
+import type {
+  ThreadStructure,
+  ThreadStructurePlan,
+  ThreadStructureRuntime,
+} from "@t3tools/client-runtime/state/shell";
 import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import type { AssetResource } from "@t3tools/contracts/assets";
@@ -550,7 +554,7 @@ export interface TimelineEntriesInput {
   readonly attachmentUrlById?: ReadonlyMap<string, string>;
   readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
   readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
-  readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
+  readonly plans?: ReadonlyArray<ThreadStructurePlan>;
   readonly resolve?: MessageResolver;
   readonly locale?: string;
 }

@@ -25,7 +25,6 @@ import { installStoreUpdateChecks } from "./features/appStore/storeUpdate.ts";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator.tsx";
 import { WelcomeCoordinator } from "./features/connection/WelcomeCoordinator.tsx";
 import { HomeScreen } from "./features/home/HomeScreen.tsx";
-import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
 import { installLocalAgentWatch } from "./features/notifications/localAgentWatch.ts";
 import { installIncomingShareRuntime } from "./features/sharing/incomingShareRuntime.ts";
@@ -38,6 +37,7 @@ import { WidgetSyncCoordinator } from "./widgets/WidgetSyncCoordinator.tsx";
 import { useMessages } from "./i18n/messages.ts";
 import { createSheetSplitNavigator } from "./navigation/createSheetSplitNavigator.tsx";
 import { detailScreens } from "./navigation/detailScreens.tsx";
+import { lazyScreen, preloadLazyScreens } from "./navigation/lazyScreen.tsx";
 import {
   NAVIGATION_TAB_LABELS,
   type NavigationTab,
@@ -66,6 +66,22 @@ import { flushComposerDrafts } from "./state/composerDrafts.ts";
 import { useAppearanceTypography } from "./ui/fonts.ts";
 import { buildAndroidChromeConfigJson, useTheme } from "./ui/theme.ts";
 import { installComposeTab, setAlertButtonTitles, setAndroidNavigationStyle } from "./ui/uikit.ts";
+
+const IssuesScreen = lazyScreen(() =>
+  import("./features/issues/IssuesScreen.tsx").then((module) => module.IssuesScreen),
+);
+const ForgeListScreen = lazyScreen(() =>
+  import("./features/forge/forgeList.tsx").then((module) => module.ForgeListScreen),
+);
+const SettingsTab = lazyScreen(() =>
+  import("./features/settings/SettingsTab.tsx").then((module) => module.SettingsTab),
+);
+const UsageScreen = lazyScreen(() =>
+  import("./features/usage/UsageScreen.tsx").then((module) => module.UsageScreen),
+);
+const UsageAccountScreen = lazyScreen(() =>
+  import("./features/usage/UsageAccountScreen.tsx").then((module) => module.UsageAccountScreen),
+);
 
 const Tabs = createBottomTabNavigator<TabRoutes>();
 const RootStack = createStackNavigator<RootRoutes>();
@@ -182,6 +198,7 @@ export function App() {
     const stopMovedThreadDrafts = installMovedThreadDrafts();
     const stopIdleThreadPages = installIdleThreadPages();
     const stopStoreUpdateChecks = installStoreUpdateChecks();
+    preloadLazyScreens();
     return () => {
       stopMovedThreadDrafts();
       stopIdleThreadPages();

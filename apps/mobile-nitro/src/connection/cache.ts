@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { onMemoryPressure } from "../lib/memoryPressure.ts";
 import { t3Platform, toArrayBuffer } from "../platform/native.ts";
 import { onLiveThreadShellDrawn } from "../platform/startupTrace.ts";
 import { isListScrolling, waitForScrollIdle } from "../ui/uikit.ts";
@@ -37,11 +38,24 @@ const waitUntilScrollIdle = Effect.suspend(() =>
     : Effect.void,
 );
 
-// Keep initial cache persistence off the cold-launch critical path while environments are still connecting.
-const waitForLaunchSettled = Effect.callback<void>((resume) => {
-  const stop = onLiveThreadShellDrawn(() => resume(Effect.void));
-  return Effect.sync(stop);
-}).pipe(Effect.timeoutOption("3 seconds"), Effect.asVoid);
+// Keep initial cache persistence off the cold-launch critical path while environments are still
+// connecting. A host that never answers never draws the live list, so one wait settles it.
+let launchSettled = false;
+const waitForLaunchSettled = Effect.suspend(() =>
+  launchSettled
+    ? Effect.void
+    : Effect.callback<void>((resume) => {
+        const stop = onLiveThreadShellDrawn(() => resume(Effect.void));
+        return Effect.sync(stop);
+      }).pipe(
+        Effect.timeoutOption("3 seconds"),
+        Effect.andThen(
+          Effect.sync(() => {
+            launchSettled = true;
+          }),
+        ),
+      ),
+);
 
 const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollIdle));
 
@@ -278,8 +292,10 @@ const paths = {
 const sharedQueryStore = createEnvironmentQueryStore({
   readFile: (path) => t3Platform().readCacheFile(path),
   writeFile: (path, contents) => t3Platform().writeCacheFile(path, contents),
+  pruneFiles: (directory, maxBytes) => t3Platform().pruneCacheFiles(directory, maxBytes),
   waitUntilIdle: waitUntilScrollIdle,
 });
+onMemoryPressure(sharedQueryStore.clearMemory);
 
 export const queryStoreLayer = Layer.succeed(EnvironmentQueryStore, sharedQueryStore.store);
 
@@ -427,15 +443,18 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
       function* (environmentId, snapshot, wanted) {
         const threadId = snapshot.projection.thread.id;
         yield* waitUntilScrollIdle;
-        if (!wanted()) return false;
+        const path = paths.thread(environmentId, threadId);
+        const isOlder = read(path, "save-thread").pipe(
+          Effect.map((stored) => storedThreadIsOlderThan(stored, snapshot.snapshotSequence)),
+        );
+        if (!wanted() || !(yield* isOlder)) return false;
         const encoded = yield* encodeThread({ environmentId, threadId, snapshot }).pipe(
           Effect.mapError(persistenceError("save-thread")),
         );
         if (Option.isNone(encoded)) return false;
-        const path = paths.thread(environmentId, threadId);
-        const stored = yield* read(path, "save-thread");
-        // This app is the store's only writer, and `wanted` rules out its own readers.
-        if (!wanted() || !storedThreadIsOlderThan(stored, snapshot.snapshotSequence)) return false;
+        // Encoding yields, so another save may have written the thread meanwhile. This app is the
+        // store's only writer, and `wanted` rules out its own readers.
+        if (!wanted() || !(yield* isOlder)) return false;
         yield* writeThread(path, encoded.value);
         return true;
       },

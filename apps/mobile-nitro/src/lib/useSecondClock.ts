@@ -1,7 +1,7 @@
 import { durationClock, secondTick } from "@t3tools/client-runtime/clock";
 import { useMemo, useSyncExternalStore } from "react";
 
-import { useAppForeground } from "./screenState.ts";
+import { useAppForeground, useIsFocused } from "./screenState.ts";
 
 const subscribeInactive = () => () => {};
 const inactiveSnapshot = () => 0;
@@ -23,13 +23,16 @@ function useClock(
   active: boolean,
   select?: (nowMs: number) => number,
 ): number {
+  // A screen out of sight reads the time when it renders, but does not tick.
+  const focused = useIsFocused();
   const foreground = useAppForeground();
+  const ticking = focused && foreground && active;
   const readSnapshot = () => {
     const nowMs = active ? clock.getSnapshot() : 0;
     return select ? select(nowMs) : nowMs;
   };
   return useSyncExternalStore(
-    active && foreground ? clock.subscribe : subscribeInactive,
+    ticking ? clock.subscribe : subscribeInactive,
     active || select ? readSnapshot : inactiveSnapshot,
   );
 }

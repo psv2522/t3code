@@ -83,7 +83,7 @@ function Mark(props: { readonly mark: string; readonly fallback: string }) {
   if (mark === undefined) return <Icon name={props.fallback} size={MARK_SIZE} color={theme.icon} />;
   return (
     <Image
-      image={mark.image}
+      image={mark.image()}
       resizeMode="contain"
       layout={{ width: MARK_SIZE, height: MARK_SIZE }}
       {...(mark.tinted ? { style: { tintColor: theme.icon } } : {})}

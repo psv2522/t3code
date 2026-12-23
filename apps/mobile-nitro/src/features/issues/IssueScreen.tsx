@@ -66,6 +66,7 @@ import { issueStatus, issueTimeline } from "./issuePresentation.ts";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { sameMinute, sameRowData } from "../../ui/listRowEquality.ts";
 
 type IssueAccess = NonNullable<ReturnType<typeof useIssueAccess>>;
 
@@ -805,7 +806,36 @@ function IssueRoute(props: { readonly params: IssueParams }) {
       });
   };
 
-  const [rows] = useState(() => new ListDataSource<Rows>());
+  const [rows] = useState(
+    () =>
+      new ListDataSource<Rows>({
+        isContentEqualByType: {
+          identity: (left, right) =>
+            left.data.detail === right.data.detail &&
+            left.data.access === right.data.access &&
+            left.data.busy === right.data.busy &&
+            sameMinute(left.data.nowMs, right.data.nowMs),
+          error: sameRowData,
+          loading: () => true,
+          description: sameRowData,
+          linkedPullRequests: sameRowData,
+          linkedThreads: sameRowData,
+          workflowRuns: sameRowData,
+          heading: sameRowData,
+          older: sameRowData,
+          empty: () => true,
+          comment: (left, right) =>
+            left.data.comment === right.data.comment &&
+            left.data.canReact === right.data.canReact &&
+            sameMinute(left.data.nowMs, right.data.nowMs),
+          event: (left, right) =>
+            left.data.event === right.data.event &&
+            left.data.sentence === right.data.sentence &&
+            sameMinute(left.data.nowMs, right.data.nowMs),
+          message: sameRowData,
+        },
+      }),
+  );
   const canReact = access?.react === true;
   const shownError = mutationError ?? olderCommentsError ?? (detail ? detailError : null);
 

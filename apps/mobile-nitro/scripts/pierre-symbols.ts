@@ -544,12 +544,15 @@ NodeFS.writeFileSync(
     'import type { ImageLoader } from "nitro-ui-renderer/hybrids";\n\n' +
     [...writtenNames]
       .toSorted()
-      .map((name) => `import ${identifier(name)} from "./pierre-android/${name}.svg";`)
+      .map(
+        (name) =>
+          `import { lazyImage as ${identifier(name)} } from "./pierre-android/${name}.svg";`,
+      )
       .join("\n") +
     "\n\n/** Units of margin around each icon's 24 grid, for badges Pierre draws past it. */\n" +
     `export const PIERRE_ICON_PAD = ${PAD};\n\n` +
     "/** Android's Pierre icons for SF Symbol names, drawn in a (24 + 2 × pad) box. */\n" +
-    "export const pierreSymbolIcons: Record<string, ImageLoader> = {\n" +
+    "export const pierreSymbolIcons: Record<string, () => ImageLoader> = {\n" +
     mapped
       .map(([symbol, ref]) => `  ${JSON.stringify(symbol)}: ${identifier(written.get(ref)!)},`)
       .join("\n") +

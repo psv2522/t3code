@@ -2,10 +2,15 @@ import { Android, iOS, type HybridObject } from "nitro-core";
 
 export * from "#nitro/T3Platform";
 
-/** The device's network path: `status` is online, offline or unknown; `kind` the interface in use. */
+/**
+ * The device's network path: `status` is online, offline or unknown; `kind` the interface in use;
+ * `network` an opaque id that changes when another network of the same kind takes over or the
+ * network passes validation (empty where the platform has none).
+ */
 export interface NetworkPath {
   readonly status: string;
   readonly kind: string;
+  readonly network: string;
 }
 
 /** What the relay needs to know about this build to reach it with pushes. */
@@ -141,6 +146,12 @@ export declare class T3Platform extends HybridObject {
   /** Removes the cache file or directory at `path`; absent paths are fine. Off the main thread. */
   removeCacheFiles(path: string): Promise<void>;
 
+  /**
+   * Removes the least recently written files directly in the directory at `path` until the rest
+   * total at most `maxBytes`. Off the main thread.
+   */
+  pruneCacheFiles(path: string, maxBytes: number): Promise<void>;
+
   /** The app's state: `active`, `inactive` or `background`. */
   getAppState(): string;
 
@@ -153,6 +164,9 @@ export declare class T3Platform extends HybridObject {
 
   /** Calls `listener` on the main thread with each new app state; `undefined` removes it. */
   setAppStateListener(listener: ((state: string) => void) | undefined): void;
+
+  /** Calls `listener` when the system asks the app to free memory; `undefined` removes it. */
+  setMemoryPressureListener(listener: (() => void) | undefined): void;
 
   /** The current network path (`unknown` until the first update). */
   getNetworkPath(): NetworkPath;

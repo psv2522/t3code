@@ -111,6 +111,7 @@ import {
   markEnvironmentShellSubmitted,
   markFirstThreadRowsSubmitted,
   markLiveThreadShellSubmitted,
+  startupTraceIsActive,
 } from "../../platform/startupTrace.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import {
@@ -618,7 +619,10 @@ export function HomeScreen() {
 
 function ChatsStartupTrace() {
   const focused = useIsFocused();
-  const threadShellSync = useAtomValueWhileVisible(threadShellSyncAtom, focused);
+  const threadShellSync = useAtomValueWhileVisible(
+    threadShellSyncAtom,
+    focused && startupTraceIsActive(),
+  );
   // This sibling's effect runs after ChatsContent submits its rows.
   useLayoutEffect(() => {
     if (!focused) return;

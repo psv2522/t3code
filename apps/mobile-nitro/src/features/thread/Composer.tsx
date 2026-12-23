@@ -132,6 +132,7 @@ import {
   sentOverSuggestionAtom,
   setComposerDraftText,
   setFreshSessionPending,
+  setTypedComposerDraftText,
   setKeepFullHistory,
   setSentOverSuggestion,
   useComposerDraftsReady,
@@ -187,7 +188,7 @@ import {
 } from "./AssistantCitationSheet.tsx";
 import { CompactBeforeSendControl, useCompactBeforeSend } from "./CompactBeforeSend.tsx";
 import { composerChips } from "./composerChips.ts";
-import { nextComposerTextSize } from "./composerTextSize.logic.ts";
+import { composerWrapWidth, nextComposerTextSize } from "./composerTextSize.logic.ts";
 import {
   ComposerCommandMenu,
   type ComposerMenuEdit,
@@ -698,8 +699,10 @@ export const Composer = memo(function Composer(props: {
   const [handingOff, setHandingOff] = useState(false);
   const [sendInFlight, setSendInFlight] = useState(false);
   const sendInFlightRef = useRef(false);
-  const { followUpBehavior, composerEnterBehavior, rawAudioEnabled, dictationEnabled } =
-    useAtomValue(preferencesAtom);
+  const followUpBehavior = useAtomValue(preferencesAtom, (p) => p.followUpBehavior);
+  const composerEnterBehavior = useAtomValue(preferencesAtom, (p) => p.composerEnterBehavior);
+  const rawAudioEnabled = useAtomValue(preferencesAtom, (p) => p.rawAudioEnabled);
+  const dictationEnabled = useAtomValue(preferencesAtom, (p) => p.dictationEnabled);
   // The draft's fitted text height, whether it has its own row above the controls (apps/mobile's
   // expanded editor), and the width it had inline, so a draft that fits there collapses again.
   const [textSize, setTextSize] = useState({
@@ -754,6 +757,13 @@ export const Composer = memo(function Composer(props: {
     modelTokens.current = result.models;
     return result.chips;
   };
+  const shownChips = useRef("");
+  const chipsChanged = (chips: ReturnType<typeof chipsFor>) => {
+    const key = JSON.stringify(chips);
+    const changed = key !== shownChips.current;
+    shownChips.current = key;
+    return changed;
+  };
   const chipInputsKey = useMemo(
     () => `${[...skillLabels].join()}\u0000${[...modelLabels].join()}`,
     [skillLabels, modelLabels],
@@ -764,12 +774,14 @@ export const Composer = memo(function Composer(props: {
   });
   // The native editor holds chips drawn from labels and colors that can load after its text.
   useEffect(() => {
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- re-chips only when those change
     const text = draftRef.current;
     if (text === "" && inlineTokens.current.length === 0 && modelTokens.current.length === 0) {
       return;
     }
-    editor.current?.setChips(text, latestChipsFor.current(text));
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- re-chips only when those change
+    const chips = latestChipsFor.current(text);
+    shownChips.current = JSON.stringify(chips);
+    editor.current?.setChips(text, chips);
   }, [chipInputsKey, theme, m, locale]);
 
   const track = (text: string, range: Selection | null) => {
@@ -784,13 +796,17 @@ export const Composer = memo(function Composer(props: {
     setTrigger((current) => (sameComposerTrigger(current, next) ? current : next));
   };
 
-  const showDraft = (text: string, selectionStart = text.length, selectionEnd = selectionStart) => {
+  const showDraft = (text: string, caret?: number, caretEnd?: number) => {
+    const selectionStart = caret ?? text.length;
+    const selectionEnd = caretEnd ?? selectionStart;
     draftRef.current = text;
     track(text, { start: selectionStart, end: selectionEnd });
     setDraft(text);
     setComposerDraftText(draftKey, text);
     if (text === "") setTextSize((size) => ({ ...size, expanded: false }));
-    editor.current?.setDocument({ text, selectionStart, selectionEnd }, chipsFor(text));
+    const chips = chipsFor(text);
+    chipsChanged(chips);
+    editor.current?.setDocument({ text, selectionStart, selectionEnd }, chips);
   };
   // A send can end after this composer closed, or while it shows another draft, such as a queued
   // message being edited. Then the text goes where the draft is now.
@@ -876,7 +892,7 @@ export const Composer = memo(function Composer(props: {
     if (!draftsReady || draftRef.current !== "") return;
     const saved = readComposerDraft(draftKey).text;
     if (saved !== "") latestReplaceDraft.current(saved);
-  }, [draftsReady, draftKey]);
+  }, [draftsReady, draftKey, draftRef]);
   // The native editor holds its own text, so it takes the other draft's when an edit opens or ends.
   const shownDraftKey = useRef(draftKey);
   useLayoutEffect(() => {
@@ -1144,22 +1160,20 @@ export const Composer = memo(function Composer(props: {
     if (showingAudioHint.current) return;
     if (!acceptsAudio || rawAudioEnabled !== null) return dictation.start();
     showingAudioHint.current = true;
-    try {
-      void savePreferences({ rawAudioEnabled: false }).catch(() => {});
-      const choice = await showAlert(
-        m(msg("Raw audio")),
-        m(msg("This model accepts audio. You can turn on raw audio in Voice settings.")),
-        [
-          { title: m(msg("Cancel")), style: "cancel" },
-          { title: m(msg("Voice settings")) },
-          { title: m(msg("Start dictation")) },
-        ],
-      );
-      if (choice === 1) openAppLink({ kind: "settings", screen: { name: "Voice" } });
-      if (choice === 2) dictation.start();
-    } finally {
+    void savePreferences({ rawAudioEnabled: false }).catch(() => {});
+    const choice = await showAlert(
+      m(msg("Raw audio")),
+      m(msg("This model accepts audio. You can turn on raw audio in Voice settings.")),
+      [
+        { title: m(msg("Cancel")), style: "cancel" },
+        { title: m(msg("Voice settings")) },
+        { title: m(msg("Start dictation")) },
+      ],
+    ).finally(() => {
       showingAudioHint.current = false;
-    }
+    });
+    if (choice === 1) openAppLink({ kind: "settings", screen: { name: "Voice" } });
+    if (choice === 2) dictation.start();
   };
   const phase = dictation.state.phase;
   const recording = phase === "recording";
@@ -1514,17 +1528,19 @@ export const Composer = memo(function Composer(props: {
     }
     sendInFlightRef.current = true;
     setSendInFlight(true);
-    let handOffSucceeded = false;
-    try {
-      handOffSucceeded =
-        (await performSend(followUp, sending, typed, text, records, sendingReviewCommentIds)) ===
-        true;
-    } finally {
-      if (!handOffSucceeded) {
-        sendInFlightRef.current = false;
-        setSendInFlight(false);
-      }
-    }
+    const release = () => {
+      sendInFlightRef.current = false;
+      setSendInFlight(false);
+    };
+    await performSend(followUp, sending, typed, text, records, sendingReviewCommentIds).then(
+      (handedOff) => {
+        if (handedOff !== true) release();
+      },
+      (error: unknown) => {
+        release();
+        throw error;
+      },
+    );
   };
 
   const queuedFollowUp = useRef<{
@@ -2078,19 +2094,22 @@ export const Composer = memo(function Composer(props: {
                 }
                 textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
                 maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
+                wrapWidth={composerWrapWidth(textSize)}
                 {...(props.onFocusChange === undefined
                   ? {}
                   : { onFocusChange: props.onFocusChange })}
                 onAttach={(handle) => {
                   editor.current = handle;
                   const text = draftRef.current;
+                  const chips = chipsFor(text);
+                  chipsChanged(chips);
                   handle.setDocument(
                     {
                       text,
                       selectionStart: selection.current?.start ?? text.length,
                       selectionEnd: selection.current?.end ?? text.length,
                     },
-                    chipsFor(text),
+                    chips,
                   );
                   return () => {
                     if (editor.current === handle) editor.current = null;
@@ -2112,9 +2131,10 @@ export const Composer = memo(function Composer(props: {
                   const previous = draftRef.current;
                   draftRef.current = state.text;
                   setDraft(state.text);
-                  setComposerDraftText(draftKey, state.text);
+                  setTypedComposerDraftText(draftKey, state.text);
                   track(state.text, { start: state.selectionStart, end: state.selectionEnd });
-                  editor.current?.setChips(state.text, chipsFor(state.text));
+                  const chips = chipsFor(state.text);
+                  if (chipsChanged(chips)) editor.current?.setChips(state.text, chips);
                   offerToSecurePastedKeys(previous, state.text);
                 }}
                 onSelectionChange={(state) =>

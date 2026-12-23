@@ -9,13 +9,22 @@ import {
   useSyncExternalStore,
 } from "react";
 import { registerApp, ScrollView, ScrollViewContent, Text } from "nitro-ui-renderer";
+import { setClockPaused } from "@t3tools/client-runtime/clock";
 
+import { releaseMemory } from "./lib/memoryPressure.ts";
+import { currentAppState, onAppStateChange } from "./platform/deviceSignals.ts";
+import { t3Platform } from "./platform/native.ts";
 import {
   markPerf,
   markStartupPhase,
   onFirstThreadRowsLoaded,
   onLiveThreadShellDrawn,
 } from "./platform/startupTrace.ts";
+
+// Shared tick and deadline timers would wake JavaScript for views nobody can see.
+setClockPaused(currentAppState() === "background");
+onAppStateChange((state) => setClockPaused(state === "background"));
+t3Platform().setMemoryPressureListener(releaseMemory);
 
 // Pool simulators do not stream app logs back, so startup failures render on screen.
 function FailureScreen(props: { readonly error: unknown }) {
@@ -110,13 +119,19 @@ const appLoad = import("./platform/intlPolyfills.ts")
       prewarmStops.push(appAtomRegistry.mount(environmentCatalog.catalogAtom));
       // What Chats reads at its first render. Mounted here, each environment's cached config
       // and connection state load while the app module evaluates, so the list is built once.
-      prewarmStops.push(
+      const listPrewarms = [
         appAtomRegistry.mount(threadListEnvironmentsAtom),
         appAtomRegistry.mount(workspaceStateAtom),
         appAtomRegistry.mount(environmentOperateScopesAtom),
         appAtomRegistry.mount(steadyNavigationThreadShellsAtom),
         appAtomRegistry.mount(environmentProjects.projectsAtom),
-      );
+      ];
+      const stopListPrewarms = () => {
+        for (const stop of listPrewarms.splice(0)) stop();
+      };
+      // Chats holds these once its rows are on screen. Held here too, they would keep
+      // recomputing behind a thread after Chats stops reading them.
+      prewarmStops.push(onFirstThreadRowsLoaded(stopListPrewarms), stopListPrewarms);
       prewarmStops.push(
         appAtomRegistry.subscribe(
           environmentCatalog.catalogValueAtom,

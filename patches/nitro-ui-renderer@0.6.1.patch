@@ -3011,7 +3011,7 @@ index 00e7b1a433b80bb968d4a06f94c48466a3f9d0bc..87274cd5febad2e55415d29ad109416a
    }
  }
 diff --git a/android/src/main/java/com/margelo/nitro/renderer/HybridListView.kt b/android/src/main/java/com/margelo/nitro/renderer/HybridListView.kt
-index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263eccd07cd 100644
+index 945081000bda76cb86de3c93b04c544d1a8550e6..e061be51710a8954322cd453d5e669eac2a18ac5 100644
 --- a/android/src/main/java/com/margelo/nitro/renderer/HybridListView.kt
 +++ b/android/src/main/java/com/margelo/nitro/renderer/HybridListView.kt
 @@ -1,24 +1,64 @@
@@ -3465,7 +3465,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
        val crossAxisPixels = if (horizontal) {
          height.toDouble() - recyclerView.paddingTop - recyclerView.paddingBottom
        } else {
-@@ -335,24 +647,56 @@ class HybridListView private constructor(
+@@ -335,24 +647,60 @@ class HybridListView private constructor(
        val crossAxisSize = crossAxisPixels.coerceAtLeast(0.0) / density
        val crossAxisChanged = appliedCrossAxisSize != crossAxisSize
        appliedCrossAxisSize = crossAxisSize
@@ -3488,14 +3488,18 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
 +        adapterChanged = true
 +      }
        val hasAnchor = width > 0 && height > 0 && anchorPosition != RecyclerView.NO_POSITION
++      // A streaming cell that grows applies no snapshot, and still has to keep the end in view.
 +      val shouldPinToEnd =
-+        !hasAnchor && _anchorsToEnd && pinnedToEnd && !horizontal && width > 0 && height > 0 &&
-+          items.isNotEmpty() && snapshot != null
++        !hasAnchor && _anchorsToEnd && pinnedToEnd && !userDragging && !horizontal && width > 0 &&
++          height > 0 && items.isNotEmpty()
        // An offscreen self-sizing cell must be attached before its alignment is known.
        if (hasAnchor && layoutManager.findViewByPosition(anchorPosition) == null) {
          layoutManager.scrollToPositionWithOffset(anchorPosition, 0)
 +        needsContentLayout = true
-+      } else if (shouldPinToEnd) {
++      } else if (
++        shouldPinToEnd &&
++          (snapshot != null || layoutManager.findViewByPosition(items.lastIndex) == null)
++      ) {
 +        layoutManager.scrollToPositionWithOffset(items.lastIndex, -1_000_000)
 +        needsContentLayout = true
 +      }
@@ -3532,7 +3536,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
        if (snapshot != null) {
          val animator = recyclerView.itemAnimator
          if (animator == null) {
-@@ -360,6 +704,7 @@ class HybridListView private constructor(
+@@ -360,6 +708,7 @@ class HybridListView private constructor(
          } else {
            animator.isRunning { completeSnapshot(generation) }
          }
@@ -3540,7 +3544,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
        }
      } finally {
        isApplying = false
-@@ -369,6 +714,7 @@ class HybridListView private constructor(
+@@ -369,6 +718,7 @@ class HybridListView private constructor(
  
    private fun clearNativeDataSource() {
      needsClearDataSource = false
@@ -3548,7 +3552,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
      recyclerView.stopScroll()
      recyclerView.itemAnimator?.endAnimations()
      val previousCount = items.size
-@@ -383,11 +729,17 @@ class HybridListView private constructor(
+@@ -383,11 +733,17 @@ class HybridListView private constructor(
    private fun applySnapshotUpdate(snapshot: PendingSnapshot) {
      snapshotGeneration += 1
      val previous = items
@@ -3567,17 +3571,16 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
        CellItem(descriptor, stableId, viewType)
      }
      val difference = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-@@ -401,7 +753,8 @@ class HybridListView private constructor(
+@@ -401,7 +757,7 @@ class HybridListView private constructor(
        override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
          val oldItem = previous[oldItemPosition].descriptor
          val newItem = next[newItemPosition].descriptor
 -        return oldItem.version == newItem.version && oldItemPosition == newItemPosition
-+        return oldItem.version == newItem.version && oldItemPosition == newItemPosition &&
-+          newItemPosition !in reordered
++        return oldItem.version == newItem.version && newItemPosition !in reordered
        }
      })
      recyclerView.itemAnimator?.endAnimations()
-@@ -428,9 +781,13 @@ class HybridListView private constructor(
+@@ -428,9 +784,13 @@ class HybridListView private constructor(
      if (isClosed) return
      isClosed = true
      onScroll = null
@@ -3591,7 +3594,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
      clearRefreshControl()
      clearDataSource()
      RuntimeResources.unregister(this)
-@@ -496,6 +853,50 @@ class HybridListView private constructor(
+@@ -496,6 +856,50 @@ class HybridListView private constructor(
      val viewType: Int,
    )
  
@@ -3642,7 +3645,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
    private class TrackedRow {
      var holder: RecyclerView.ViewHolder? = null
      var itemId = RecyclerView.NO_ID
-@@ -543,9 +944,12 @@ class HybridListView private constructor(
+@@ -543,9 +947,12 @@ class HybridListView private constructor(
      }
    }
  
@@ -3656,7 +3659,7 @@ index 945081000bda76cb86de3c93b04c544d1a8550e6..68e95365eeb5001c6ea68c4d980e7263
  
      override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
        val width = MeasureSpec.getSize(widthMeasureSpec)
-@@ -554,12 +958,23 @@ class HybridListView private constructor(
+@@ -554,12 +961,23 @@ class HybridListView private constructor(
      }
  
      override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -6876,6 +6879,55 @@ index 1559456fe3b692b628f844a0e2f2064ff443f685..2ec8fc0f39d3c675cfe0d200ca22e13c
 +    view.isUserInteractionEnabled = enabled;
    },
  };
+diff --git a/src/assets.d.ts b/src/assets.d.ts
+index fdf1366d33802ad846513d8806f45a4d665e7491..2502496db9749c36689189989c01fe9c05696245 100644
+--- a/src/assets.d.ts
++++ b/src/assets.d.ts
+@@ -3,6 +3,8 @@ declare module '*.svg' {
+ 
+   const image: ImageLoader
+   export default image
++  /** The same image, its native loader created on the first call. */
++  export function lazyImage(): ImageLoader
+ }
+ 
+ declare module '*.png' {
+@@ -10,6 +12,8 @@ declare module '*.png' {
+ 
+   const image: ImageLoader
+   export default image
++  /** The same image, its native loader created on the first call. */
++  export function lazyImage(): ImageLoader
+ }
+ 
+ declare module '*.jpg' {
+@@ -17,6 +21,8 @@ declare module '*.jpg' {
+ 
+   const image: ImageLoader
+   export default image
++  /** The same image, its native loader created on the first call. */
++  export function lazyImage(): ImageLoader
+ }
+ 
+ declare module '*.jpeg' {
+@@ -24,6 +30,8 @@ declare module '*.jpeg' {
+ 
+   const image: ImageLoader
+   export default image
++  /** The same image, its native loader created on the first call. */
++  export function lazyImage(): ImageLoader
+ }
+ 
+ declare module '*.webp' {
+@@ -31,6 +39,8 @@ declare module '*.webp' {
+ 
+   const image: ImageLoader
+   export default image
++  /** The same image, its native loader created on the first call. */
++  export function lazyImage(): ImageLoader
+ }
+ 
+ declare module '*.ttf' {
 diff --git a/src/components/Image/Image.tsx b/src/components/Image/Image.tsx
 index de99141abd689a65371537dc988909a8810b18a1..004d8a5e7e2a8cd40d684ee265f9771987fd756a 100644
 --- a/src/components/Image/Image.tsx

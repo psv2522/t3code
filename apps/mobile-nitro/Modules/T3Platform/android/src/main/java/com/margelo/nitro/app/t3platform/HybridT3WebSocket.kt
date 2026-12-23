@@ -33,7 +33,7 @@ class HybridT3WebSocket private constructor(
   private sealed interface PendingMessage {
     val byteCount: Int
     data class Text(val text: String) : PendingMessage {
-      override val byteCount: Int = text.toByteArray(Charsets.UTF_8).size
+      override val byteCount: Int by lazy(LazyThreadSafetyMode.NONE) { text.toByteArray(Charsets.UTF_8).size }
     }
     data class Binary(val bytes: ByteArray) : PendingMessage {
       override val byteCount: Int = bytes.size
@@ -211,8 +211,9 @@ class HybridT3WebSocket private constructor(
       onError = null
       onClosed = null
     }
+    // A graceful close waits up to a minute for a peer that may be gone with the old network.
     if (cancelSocket) {
-      socket.close(1000, null)
+      socket.cancel()
     }
     if (errorMessage != null) {
       errListener?.callAndForget(errorMessage)
@@ -224,8 +225,8 @@ class HybridT3WebSocket private constructor(
     private const val MAX_PENDING_MESSAGES = 64
     private const val MAX_PENDING_BYTES = 1_048_576
 
+    // No OkHttp pings: the RPC session pings on its own, slower in the background.
     private val sharedClient: OkHttpClient = OkHttpClient.Builder()
-      .pingInterval(25, TimeUnit.SECONDS)
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .build()
 

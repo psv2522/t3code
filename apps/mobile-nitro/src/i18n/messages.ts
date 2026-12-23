@@ -25,6 +25,20 @@ const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: unknow
   sv: () => import("../../../mobile/src/i18n/translations/sv.json", { with: { type: "json" } }),
 };
 
+// English plural rules install with the polyfill; other languages load when chosen.
+const PLURAL_RULES: Readonly<Record<string, () => Promise<unknown>>> = {
+  es: () => import("@formatjs/intl-pluralrules/locale-data/es"),
+  zh: () => import("@formatjs/intl-pluralrules/locale-data/zh"),
+  "pt-BR": () => import("@formatjs/intl-pluralrules/locale-data/pt"),
+  fr: () => import("@formatjs/intl-pluralrules/locale-data/fr"),
+  de: () => import("@formatjs/intl-pluralrules/locale-data/de"),
+  ja: () => import("@formatjs/intl-pluralrules/locale-data/ja"),
+  ko: () => import("@formatjs/intl-pluralrules/locale-data/ko"),
+  pl: () => import("@formatjs/intl-pluralrules/locale-data/pl"),
+  ru: () => import("@formatjs/intl-pluralrules/locale-data/ru"),
+  sv: () => import("@formatjs/intl-pluralrules/locale-data/sv"),
+};
+
 let gtInitPromise: Promise<void> | undefined;
 
 // Defer GT setup until Intl.Locale / Intl.PluralRules polyfills are installed before
@@ -124,6 +138,7 @@ export async function applyLanguage(
   );
   const generation = ++requestedGeneration;
   await ensureGTInitialized();
+  await PLURAL_RULES[selection.catalogLocale]?.();
   await setLocale(selection.catalogLocale);
   // A later call may have asked for another language while this catalog loaded.
   if (generation !== requestedGeneration) return;

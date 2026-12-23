@@ -97,16 +97,9 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           });
           return;
         }
-        if (state !== "active") return;
-        const wakeup = resolveNitroApplicationActiveWakeup({
-          nativeBackgroundDurationMs: lastBackgroundDurationMs(),
-          fallbackBackgroundedAtMs: backgroundedAtMs,
-          nowMs: Date.now(),
-          launchedAtMs,
-        });
-        backgroundedAtMs = null;
-        launchedAtMs = null;
-        if (wakeup !== null) Queue.offerUnsafe(queue, wakeup);
+        heldKey = undefined;
+        releaseForeground();
+        advance(pathKey(path));
       });
       return () => {
         releaseForeground();

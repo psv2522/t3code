@@ -1,8 +1,19 @@
 diff --git a/src/nativeAssets.ts b/src/nativeAssets.ts
-index 048ee91fe846b9131cb2eca83f6fdc5a15e97df0..b7a110684d8a616634fce2338ea3e40074057080 100644
+index 048ee91fe846b9131cb2eca83f6fdc5a15e97df0..5d8c5cd674a4b3e6d47ae079d571adcb51143801 100644
 --- a/src/nativeAssets.ts
 +++ b/src/nativeAssets.ts
-@@ -133,13 +133,27 @@ export { default } from ${serializedModuleId};
+@@ -96,8 +96,9 @@ export function nativeAssets(
+       assets.set(moduleId, asset)
+ 
+       const serializedModuleId = JSON.stringify(moduleId)
++      const exports = asset.kind === 'font' ? 'default' : 'default, lazyImage'
+       const code = `
+-export { default } from ${serializedModuleId};
++export { ${exports} } from ${serializedModuleId};
+ `.trim()
+       return { code: code, moduleSideEffects: false }
+     },
+@@ -133,13 +134,27 @@ export { default } from ${serializedModuleId};
    }
  }
  
@@ -33,3 +44,39 @@ index 048ee91fe846b9131cb2eca83f6fdc5a15e97df0..b7a110684d8a616634fce2338ea3e400
  export default ${serializedName};
  `.trim()
    return { code: code }
+diff --git a/src/runtime/devImageAsset.ts b/src/runtime/devImageAsset.ts
+index bae759d6f3ec5e99aa4ffdd41bf37abccb36d897..f1acf5b6bd30a36990c497a778cffe0fdd9e1461 100644
+--- a/src/runtime/devImageAsset.ts
++++ b/src/runtime/devImageAsset.ts
+@@ -13,6 +13,11 @@ const load = async () => {
+   }
+   return response.arrayBuffer()
+ }
+-const image = new ImageLoader(load)
++const image = /* @__PURE__ */ new ImageLoader(load)
+ 
+ export default image
++
++let lazy: ImageLoader | undefined
++export function lazyImage(): ImageLoader {
++  return (lazy ??= new ImageLoader(load))
++}
+diff --git a/src/runtime/imageAsset.ts b/src/runtime/imageAsset.ts
+index 430d530793dfa51ecdc356ec183e1f66ea86208d..897399813d0890fc4a8e31039422d2590236acd5 100644
+--- a/src/runtime/imageAsset.ts
++++ b/src/runtime/imageAsset.ts
+@@ -2,6 +2,13 @@ import { ImageLoader } from 'nitro-ui-renderer/hybrids'
+ import assetName from 'nitro:asset-name'
+ 
+ const load = async () => ({ resourceName: assetName })
+-const image = new ImageLoader(load)
++const image = /* @__PURE__ */ new ImageLoader(load)
+ 
+ export default image
++
++// Each loader is a native object. Tables of hundreds of icons import this instead, so a loader
++// exists only once something draws it.
++let lazy: ImageLoader | undefined
++export function lazyImage(): ImageLoader {
++  return (lazy ??= new ImageLoader(load))
++}
