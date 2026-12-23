@@ -56,10 +56,11 @@ describe("mobile-nitro i18n (GT v12)", () => {
     },
   );
 
-  it("keeps cached plural answers apart for rules that differ", () => {
+  it("keeps cached plural answers apart for rules that differ", async () => {
     const ask = (rules: Intl.PluralRules) => [1, 2].map((count) => rules.select(count));
     expect(ask(new Intl.PluralRules("en"))).toEqual(["one", "other"]);
     expect(ask(new Intl.PluralRules("en", { type: "ordinal" }))).toEqual(["one", "two"]);
+    await applyLanguage("system", ["ru"]);
     expect(ask(new Intl.PluralRules("ru"))).toEqual(["one", "few"]);
     expect(new Intl.PluralRules("en", { minimumFractionDigits: 1 }).select(1)).toBe("other");
   });

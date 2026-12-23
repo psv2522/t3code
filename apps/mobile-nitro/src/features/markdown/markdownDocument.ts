@@ -31,6 +31,7 @@ import {
 } from "@t3tools/shared/markdownProseFileLinks";
 import { createMarkdownBlockFold } from "@t3tools/shared/markdownStreamBlocks";
 
+import { onMemoryPressure } from "../../lib/memoryPressure.ts";
 import { messageLinkTarget } from "../thread/messageLinks.ts";
 
 // apps/mobile's useEnrichedLinkVariants pill geometry.
@@ -73,16 +74,41 @@ export function joinLinksJson(first: string, second: string): string {
 const SCHEME = /^[a-z][a-z\d+.-]*:(?!\d)/i;
 const MAX_CACHED = 256;
 
+let streamingRead = false;
+
+/**
+ * Runs `read` keeping only the latest result of each cache when `streaming`: every delta of a
+ * streaming reply is a new string that would evict the finished messages rows rebind.
+ */
+export function readMarkdown<T>(streaming: boolean | undefined, read: () => T): T {
+  if (streaming !== true || streamingRead) return read();
+  streamingRead = true;
+  try {
+    return read();
+  } finally {
+    streamingRead = false;
+  }
+}
+
 /** Memoizes by markdown string: rows rebind the same messages as they scroll. */
 function cached<T>(compute: (markdown: string) => T) {
   const cache = new Map<string, T>();
+  let latest: { readonly markdown: string; readonly value: T } | undefined;
+  onMemoryPressure(() => {
+    cache.clear();
+    latest = undefined;
+  });
   return (markdown: string): T => {
     let value = cache.get(markdown);
-    if (value === undefined) {
-      if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value!);
-      value = compute(markdown);
-      cache.set(markdown, value);
+    if (value !== undefined) return value;
+    value = latest?.markdown === markdown ? latest.value : compute(markdown);
+    if (streamingRead) {
+      latest = { markdown, value };
+      return value;
     }
+    latest = undefined;
+    if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value!);
+    cache.set(markdown, value);
     return value;
   };
 }

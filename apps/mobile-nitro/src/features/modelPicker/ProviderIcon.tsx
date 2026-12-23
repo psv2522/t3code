@@ -88,7 +88,7 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
   }
   return (
     <Image
-      image={icon[theme.appearance]}
+      image={icon[theme.appearance]()}
       resizeMode="contain"
       layout={sizeLayout}
       {...(opacityStyle === undefined ? {} : { style: opacityStyle })}

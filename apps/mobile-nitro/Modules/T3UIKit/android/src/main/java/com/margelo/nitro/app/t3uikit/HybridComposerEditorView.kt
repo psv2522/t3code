@@ -177,6 +177,13 @@ private constructor(
       editor.maxInputChars = value.toInt().coerceAtLeast(0)
     }
 
+  override var wrapWidth: Double = 0.0
+    set(value) {
+      if (field == value) return
+      field = value
+      reportContentSize()
+    }
+
   private var onChange: Callback<(state: ComposerEditorState) -> Unit>? = null
   private var onSelectionChange: Callback<(state: ComposerEditorState) -> Unit>? = null
   private var onFocusChange: Callback<(focused: Boolean) -> Unit>? = null
@@ -186,7 +193,7 @@ private constructor(
   private var onChipPress: Callback<(source: String, start: Double, end: Double) -> Unit>? = null
   private var onContentSizeChange: Callback<(width: Double, height: Double, viewWidth: Double) -> Unit>? = null
   private var lastHeight = -1.0
-  private var lastLineWidth = -1.0
+  private var lastFitsWrap: Boolean? = null
   private var lastViewWidth = -1.0
 
   init {
@@ -271,16 +278,17 @@ private constructor(
     val height = layout.height / density.toDouble()
     val singleLineWidth = if (layout.lineCount <= 1) layout.getLineWidth(0) / density.toDouble() else 0.0
     val viewWidth = editor.width / density.toDouble()
-    // The width decides when an expanded draft fits inline again, so it reports on its own.
+    // A one-line draft's width only matters as it crosses wrapWidth, not on every keystroke.
+    val fitsWrap = singleLineWidth > 0 && singleLineWidth <= wrapWidth
     if (
       abs(height - lastHeight) < 0.5 &&
-        abs(singleLineWidth - lastLineWidth) < 0.5 &&
+        fitsWrap == lastFitsWrap &&
         abs(viewWidth - lastViewWidth) < 0.5
     ) {
       return
     }
     lastHeight = height
-    lastLineWidth = singleLineWidth
+    lastFitsWrap = fitsWrap
     lastViewWidth = viewWidth
     onContentSizeChange?.callAndForget(singleLineWidth, height, viewWidth)
   }

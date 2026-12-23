@@ -9,10 +9,12 @@ import android.appwidget.AppWidgetManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -265,6 +267,16 @@ class HybridT3Platform : HybridT3PlatformSpec() {
       }
     }
 
+  override fun pruneCacheFiles(path: String, maxBytes: Double): Promise<Unit> =
+    Promise.async {
+      val files = cacheFile(path).listFiles(File::isFile) ?: return@async
+      var kept = 0L
+      for ((file, _) in files.map { it to it.lastModified() }.sortedByDescending { it.second }) {
+        kept += file.length()
+        if (kept > maxBytes) file.delete()
+      }
+    }
+
   override fun readCacheFileSync(path: String): String? =
     runCatching { cacheFile(path).takeIf(File::isFile)?.readText(Charsets.UTF_8) }.getOrNull()
 
@@ -341,6 +353,10 @@ class HybridT3Platform : HybridT3PlatformSpec() {
 
   override fun setAppStateListener(listener: Callback<(state: String) -> Unit>?) {
     AndroidDeviceSignals.appStateListener = listener
+  }
+
+  override fun setMemoryPressureListener(listener: Callback<() -> Unit>?) {
+    AndroidDeviceSignals.memoryPressureListener = listener
   }
 
   override fun getNetworkPath(): NetworkPath = AndroidDeviceSignals.networkPath
@@ -1058,7 +1074,14 @@ private object AndroidSecureStore {
   private fun prefs(context: Context = AndroidHost.context.applicationContext) =
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+  private var cachedSecretKey: SecretKey? = null
+
   private fun secretKey(): SecretKey {
+    cachedSecretKey?.let { return it }
+    return loadSecretKey().also { cachedSecretKey = it }
+  }
+
+  private fun loadSecretKey(): SecretKey {
     val store = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
     (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
@@ -1186,9 +1209,10 @@ private object AndroidDeviceSignals {
   private var state = "active"
   private var backgroundedAtMs: Long? = null
   private var completedBackgroundDurationMs: Double? = null
-  private var path = NetworkPath("unknown", "none")
+  private var path = NetworkPath("unknown", "none", "")
   private var onAppState: Callback<(state: String) -> Unit>? = null
   private var onNetworkPath: Callback<(path: NetworkPath) -> Unit>? = null
+  private var onMemoryPressure: Callback<() -> Unit>? = null
 
   val appState: String
     get() = synchronized(lock) { state }
@@ -1206,6 +1230,10 @@ private object AndroidDeviceSignals {
   var networkPathListener: Callback<(path: NetworkPath) -> Unit>?
     get() = synchronized(lock) { onNetworkPath }
     set(value) = synchronized(lock) { onNetworkPath = value }
+
+  var memoryPressureListener: Callback<() -> Unit>?
+    get() = synchronized(lock) { onMemoryPressure }
+    set(value) = synchronized(lock) { onMemoryPressure = value }
 
   fun ensureInitialized() {
     synchronized(lock) {
@@ -1239,20 +1267,39 @@ private object AndroidDeviceSignals {
         override fun onActivityDestroyed(activity: Activity) {}
       },
     )
+    app.registerComponentCallbacks(
+      object : ComponentCallbacks2 {
+        @Suppress("DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+          if (
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+              level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+              level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+          ) {
+            memoryPressureListener?.callAndForget()
+          }
+        }
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+          memoryPressureListener?.callAndForget()
+        }
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+      },
+    )
 
     try {
       val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-      updatePath(describeCapabilities(cm.getNetworkCapabilities(cm.activeNetwork)))
+      updatePath(describePath(cm.activeNetwork, cm.getNetworkCapabilities(cm.activeNetwork)))
       cm.registerDefaultNetworkCallback(
         object : ConnectivityManager.NetworkCallback() {
           override fun onAvailable(network: Network) {
-            updatePath(describeCapabilities(cm.getNetworkCapabilities(network)))
+            updatePath(describePath(network, cm.getNetworkCapabilities(network)))
           }
           override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            updatePath(describeCapabilities(capabilities))
+            updatePath(describePath(network, capabilities))
           }
           override fun onLost(network: Network) {
-            updatePath(describeCapabilities(cm.getNetworkCapabilities(cm.activeNetwork)))
+            updatePath(describePath(cm.activeNetwork, cm.getNetworkCapabilities(cm.activeNetwork)))
           }
         },
       )
@@ -1279,16 +1326,20 @@ private object AndroidDeviceSignals {
 
   private fun updatePath(next: NetworkPath) {
     val listener = synchronized(lock) {
-      if (path.status == next.status && path.kind == next.kind) return
+      if (path == next) return
       path = next
       onNetworkPath
     }
     listener?.callAndForget(next)
   }
 
-  private fun describeCapabilities(capabilities: NetworkCapabilities?): NetworkPath {
-    if (capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-      return NetworkPath("offline", "none")
+  private fun describePath(network: Network?, capabilities: NetworkCapabilities?): NetworkPath {
+    if (
+      network == null ||
+        capabilities == null ||
+        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    ) {
+      return NetworkPath("offline", "none", "")
     }
     val kind = when {
       capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
@@ -1296,7 +1347,8 @@ private object AndroidDeviceSignals {
       capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wired"
       else -> "other"
     }
-    return NetworkPath("online", kind)
+    val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    return NetworkPath("online", kind, "${network.networkHandle}${if (validated) "" else "?"}")
   }
 }
 

@@ -110,6 +110,7 @@ import {
   markdownAppLink,
   markdownLinkUrls,
   markdownParts,
+  readMarkdown,
 } from "../markdown/markdownDocument.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { openThreadPullRequest } from "./git/threadGit.ts";
@@ -950,7 +951,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
 
   const { gallery, inlineAssets, videoLinks } = useMemo(() => {
     if (!text.includes("![") && !/<img\b/i.test(text)) return EMPTY_MEDIA_STATE;
-    const parts = markdownParts(text);
+    const parts = readMarkdown(props.streaming, () => markdownParts(text));
     const images: MarkdownImage[] = [];
     const nestedAssets: InlineAssetEntry[] = [];
     const videos = new Map<
@@ -992,7 +993,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       inlineAssets: nestedAssets,
       videoLinks: videos.size ? inlineVideoLinks(text, videos) : null,
     };
-  }, [text, mediaContext]);
+  }, [text, mediaContext, props.streaming]);
 
   const openInlineLink = useCallback(
     (href: string) => {

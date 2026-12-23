@@ -150,7 +150,7 @@ function IconView(props: {
     const file = fileIcons[props.name.slice(FILE_ICON_PREFIX.length)] ?? fileIcons.default!;
     return (
       <Image
-        image={file}
+        image={file()}
         resizeMode="contain"
         layout={layout}
         {...(alphaStyle === undefined ? {} : { style: alphaStyle })}
@@ -163,7 +163,7 @@ function IconView(props: {
   if (mark !== undefined && !mark.tinted) {
     return (
       <Image
-        image={mark.image}
+        image={mark.image()}
         resizeMode="contain"
         layout={layout}
         {...(alphaStyle === undefined ? {} : { style: alphaStyle })}
@@ -176,14 +176,14 @@ function IconView(props: {
   if (pierre !== undefined) {
     return (
       <Image
-        image={pierre}
+        image={pierre()}
         resizeMode="contain"
         layout={pierreLayout(size, props.marginLeft)}
         style={tintedImageStyle(props.color, props.opacity)}
       />
     );
   }
-  const customImage: ImageLoader | undefined = mark?.image ?? glyphIcons[name];
+  const customImage: ImageLoader | undefined = (mark?.image ?? glyphIcons[name])?.();
   if (customImage === undefined) {
     return (
       <NativeSymbolIcon

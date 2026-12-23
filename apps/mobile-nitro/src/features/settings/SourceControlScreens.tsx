@@ -92,7 +92,7 @@ export function Mark(props: {
   if (mark === undefined) return <Icon name={props.fallback} size={size} color={theme.icon} />;
   return (
     <Image
-      image={mark.image}
+      image={mark.image()}
       resizeMode="contain"
       layout={{ width: size, height: size }}
       {...(mark.tinted ? { style: { tintColor: theme.icon } } : {})}

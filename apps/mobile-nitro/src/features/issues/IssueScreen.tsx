@@ -64,6 +64,7 @@ import { issueStatus, issueTimeline } from "./issuePresentation.ts";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { sameRowData } from "../../ui/listRowEquality.ts";
 
 type IssueAccess = NonNullable<ReturnType<typeof useIssueAccess>>;
 
@@ -797,7 +798,26 @@ function IssueRoute(props: {
       });
   };
 
-  const [rows] = useState(() => new ListDataSource<Rows>());
+  const [rows] = useState(
+    () =>
+      new ListDataSource<Rows>({
+        isContentEqualByType: {
+          identity: sameRowData,
+          error: sameRowData,
+          loading: () => true,
+          description: sameRowData,
+          linkedPullRequests: sameRowData,
+          linkedThreads: sameRowData,
+          workflowRuns: sameRowData,
+          heading: sameRowData,
+          older: sameRowData,
+          empty: () => true,
+          comment: sameRowData,
+          event: sameRowData,
+          message: sameRowData,
+        },
+      }),
+  );
   const canReact = access?.react === true;
   const shownError = mutationError ?? olderCommentsError ?? (detail ? detailError : null);
 

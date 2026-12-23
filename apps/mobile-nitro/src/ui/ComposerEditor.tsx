@@ -29,6 +29,7 @@ interface NativeProps extends SharedViewProps {
   alternateSubmitTitle?: string;
   textPasteThresholdBytes?: number;
   maxInputChars?: number;
+  wrapWidth?: number;
 }
 
 declare module "nitro-ui-renderer" {
@@ -84,6 +85,9 @@ const NativeHost = registerView("ComposerEditorView", () => new NativeComposerEd
   maxInputChars: (view, value) => {
     view.maxInputChars = value ?? 0;
   },
+  wrapWidth: (view, value) => {
+    view.wrapWidth = value ?? 0;
+  },
 });
 
 /** Programmatic control of a mounted editor; calls on an unmounted one do nothing. */
@@ -127,6 +131,8 @@ export interface ComposerEditorProps extends Pick<SharedViewProps, "layout" | "s
   /** Pastes at least this long go to `onPasteText`; 0 keeps them inline. */
   readonly textPasteThresholdBytes: number;
   readonly maxInputChars: number;
+  /** The one-line width at or under which `onContentSizeChange` needs to hear of it; 0 for none. */
+  readonly wrapWidth?: number | undefined;
   readonly onChange: (state: ComposerEditorState) => void;
   readonly onSelectionChange: (state: ComposerEditorState) => void;
   readonly onFocusChange?: (focused: boolean) => void;
@@ -220,6 +226,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
       alternateSubmitTitle={props.alternateSubmitTitle}
       textPasteThresholdBytes={props.textPasteThresholdBytes}
       maxInputChars={props.maxInputChars}
+      wrapWidth={props.wrapWidth ?? 0}
     />
   );
 }

@@ -69,7 +69,11 @@ import {
   applyProjectionBatch,
   restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import {
+  makeThreadResumeRetention,
+  THREAD_SNAPSHOT_IDLE_TTL_MS,
+  ThreadRetentionLimits,
+} from "./threadRetention.ts";
 import { removedEnvironmentIds } from "./environmentStreams.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
@@ -2146,6 +2150,7 @@ const make = Effect.gen(function* () {
   const activeSyncs = new Map<string, Set<Deferred.Deferred<void>>>();
   // Threads whose latest page is loading. A deletion takes its thread out, which drops the page.
   const loadingPages = new Set<string>();
+  const retention = makeThreadResumeRetention(yield* ThreadRetentionLimits);
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
   const resumes = yield* RcMap.make({
     lookup: (key: string) =>

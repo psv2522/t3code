@@ -886,7 +886,6 @@ describe("V2 session presentation", () => {
           runId,
           nodeId,
           kind: "proposed_plan",
-          markdown: "",
           status: "completed",
           detailInTurnItem: true,
         },
