@@ -1,3 +1,114 @@
+diff --git a/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIAppPlugin.kt b/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIAppPlugin.kt
+index 223a01d0de223578a3677d90cc286a5087f1c3a6..ac5f3b2327c47149cb12ceb5eb14e0b3ad9939fa 100644
+--- a/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIAppPlugin.kt
++++ b/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIAppPlugin.kt
+@@ -36,6 +36,11 @@ class NitroUIAppPlugin : Plugin<Project> {
+     val abis = abiList.split(',')
+     val android = project.extensions.getByType(ApplicationExtension::class.java)
+     android.defaultConfig.ndk.abiFilters.addAll(abis)
++    // Dependencies ship every ABI; dropping the others early spares merging and stripping them.
++    if (abiProperty.isPresent) {
++      val unused = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") - abis.toSet()
++      android.packaging.jniLibs.excludes.addAll(unused.map { "lib/$it/**" })
++    }
+     val sharedLibraries = listOf("**/libc++_shared.so", "**/libfbjni.so")
+     android.packaging.jniLibs.pickFirsts.addAll(sharedLibraries)
+     android.androidResources.noCompress.add("main.js")
+@@ -74,16 +79,19 @@ class NitroUIAppPlugin : Plugin<Project> {
+     sourceDirectories.add(config.bundlerDirectory)
+     for (module in config.modules) sourceDirectories.add(module.directory)
+     val ancestors = generateSequence(applicationRoot) { it.parentFile }
+-    val candidateLocks = ancestors.map { File(it, "bun.lock") }
+-    val lockfiles = candidateLocks.filter { it.isFile }
++    val candidateLocks = ancestors.flatMap { sequenceOf(File(it, "bun.lock"), File(it, "pnpm-lock.yaml")) }
++    val lockfiles = candidateLocks.filter { it.isFile }.toList()
+     val fontSource = Spec<FileTreeElement> { entry ->
+       val extension = entry.file.extension.lowercase()
+       extension == "ttf" || extension == "otf"
+     }
+ 
++    // Local builds discard the release source map, which takes a pass over the whole bundle.
++    val skipSourceMap = project.providers.gradleProperty("nitroUISkipSourceMap").orNull == "true"
+     components.onVariants { variant ->
+       val capitalized = variant.name.replaceFirstChar { it.uppercase() }
+       val production = variant.debuggable == false
++      val writeSourceMap = production && !skipSourceMap
+       val assetsDirectory = project.layout.buildDirectory.dir("generated/nitroUI/assets/${variant.name}")
+       val imagesDirectory = project.layout.buildDirectory.dir("generated/nitroUI/images/${variant.name}")
+       val resourcesDirectory = project.layout.buildDirectory.dir("generated/nitroUI/res/${variant.name}")
+@@ -94,7 +102,7 @@ class NitroUIAppPlugin : Plugin<Project> {
+         task.imageDirectory.set(imagesDirectory)
+         if (production) {
+           task.frameworkSource.set(frameworkSource)
+-          task.outputs.file(sourceMap)
++          if (writeSourceMap) task.outputs.file(sourceMap)
+           task.inputs.files(File(config.hermescPath), File(config.shermesPath))
+         }
+         task.workingDir(applicationRoot)
+@@ -106,6 +114,7 @@ class NitroUIAppPlugin : Plugin<Project> {
+           task.inputs.files(patchFiles)
+         }
+         task.inputs.property("production", production)
++        task.inputs.property("sourceMap", writeSourceMap)
+         task.inputs.property("bun", config.bun)
+         task.inputs.property("applicationRoot", applicationRoot.absolutePath)
+         val appSources = project.fileTree(applicationRoot) { tree ->
+@@ -134,8 +143,10 @@ class NitroUIAppPlugin : Plugin<Project> {
+             arguments.add("--release")
+             arguments.add("--static-framework-output")
+             arguments.add(framework.absolutePath)
+-            arguments.add("--sourcemap-output")
+-            arguments.add(sourceMap.get().asFile.absolutePath)
++            if (writeSourceMap) {
++              arguments.add("--sourcemap-output")
++              arguments.add(sourceMap.get().asFile.absolutePath)
++            }
+           }
+           task.setArgs(arguments)
+         }
+diff --git a/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIImages.kt b/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIImages.kt
+index 5842313d6111b1e60c3f64f34a139a3790f07a4b..4690ee0a4f4e4b8a94b6d81ad914bfe051a93335 100644
+--- a/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIImages.kt
++++ b/android/gradle-plugin/src/main/kotlin/com/margelo/nitroui/gradle/NitroUIImages.kt
+@@ -2,9 +2,11 @@ package com.margelo.nitroui.gradle
+ 
+ import com.android.ide.common.vectordrawable.Svg2Vector
+ import java.io.File
++import javax.inject.Inject
+ import org.gradle.api.DefaultTask
+ import org.gradle.api.GradleException
+ import org.gradle.api.file.DirectoryProperty
++import org.gradle.api.file.FileSystemOperations
+ import org.gradle.api.tasks.InputDirectory
+ import org.gradle.api.tasks.OutputDirectory
+ import org.gradle.api.tasks.TaskAction
+@@ -12,12 +14,13 @@ import org.gradle.api.tasks.TaskAction
+ abstract class NitroUIImages : DefaultTask() {
+   @get:InputDirectory abstract val inputDirectory: DirectoryProperty
+   @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
++  @get:Inject abstract val fileSystem: FileSystemOperations
+ 
+   @TaskAction fun generate() {
+     val input = inputDirectory.get().asFile
+     val output = outputDirectory.get().asFile
+-    project.delete(output)
+-    project.copy { copy ->
++    fileSystem.delete { it.delete(output) }
++    fileSystem.copy { copy ->
+       copy.from(input) { source -> source.include("drawable-*/**", "font/**") }
+       copy.into(output)
+     }
+@@ -34,8 +37,8 @@ abstract class NitroUIImages : DefaultTask() {
+     val drawables = File(output, "drawable")
+     drawables.mkdirs()
+     val vectorDirectory = File(input, "svg")
+-    val vectors = project.fileTree(vectorDirectory) { tree -> tree.include("*.svg") }
+-    val sources = vectors.files.sortedBy { it.name }
++    val vectors = vectorDirectory.listFiles { file -> file.isFile && file.extension == "svg" }.orEmpty()
++    val sources = vectors.sortedBy { it.name }
+     for (source in sources) {
+       val destination = File(drawables, "${source.nameWithoutExtension}.xml")
+       val stream = destination.outputStream()
 diff --git a/src/appPackage.ts b/src/appPackage.ts
 index f21f5d27de007479a52215c20628428458bcfed6..ed47d43587c49c7a57a22ee5f6c5d9f4ffe8fd1b 100644
 --- a/src/appPackage.ts
@@ -11,3 +122,27 @@ index f21f5d27de007479a52215c20628428458bcfed6..ed47d43587c49c7a57a22ee5f6c5d9f4
    products: [.library(name: "NitroUIApp", targets: ["NitroUIApp"])],
    dependencies: [
  ${dependencies.join(',\n')}
+diff --git a/src/prepare.ts b/src/prepare.ts
+index 82b877993ebe0e46e40af59724beafe0c08f7313..128c116dbc198cf3a1275d749f898d045f4e51f0 100644
+--- a/src/prepare.ts
++++ b/src/prepare.ts
+@@ -19,7 +19,9 @@ export async function prepare(root: string, clean: boolean): Promise<void> {
+   await generateModules({ root: root, frameworkDirectory: frameworkDirectory, modules: modules, clean: clean })
+   const ios = resolve(root, config.ios.project)
+   // Xcode doesn't run on Windows, and the Swift package links include file links that need Developer Mode there.
+-  if (process.platform !== 'win32' && await directoryExists(ios)) {
++  // A build for one platform sets NITRO_UI_PREPARE_PLATFORM to skip linking the other.
++  const only = process.env.NITRO_UI_PREPARE_PLATFORM
++  if (process.platform !== 'win32' && only !== 'android' && await directoryExists(ios)) {
+     const iosModules: NativeModule[] = []
+     for (const module of modules) {
+       const header = join(module.directory, 'nitrogen/generated/apple/c++/include', module.name, `${module.name}Autolinking.hpp`)
+@@ -44,7 +46,7 @@ export async function prepare(root: string, clean: boolean): Promise<void> {
+     await writeChanged(configurationPath, `${configuration}\n`)
+   }
+   const android = resolve(root, config.android.project)
+-  if (await directoryExists(android)) await prepareAndroid(root, frameworkDirectory, modules, provider)
++  if (only !== 'ios' && await directoryExists(android)) await prepareAndroid(root, frameworkDirectory, modules, provider)
+   const status = await upgradeStatus(root)
+   const statusPath = join(root, '.nitro/upgrade.json')
+   const contents = JSON.stringify(status, undefined, 2)
