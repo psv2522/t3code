@@ -506,7 +506,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   const resolveKey = limitAccountKeyResolver(presentations);
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
+    const hubDrivers = hubReadableDrivers(presentation.serverConfig?.usageLimitSources ?? []);
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
+      if (hubDrivers.has(provider.driver) && !resolveKey(nativeReport(provider))) continue;
       if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
@@ -560,6 +562,17 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     }
   }
   return [...accounts.values()];
+}
+
+/** Drivers that a hub reports at least one account for with readable limits. */
+export function hubReadableDrivers(sources: UsageLimitSourceSnapshots) {
+  return new Set(
+    sources.flatMap((source) =>
+      source.accounts
+        .filter((account) => limitsNotice(account.usageLimits) === null)
+        .map((account) => account.driver),
+    ),
+  );
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */
@@ -761,6 +774,13 @@ function withOrderedWindows(
   return windows === limits.windows ? limits : { ...limits, windows };
 }
 
+const DRIVER_RANK: ReadonlyArray<string> = ["claudeAgent", "codex", "opencode"];
+
+function driverRank(driver: string): number {
+  const index = DRIVER_RANK.indexOf(driver);
+  return index === -1 ? DRIVER_RANK.length : index;
+}
+
 export function collectLimitPools(
   accounts: readonly LimitAccount[],
   now: number,
@@ -771,7 +791,8 @@ export function collectLimitPools(
     if (list) list.push(account);
     else byDriver.set(account.driver, [account]);
   }
-  return [...byDriver].map(([driver, members]) => {
+  const pools = [...byDriver].sort(([left], [right]) => driverRank(left) - driverRank(right));
+  return pools.map(([driver, members]) => {
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
       .sort((left, right) => compareUsageWindows(driver, left, right))[0];
@@ -999,9 +1020,12 @@ export function collectLimitNotices(
   const failedAccounts = unshownFailedHubAccounts(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
+    const hubDrivers = hubReadableDrivers(presentation.serverConfig?.usageLimitSources ?? []);
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
       if (limits?.usageAccessDenied) continue;
+      // The hub's rows already cover this agent, and its own row stays hidden while they do.
+      if (hubDrivers.has(provider.driver) && !limits?.needsUsageAccess) continue;
       // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
         limits?.unavailable?.reason === "unsupported" &&

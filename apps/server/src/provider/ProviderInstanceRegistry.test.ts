@@ -48,6 +48,7 @@ import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
   makeProviderInstanceRegistry,
@@ -198,6 +199,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     McpProviderSessions.layer,
     ProviderInstallationGate.layer,
     ResetCreditCoordinator.layerTest,
+    UsageLimitSources.layerTest,
     Layer.succeed(
       CodexManagedTokenBroker.CodexManagedTokenBroker,
       CodexManagedTokenBroker.CodexManagedTokenBroker.of({

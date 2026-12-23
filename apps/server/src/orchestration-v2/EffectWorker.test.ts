@@ -948,6 +948,9 @@ it.effect("a hub refill releases a held model before the reset it reported", () 
               current: Effect.succeed([]),
               streamChanges: Stream.fromPubSub(hubChanges),
               refresh: Effect.void,
+              poolResetAt: Effect.fn("EffectWorkerTest.UsageLimitSources.poolResetAt")(() =>
+                Effect.succeed(null),
+              ),
               consumeResetCredit: () => Effect.die("unused"),
             }),
           ),
