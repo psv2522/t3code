@@ -120,7 +120,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   disabled?: boolean;
   terminalOpen?: boolean;
   open?: boolean;
-  popupAlign?: "start" | "end";
+  popupAlign?: "start" | "center" | "end";
   triggerClassName?: string;
   triggerLabel?: string;
   /** The setting this model is for; screen readers hear it before the model. */
@@ -622,10 +622,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         }}
         initialFocus={isCoarsePointer ? popupRef : docked ? focusSearchOnOpen : searchInputRef}
         align={props.popupAlign ?? "start"}
-        // Docked, the popup opens above the composer and slides over it when that space is short,
-        // so a short window gets its full height (Floating UI sizes to the viewport) instead of a sliver.
+        // Docked, the popup prefers above the composer and flips below when there is more room there.
         {...(docked
-          ? { side: "top" as const, collisionAvoidance: { side: "shift", align: "shift" } as const }
+          ? { side: "top" as const, collisionAvoidance: { side: "flip", align: "shift" } as const }
           : {})}
         className={cn(
           "before:hidden",

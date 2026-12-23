@@ -79,6 +79,7 @@ import {
 } from "../../state/entities";
 import {
   useEnvironmentConnected,
+  useEnvironmentEnabled,
   useEnvironmentLabel,
   useEnvironmentProvidersIgnoringCheckedAt,
 } from "../../state/environments";
@@ -448,6 +449,7 @@ function DelegatedFromRow(props: {
   const router = useRouter();
   const { delegatedFrom } = props;
   const environmentLabel = useEnvironmentLabel(delegatedFrom.environmentId);
+  const enabled = useEnvironmentEnabled(delegatedFrom.environmentId);
   const parentRef = scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
   const parentTitle = useQuietThreadShellSelector(parentRef, selectShellTitle);
@@ -456,6 +458,7 @@ function DelegatedFromRow(props: {
   const label = environmentLabel ?? props.fallbackLabel;
   const title = parentTitle ?? delegatedFrom.title;
   const opener = useLinkedThreadOpener(props.childRef, { ...parentRef, label: label ?? "" }, title);
+  const canOpen = enabled || opener?.mode === "linked";
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
@@ -503,9 +506,10 @@ function DelegatedFromRow(props: {
               size="sm"
               variant="ghost"
               part="row"
+              aria-disabled={!canOpen || undefined}
               onClick={() => {
                 if (opener?.mode === "linked") void openUnconnected();
-                else void openParent();
+                else if (canOpen) void openParent();
               }}
             />
           }
@@ -535,9 +539,15 @@ function DelegatedFromRow(props: {
           <LineageTooltipContent
             title={title}
             hint={
-              label
-                ? gt`Open parent agent on ${{ label }}`
-                : gt`Open parent agent on a linked environment`
+              canOpen
+                ? label
+                  ? gt`Open parent agent on ${{ label }}`
+                  : gt`Open parent agent on a linked environment`
+                : environmentLabel === null
+                  ? label
+                    ? gt`Delegated from ${{ label }}. Connect to it to open the parent thread.`
+                    : gt`Delegated from a linked environment. Connect to it to open the parent thread.`
+                  : gt`Delegated from ${{ label }}. Turn it on in Settings to open the parent thread.`
             }
           />
         </TooltipPopup>

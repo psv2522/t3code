@@ -2435,8 +2435,9 @@ function ComposerPromptEditorTiptapInner(
     if (!initialSelection && previousSnapshot.value.length === 0 && value.length > 0) {
       rememberReplacedOffer();
     }
-    const rootElement = editor.view.dom;
-    const isFocused = rootElement.ownerDocument.activeElement === rootElement;
+    const rootElement = editor.isDestroyed ? null : editor.view.dom;
+    const isFocused =
+      rootElement !== null && rootElement.ownerDocument.activeElement === rootElement;
     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
 
     const restoreSavedDraftState = (localSetAside: { key: string; state: EditorState } | null) => {
