@@ -1,8 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 
 import type { ProjectGroup } from "./projectGrouping.ts";
-import { isSettingsConfigPending, isSettingsScopeConfigPending } from "./sharedSettings.ts";
+import {
+  isSettingsConfigPending,
+  isSettingsScopeConfigPending,
+  supportsClientSettingsSync,
+} from "./sharedSettings.ts";
 
 const ready = { connection: { phase: "connected" as const }, serverConfig: {} };
 const awaitingConfig = { connection: { phase: "connected" as const }, serverConfig: null };
@@ -50,6 +55,32 @@ describe("isSettingsScopeConfigPending", () => {
         selectedProjectKey: "app",
         projectGroups,
       }),
+    ).toBe(false);
+  });
+});
+
+describe("supportsClientSettingsSync", () => {
+  it("requires an explicitly advertised client settings map on a connected environment", () => {
+    expect(
+      supportsClientSettingsSync({
+        connection: { phase: "connected" },
+        serverConfig: { settings: DEFAULT_SERVER_SETTINGS },
+      }),
+    ).toBe(false);
+    expect(
+      supportsClientSettingsSync({
+        connection: { phase: "connected" },
+        serverConfig: { settings: { ...DEFAULT_SERVER_SETTINGS, syncedClientSettings: {} } },
+      }),
+    ).toBe(true);
+    expect(
+      supportsClientSettingsSync({
+        connection: { phase: "offline" },
+        serverConfig: { settings: { ...DEFAULT_SERVER_SETTINGS, syncedClientSettings: {} } },
+      }),
+    ).toBe(false);
+    expect(
+      supportsClientSettingsSync({ connection: { phase: "connected" }, serverConfig: null }),
     ).toBe(false);
   });
 });

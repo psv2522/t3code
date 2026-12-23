@@ -1,6 +1,6 @@
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-
+import { supportsClientSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
@@ -498,6 +498,7 @@ export function useSettingsRestore(onRestored?: () => void) {
 
   const changedSettingLabels = [
     ...(hiddenNavigationEntries.length > 0 ? [gt`Navigation entries`] : []),
+    ...(settings.settingsSyncEnabled ? [gt`Sync settings across devices`] : []),
     ...(theme !== "system" ? [gt`Theme`] : []),
     ...(!followSystem ? [gt`Follow system`] : []),
     ...(themeHalves !== null ? [gt`Theme mix`] : []),
@@ -732,6 +733,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       return;
     }
     updateSettings({
+      settingsSyncEnabled: DEFAULT_UNIFIED_SETTINGS.settingsSyncEnabled,
       appearanceContrast: DEFAULT_UNIFIED_SETTINGS.appearanceContrast,
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
@@ -883,6 +885,8 @@ function AutoSettleDaysInput({
 }
 
 export function GeneralSettingsPanel() {
+  const { environments } = useEnvironments();
+  const hasSettingsSyncEnvironment = environments.some(supportsClientSettingsSync);
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
@@ -897,6 +901,38 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <SettingsSection id="settings-sync" title={gt`Settings sync`}>
+        <SettingsRow
+          {...setting("settings-sync")}
+          description={
+            <T>
+              Sync tool call visibility, highest reasoning levels, follow-up behavior, language,
+              math rendering, the working section, and project grouping. The newest change wins.
+            </T>
+          }
+          status={
+            settings.settingsSyncEnabled && !hasSettingsSyncEnvironment ? (
+              <T>No connected environment supports settings sync.</T>
+            ) : null
+          }
+          resetAction={
+            settings.settingsSyncEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset settings sync to default`}
+                onClick={() => updateSettings({ settingsSyncEnabled: false })}
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.settingsSyncEnabled}
+              onCheckedChange={(checked) => updateSettings({ settingsSyncEnabled: checked })}
+              aria-label={gt`Sync settings across devices`}
+            />
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection id="notifications" title={gt`Notifications`}>
         <NotificationSettings />
         <SettingsRow

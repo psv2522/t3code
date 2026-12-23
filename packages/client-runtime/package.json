@@ -190,6 +190,7 @@
     "./state/wrapped-notice": "./src/state/wrappedNotice.ts",
     "./state/usage-access": "./src/state/usageAccess.ts",
     "./state/client-state": "./src/state/clientState.ts",
+    "./state/client-settings-sync": "./src/state/clientSettingsSync.ts",
     "./state/shared-settings": "./src/state/sharedSettings.ts",
     "./state/shell": "./src/state/shell.ts",
     "./state/unstarted-thread-model": "./src/state/unstartedThreadModel.ts",
