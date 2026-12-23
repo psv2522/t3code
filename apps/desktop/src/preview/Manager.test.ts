@@ -1431,6 +1431,17 @@ describe("PreviewManager", () => {
       ),
   );
 
+  effectIt.effect("throttles a hidden user tab and releases it when shown", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const { wc } = yield* setupStill(manager);
+        yield* manager.setShown("tab_still", false);
+        yield* manager.setShown("tab_still", true);
+        expect(wc.setBackgroundThrottling.mock.calls).toEqual([[true], [false]]);
+      }),
+    ),
+  );
+
   effectIt.effect("captures final pixels after warmup fails and paint readiness settles", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -1724,13 +1735,14 @@ describe("PreviewManager", () => {
         // That makes its page read as visible, so the page hears first that it is still hidden.
         expect(mainWebContents.send.mock.calls).toEqual([["desktop:window-hidden-state", true]]);
         expect(mainWebContents.send).toHaveBeenCalledBefore(windowThrottling);
-        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false]]);
+        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [false]]);
         yield* manager.setCaptureDrawn("tab_1", true);
         screenshot.resolve({ data: "" });
         expect(yield* Queue.take(capturing)).toBe(false);
         expect(windowThrottling.mock.calls).toEqual([[false], [true]]);
         expect(mainWebContents.send).toHaveBeenCalledTimes(1);
-        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+        // The server tab's own hold keeps its timers running once the capture lets go.
+        expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [false], [false]]);
         // Navigating kept the size, so the next change is the next size.
         yield* viewerSize({ width: 1000, height: 700 });
         expect(yield* Queue.take(sizes)).toEqual({ width: 1000, height: 700 });
