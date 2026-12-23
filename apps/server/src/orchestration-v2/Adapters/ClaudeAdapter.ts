@@ -10,7 +10,11 @@ import {
   canSuggestPrompt,
   offerablePromptSuggestion,
 } from "@t3tools/provider-core/server/promptSuggestion";
-import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
+import {
+  claudeTaskOutputRoot,
+  readClaudeOutputFileTail,
+  tailClaudeTaskOutput,
+} from "./ClaudeTaskOutputTail.ts";
 import {
   commandDescription,
   dynamicToolTitle,
@@ -505,6 +509,8 @@ const CLAUDE_LIVE_SELECTION_TIMEOUT_MS = 10_000;
 const CLAUDE_STDERR_TAIL_LENGTH = 2_048;
 // The process group is killed on exit, so its stderr closes promptly.
 const CLAUDE_STDERR_DRAIN_TIMEOUT = Duration.seconds(1);
+// Process exit can precede buffered SDK messages, but descendants can keep stdout open forever.
+const CLAUDE_QUERY_EXIT_DRAIN_TIMEOUT = Duration.seconds(1);
 // How often a working CLI's process tree is recorded when no agent scope will stop what it leaves.
 const CLAUDE_DESCENDANT_POLL = "1 second";
 // Names one CLI in the environment of every process it starts, so a detached job is found by it.
@@ -943,6 +949,15 @@ export class ClaudeCodeStartupExitError extends Schema.TaggedError<ClaudeCodeSta
 ) {
   override get message(): string {
     return `${this.status} before it started. ${this.guidance}`;
+  }
+}
+
+class ClaudeProcessExitError extends Schema.TaggedError<ClaudeProcessExitError>()(
+  "ClaudeProcessExitError",
+  {},
+) {
+  override get message(): string {
+    return "Claude Code exited before its message stream closed. Retry the turn.";
   }
 }
 
@@ -2073,7 +2088,7 @@ export const makeClaudeQueryRunner = (
         });
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       let processExited = false;
-      let processExit: Promise<void> | undefined;
+      const processExit = Promise.withResolvers<void>();
       let stopped = false;
       let closed = false;
       const cliPid = () =>
@@ -2143,14 +2158,14 @@ export const makeClaudeQueryRunner = (
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.on("error", releaseAgent);
-        processExited = child.exitCode !== null || child.signalCode != null;
-        let resolveProcessExit: (() => void) | undefined;
-        processExit = new Promise<void>((resolve) => {
-          if (processExited) resolve();
-          else resolveProcessExit = resolve;
+        child.once("error", () => {
           // Without a pid it never started. An abort emits "error" too, and "exit" follows.
-          child.once("error", () => cliPid() === undefined && resolve());
+          if (cliPid() !== undefined) return;
+          processExited = true;
+          processExit.resolve();
         });
+        processExited = child.exitCode !== null || child.signalCode != null;
+        if (processExited) processExit.resolve();
         // Keep exit cleanup in one listener so the SDK's own exit listeners stay within Node's default limit.
         child.once("exit", () => {
           try {
@@ -2167,10 +2182,8 @@ export const makeClaudeQueryRunner = (
           try {
             releaseAgent();
           } catch {}
-          if (resolveProcessExit) {
-            processExited = true;
-            resolveProcessExit();
-          }
+          processExited = true;
+          processExit.resolve();
         });
         return child;
       };
@@ -2272,10 +2285,10 @@ export const makeClaudeQueryRunner = (
                   Effect.andThen(
                     Effect.tryPromise({
                       try: async () => {
-                        if (spawnedProcess !== undefined && !processExited) {
-                          spawnedProcess.kill("SIGKILL");
+                        if (spawnedProcess !== undefined) {
+                          if (!processExited) spawnedProcess.kill("SIGKILL");
+                          await processExit.promise;
                         }
-                        await processExit;
                       },
                       catch: (cause) => queryRunnerError(cause, "close"),
                     }).pipe(Effect.timeout("10 seconds")),
@@ -2308,6 +2321,14 @@ export const makeClaudeQueryRunner = (
             startupFailure ??= claudeStartupFailure(message);
             return startupFailure === undefined;
           }),
+          Stream.interruptWhen(
+            Effect.promise(() => processExit.promise).pipe(
+              Effect.andThen(Effect.sleep(CLAUDE_QUERY_EXIT_DRAIN_TIMEOUT)),
+              Effect.andThen(
+                Effect.fail(queryRunnerError(new ClaudeProcessExitError(), "processExit")),
+              ),
+            ),
+          ),
           Stream.catch((cause) =>
             Stream.fromEffect(
               Effect.gen(function* () {
@@ -2636,7 +2657,8 @@ export const makeClaudeQueryRunner = (
           stopper.beginTeardown();
           // A Stop waits for its own CLI, and a forced Stop gives it up. The first close decides,
           // because the SDK then rejects every interrupt.
-          if (processExit && sessionId && !stopped && !closed) noteClosing(sessionId, processExit);
+          if (spawnedProcess && sessionId && !stopped && !closed)
+            noteClosing(sessionId, processExit.promise);
           closed = true;
           return processExited || descendants === undefined ? Effect.void : descendants.refresh;
         }).pipe(
@@ -2653,7 +2675,7 @@ export const makeClaudeQueryRunner = (
             }),
           ),
         ),
-        exited: Effect.promise(() => processExit ?? Promise.resolve()),
+        exited: Effect.promise(() => processExit.promise),
       } satisfies ClaudeAgentSdkQuerySession;
     });
 
@@ -5126,6 +5148,43 @@ function claudeSavedOutput(output: ClaudeNativeToolOutput) {
   if (path?.trim()) return { savedOutputPath: path };
   return size !== undefined ? { savedOutputPath: null } : {};
 }
+/** Leaves room for the omission marker within the 256 KiB a detail read returns. */
+const PERSISTED_COMMAND_OUTPUT_TAIL_BYTES = 255 * 1024;
+
+/** Over 30,000 characters, Claude keeps only the head in `stdout` and saves the whole
+ * output, stderr included, to a file. Rows show its end, marked when earlier output is cut. */
+const withPersistedClaudeCommandOutput = Effect.fn("ClaudeAdapterV2.persistedCommandOutput")(
+  function* (output: ClaudeNativeToolOutput) {
+    if (output.type !== "structured_tool_use_result" || !isClaudeCommandResult(output.value)) {
+      return output;
+    }
+    const { persistedOutputPath } = output.value;
+    const path = yield* Path.Path;
+    if (persistedOutputPath === undefined || !path.isAbsolute(persistedOutputPath)) return output;
+    const tail = yield* readClaudeOutputFileTail(
+      persistedOutputPath,
+      PERSISTED_COMMAND_OUTPUT_TAIL_BYTES,
+    ).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to read Claude's saved command output.", { cause }),
+      ),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    if (Option.isNone(tail) || tail.value.text.length === 0) return output;
+    const { text, omittedBytes } = tail.value;
+    return {
+      type: "structured_tool_use_result",
+      value:
+        omittedBytes === 0
+          ? { stdout: text, stderr: "" }
+          : {
+              stdout: `[... ${omittedBytes} bytes of earlier output omitted ...]\n${text}`,
+              stderr: "",
+              persistedOutputPath,
+            },
+    } satisfies ClaudeNativeToolOutput;
+  },
+);
 
 function claudeCommandOutputText(output: ClaudeNativeToolOutput): string {
   const value = claudeNativeToolOutputValue(output);
@@ -6452,6 +6511,8 @@ interface ActiveClaudeSubagent {
   resultItemOrdinal: number | null;
   lastAssistantText: string | null;
   lastAssistantMessageId: string | null;
+  // A SubagentHandback call carries the report; the Agent result then only points at it.
+  handbackText: string | null;
 }
 
 // A fresh CLI writes its session only after init, so exiting before then leaves nothing to resume.
@@ -9474,6 +9535,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             resultItemOrdinal: null,
             lastAssistantText: null,
             lastAssistantMessageId: null,
+            handbackText: null,
           };
           yield* Ref.update(sessionSubagentsByTaskId, (current) =>
             new Map(current).set(resume.taskId, subagent),
@@ -10216,6 +10278,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const model = input.model ?? priorTask?.model ?? null;
           const movesToCurrentRun =
             input.reopen === true && input.status === "running" && existingSubagent !== undefined;
+          const handbackText = isReopen ? null : (existingSubagent?.handbackText ?? null);
+          const result =
+            input.status === "completed" && handbackText !== null ? handbackText : input.result;
           const task = {
             ...(priorTask ?? {
               id: nodeId,
@@ -10256,7 +10321,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : {}),
             ...(input.progress === undefined ? {} : { progress: input.progress }),
             ...(workflowWithThreads === undefined ? {} : { workflow: workflowWithThreads }),
-            ...(input.result === undefined ? {} : { result: input.result }),
+            ...(result === undefined ? {} : { result }),
             ...(isReopen ? { startedAt: now } : {}),
             completedAt: input.status === "running" ? null : (priorTask?.completedAt ?? now),
             updatedAt: now,
@@ -10297,6 +10362,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.reopen === true ? null : (existingSubagent?.lastAssistantText ?? null),
             lastAssistantMessageId:
               input.reopen === true ? null : (existingSubagent?.lastAssistantMessageId ?? null),
+            handbackText,
           } satisfies ActiveClaudeSubagent;
           // Ingestion can terminalize after lookup; reopen only that generation to preserve newer results.
           const accepted = yield* Ref.modify(sessionSubagentsByTaskId, (current) => {
@@ -10497,12 +10563,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           const resultAlreadyShown =
             input.status === "completed" &&
-            input.result !== undefined &&
+            result !== undefined &&
             normalizeClaudeResultText(subagent.lastAssistantText ?? "") ===
-              normalizeClaudeResultText(input.result);
+              normalizeClaudeResultText(result);
           if (
-            input.result !== undefined &&
-            input.result.trim().length > 0 &&
+            result !== undefined &&
+            result.trim().length > 0 &&
             input.status !== "running" &&
             !resultAlreadyShown
           ) {
@@ -10513,7 +10579,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               threadId: childThreadId,
               rootNodeId: childRootNodeId,
               role: "assistant",
-              text: input.result,
+              text: result,
               ordinal: resultItemOrdinal,
               now,
             });
@@ -11076,6 +11142,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.context !== null &&
               (yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId));
           yield* stopTaskOutputTail(toolCall.nativeItemId);
+          const output =
+            toolCall.classification.itemType === "command_execution"
+              ? yield* withPersistedClaudeCommandOutput(input.output).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                )
+              : input.output;
           yield* emitToolCallArtifacts(
             buildToolCallArtifacts({
               context: input.context,
@@ -11088,7 +11161,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               rootNodeId: toolCall.rootNodeId,
               parentNodeId: toolCall.parentNodeId,
               ordinal: toolCall.ordinal,
-              output: input.output,
+              output,
               status:
                 toolNonExecutionKind === "cancelled" || toolNonExecutionKind === "interrupted"
                   ? toolNonExecutionKind
@@ -12665,6 +12738,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       ? {}
                       : { resultNativeItemId: `task:${message.task_id}:result:${message.run_id}` }),
                     resultItemOrdinal: null,
+                    handbackText: null,
                     task: {
                       ...priorTask,
                       status: "running",
@@ -14821,6 +14895,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
 
           const toolPresentations = claudeToolPresentationsFromAssistantMessage(message);
+          const messageParentToolUseId = parentToolUseIdFromSdkMessage(message);
           const toolUses = claudeToolUseBlocksFromAssistantMessage(message);
           for (const toolUse of toolUses) {
             if (message.type === "assistant" && parentToolUseIdFromSdkMessage(message) === null) {
@@ -14834,11 +14909,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 pendingSubagentLaunchesByToolUseId,
                 toolUse.id,
                 nativeToolInput,
-                parentToolUseIdFromSdkMessage(message),
+                messageParentToolUseId,
               );
               continue;
             }
-            if (toolUse.name === "TodoWrite" && parentToolUseIdFromSdkMessage(message) === null) {
+            if (toolUse.name === "SubagentHandback" && messageParentToolUseId !== null) {
+              const report =
+                nativeToolInput.type === "record" ? nativeToolInput.value.message : undefined;
+              const subagent = yield* resolveSubagentByToolUseId(context, messageParentToolUseId);
+              if (subagent !== undefined && typeof report === "string") {
+                subagent.handbackText = report;
+              }
+            }
+            if (toolUse.name === "TodoWrite" && messageParentToolUseId === null) {
               yield* emitClaudePlanProjection({
                 context,
                 nativeItemId: toolUse.id,
@@ -14851,7 +14934,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               nativeItemId: toolUse.id,
               toolName: toolUse.name,
               toolInput: nativeToolInput,
-              parentToolUseId: parentToolUseIdFromSdkMessage(message),
+              parentToolUseId: messageParentToolUseId,
               presentation: toolPresentations.get(toolUse.id),
             });
             const heldPlan = heldProposedPlansByToolUseId.get(toolUse.id);
@@ -14937,6 +15020,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 toolInput: EMPTY_CLAUDE_NATIVE_TOOL_INPUT,
                 parentToolUseId,
               }));
+            // A refused handback delivered nothing; the subagent's later result stands.
+            if (
+              toolCall.toolName === "SubagentHandback" &&
+              parentToolUseId !== null &&
+              (isClaudeToolResultError(toolResult) ||
+                claudeToolNonExecutionKind(message, toolResult.tool_use_id) === "cancelled")
+            ) {
+              const subagent = yield* resolveSubagentByToolUseId(context, parentToolUseId);
+              if (subagent !== undefined) subagent.handbackText = null;
+            }
             const appOutput =
               parentToolUseId === null &&
               toolCall.runId !== null &&
@@ -16825,17 +16918,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             settings: adapterOptions.settings,
             promptSuggestions,
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
-            environment: claudeQueryEnvironment(
-              {
-                ...adapterOptions.environment,
-                ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
-              },
-              turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
-                : undefined,
-              shouldResume,
-            ),
+            environment: {
+              CLAUDE_CODE_FORK_SUBAGENT: "0",
+              ...claudeQueryEnvironment(
+                {
+                  ...adapterOptions.environment,
+                  ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+                },
+                turnInput.appThread,
+                turnInput.appThread.lineage.relationshipToParent === "subagent"
+                  ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+                  : undefined,
+                shouldResume,
+              ),
+            },
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}

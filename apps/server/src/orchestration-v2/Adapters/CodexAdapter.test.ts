@@ -2147,6 +2147,101 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["responsive", "cancelled-completed", "cancelled-interrupted"] as const)(
+    "waits for native start before Stop (%s)",
+    (outcome) =>
+      Effect.gen(function* () {
+        const cancelled = outcome !== "responsive";
+        const status = outcome === "cancelled-completed" ? "completed" : "interrupted";
+        const interruptAwaitingResponse = yield* Deferred.make<void>();
+        const releaseInterrupt = yield* Deferred.make<void>();
+        let interruptSent = false;
+        const { harness, thread, hasPendingBackgroundWork } = yield* openCodexHarness({
+          scenario: "early-stop-await-native-start",
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method === "turn/start") {
+                const threadId = (params as { readonly threadId: string }).threadId;
+                return ctrl
+                  .schedule(
+                    Effect.sleep("1 second").pipe(
+                      Effect.andThen(ctrl.emitTurnStarted({ threadId, turnId: "early-stop-turn" })),
+                    ),
+                  )
+                  .pipe(
+                    Effect.as({
+                      turn: {
+                        id: "early-stop-turn",
+                        items: [],
+                        itemsView: "notLoaded",
+                        status: "inProgress",
+                        error: null,
+                        startedAt: null,
+                        completedAt: null,
+                        durationMs: null,
+                      },
+                    }),
+                  );
+              }
+              if (method === "turn/interrupt") {
+                interruptSent = true;
+                const { threadId, turnId } = params as {
+                  readonly threadId: string;
+                  readonly turnId: string;
+                };
+                return Effect.gen(function* () {
+                  if (outcome === "cancelled-interrupted") {
+                    yield* ctrl.emitCommand({
+                      threadId,
+                      turnId,
+                      id: "unfinished-command",
+                      command: "sleep 60",
+                      status: "inProgress",
+                    });
+                  }
+                  if (cancelled) {
+                    yield* Deferred.succeed(interruptAwaitingResponse, undefined);
+                    yield* Deferred.await(releaseInterrupt);
+                  }
+                  yield* ctrl.schedule(ctrl.completeTurn({ threadId, turnId, status }));
+                  return {};
+                });
+              }
+              return fallback();
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("Run a command.");
+        const providerTurnId = yield* deriveCodexTurnId("early-stop-turn");
+        const interrupt = yield* turn.interrupt({ providerTurnId }).pipe(Effect.forkScoped);
+        yield* TestClock.adjust("500 millis");
+        assert.isFalse(interruptSent, "Stop must not reach Codex before native turn/started");
+        yield* TestClock.adjust("500 millis");
+        if (cancelled) {
+          yield* Deferred.await(interruptAwaitingResponse);
+          const interrupted = yield* Fiber.interrupt(interrupt).pipe(Effect.forkScoped);
+          yield* Deferred.succeed(releaseInterrupt, undefined);
+          yield* Fiber.join(interrupted);
+        } else {
+          yield* Fiber.join(interrupt);
+        }
+        const terminal = yield* turn.awaitTerminal();
+        yield* TestClock.adjust("1 millis");
+        assert.equal(terminal.status, cancelled ? "interrupted" : status);
+        if (outcome === "cancelled-interrupted") {
+          assert.deepEqual(
+            harness
+              .eventsOf("turn_item.updated")
+              .flatMap((event) =>
+                event.turnItem.type === "command_execution" ? [event.turnItem.status] : [],
+              ),
+            ["running", "interrupted"],
+          );
+        }
+        assert.isFalse(yield* hasPendingBackgroundWork);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps an accepted turn stoppable when Stop interrupts its start", () =>
     Effect.gen(function* () {
       const accepted = yield* Deferred.make<void>();

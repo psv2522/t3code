@@ -226,6 +226,12 @@ const truncateReason = (reason: string): string => {
   return reason.slice(0, splitsPair ? MAX_REASON_CHARS - 1 : MAX_REASON_CHARS);
 };
 const decodeTimeoutDetail = Schema.decodeUnknownOption(PreviewAutomationTimeoutDetail);
+const decodeNoMatchDetail = Schema.decodeUnknownOption(
+  Schema.Struct({ noMatch: Schema.Literal(true) }),
+);
+const decodeMatchCountDetail = Schema.decodeUnknownOption(
+  Schema.Struct({ matchCount: Schema.Int.check(Schema.isGreaterThan(1)) }),
+);
 
 const classifyResponseError = (
   context: PreviewAutomationRequestErrorContext,
@@ -277,6 +283,7 @@ const classifyResponseError = (
       const remoteTimeoutMs = readRemoteTimeoutMs(error.detail);
       const detail = decodeTimeoutDetail(error.detail);
       const remoteReason = readRemoteReason(error.detail);
+      const noMatch = Option.isSome(decodeNoMatchDetail(error.detail));
       return new PreviewAutomationTimeoutError({
         ...context,
         ...remoteDiagnostics,
@@ -287,6 +294,7 @@ const classifyResponseError = (
           ? {}
           : { timeoutMs: Math.min(context.timeoutMs, remoteTimeoutMs) }),
         ...(Option.isSome(detail) ? { pendingStages: detail.value.pendingStages } : {}),
+        ...(noMatch ? { noMatch } : {}),
       });
     }
     case "PreviewAutomationControlInterruptedError": {
@@ -303,10 +311,12 @@ const classifyResponseError = (
         error.detail !== null &&
         "staleRef" in error.detail &&
         error.detail.staleRef === true;
+      const matchCount = Option.getOrUndefined(decodeMatchCountDetail(error.detail))?.matchCount;
       return new PreviewAutomationInvalidSelectorError({
         ...context,
         ...remoteDiagnostics,
         ...(staleRef ? { staleRef } : {}),
+        ...(matchCount === undefined ? {} : { matchCount }),
       });
     }
     case "PreviewAutomationTargetNotEditableError": {
