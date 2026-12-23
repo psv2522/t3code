@@ -42,6 +42,15 @@ export const THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS = 20_000;
 /** A long turn's prompt joins the opening window only when it fits in this share of its budget. */
 export const THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES =
   THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes / 4;
+const MIN_INLINE_WORK_ITEM_LIMIT = 20;
+
+export function clampInlineWorkItemLimit(limit: number | undefined): number | undefined {
+  if (limit === undefined || !Number.isFinite(limit)) return undefined;
+  return Math.min(
+    Math.max(Math.floor(limit), MIN_INLINE_WORK_ITEM_LIMIT),
+    THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
+  );
+}
 
 export const OLDER_THREAD_USER_TURN_LIMIT = 40;
 

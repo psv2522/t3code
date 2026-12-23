@@ -40,6 +40,8 @@ const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
 // Same link shape clients strip from subagent card text. It also matches brackets that are no link,
 // with no destination group, because retrying from each `[` is quadratic.
 const MARKDOWN_LINK = /!?\[([^\]]+)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g;
+const MAX_COMMAND_INPUT_WIRE_BYTES = 4_096;
+const COMMAND_INPUT_TRUNCATION_MARKER = "\n… command truncated";
 const TRUNCATION_MARKER = "\n… output truncated for transport";
 const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
 
@@ -338,6 +340,7 @@ export function compactThreadStreamItemForWire(
 function truncateDetail(
   value: string | undefined,
   maxBytes = MAX_DETAIL_STRING_BYTES,
+  marker = TRUNCATION_MARKER,
 ): string | undefined {
   if (
     value === undefined ||
@@ -346,14 +349,14 @@ function truncateDetail(
     return value;
   }
   // The marker counts toward the cap, so projecting truncated text again leaves it unchanged.
-  const budget = maxBytes - TRUNCATION_MARKER_BYTES;
+  const budget = maxBytes - Buffer.byteLength(marker, "utf8");
   // UTF-8 needs at least one byte per UTF-16 unit; encode only a potentially fitting prefix.
   // Streaming without a flush drops only a split final sequence, not a literal U+FFFD.
   const prefix = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
     Buffer.from(value.slice(0, budget), "utf8").subarray(0, budget),
     { stream: true },
   );
-  return `${prefix}${TRUNCATION_MARKER}`;
+  return `${prefix}${marker}`;
 }
 
 /** Bound stored diffs to the client wire limit to avoid retaining invisible data in SQLite and heap. */
@@ -487,8 +490,12 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
       const failed = commandIndicatesFailure(item);
+      const input =
+        truncateDetail(item.input, MAX_COMMAND_INPUT_WIRE_BYTES, COMMAND_INPUT_TRUNCATION_MARKER) ??
+        "";
       return {
         ...projected,
+        ...(input === item.input ? {} : { input, inputTruncated: true }),
         ...(failed ? { outputIndicatesFailure: true } : {}),
         ...(output?.trim() || item.savedOutputPath !== undefined ? { outputOmitted: true } : {}),
       };
