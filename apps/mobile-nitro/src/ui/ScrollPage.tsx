@@ -112,7 +112,7 @@ export function ScrollPage(props: {
         data: { node, gap: index === blocks.length - 1 ? 0 : gap, inset },
       })),
     );
-  });
+  }, [eager, rows, props.children, gap, inset]);
 
   if (eager || rows === null) {
     return (

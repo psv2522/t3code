@@ -98,7 +98,7 @@ import {
   View,
 } from "nitro-ui-renderer";
 
-import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
 import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import {
@@ -108,6 +108,7 @@ import {
   useCanUseSplitInspector,
   useOptionalSplitView,
 } from "../../navigation/splitView.ts";
+import { onMemoryPressure } from "../../lib/memoryPressure.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useDeviceSupportEnabled, useThreadDevicePreviewCount } from "../../state/device.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
@@ -147,7 +148,7 @@ import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
-import { type Theme, useTheme } from "../../ui/theme.ts";
+import { useTheme } from "../../ui/theme.ts";
 import {
   confirm,
   copyText,
@@ -181,6 +182,7 @@ import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
 import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
 import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
+import { createMessagePrewarmer } from "./messagePrewarm.ts";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
 import { PendingApprovalCard } from "./RequestCards.tsx";
@@ -356,6 +358,7 @@ const renderers = {
 
 const MAX_RETAINED_FEED_CACHES = 8;
 const threadFeedCaches = new Map<string, ThreadFeedCache>();
+onMemoryPressure(() => threadFeedCaches.clear());
 
 /** Reuses a thread's feed cache across reopens, so a recently viewed thread rebuilds incrementally. */
 function acquireThreadFeedCache(threadRef: ScopedThreadRef): ThreadFeedCache {
@@ -1595,9 +1598,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const items = useAtomValue(
     environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef),
   );
-  const windowsHost =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
-    "windows";
+  const windowsHost = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.platform.os === "windows",
+  );
   const windowsDrivePaths = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.windowsDrivePaths,
@@ -1759,16 +1763,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     syncWorktreeSetupDetails(worktreeSetupProps);
   }, [worktreeSetupProps]);
 
-  const prewarmedEntriesRef = useRef<{
-    readonly environmentId: string;
-    readonly threadId: string;
-    readonly embedWidth: number;
-    readonly theme: Theme;
-    readonly m: MessageResolver;
-    readonly typographyKey: string;
-    readonly windowsDrivePaths: boolean | undefined;
-    readonly entries: ReadonlyMap<string, string>;
-  } | null>(null);
+  const [messagePrewarmer] = useState(createMessagePrewarmer);
+  useEffect(() => messagePrewarmer.stop, [messagePrewarmer]);
 
   // The native List owns its rows outside React; the feed builder reuses its unchanged prefix.
   useEffect(() => {
@@ -1998,52 +1994,25 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       // Defer markdown prewarm past the push animation so JS link scans don't compete with open.
       prewarmTimer = setTimeout(() => {
         if (cancelled) return;
-        const typographyKey = appAtomRegistry.get(appearanceTypographyAtom).key;
-        const previous = prewarmedEntriesRef.current;
-        const previousEntries =
-          previous !== null &&
-          previous.environmentId === environmentId &&
-          previous.threadId === threadId &&
-          previous.embedWidth === embedWidth &&
-          previous.theme === theme &&
-          previous.m === m &&
-          previous.typographyKey === typographyKey &&
-          previous.windowsDrivePaths === windowsDrivePaths
-            ? previous.entries
-            : null;
-        const nextEntries = new Map<string, string>();
-        let prewarmed = 0;
-        for (let index = presented.length - 1; index >= 0 && prewarmed < 32; index -= 1) {
-          const entry = presented[index]!;
-          const text =
-            entry.type === "message" &&
+        const messages = presented.flatMap((entry) => {
+          if (entry.type === "sent-message") return [{ id: entry.id, text: entry.text }];
+          return entry.type === "message" &&
             entry.message.role === "assistant" &&
             !entry.message.streaming
-              ? entry.message.text
-              : entry.type === "sent-message"
-                ? entry.text
-                : null;
-          if (text === null || text.trim().length === 0) continue;
-          nextEntries.set(entry.id, text);
-          prewarmed += 1;
-          if (previousEntries?.get(entry.id) !== text) {
+            ? [{ id: entry.id, text: entry.message.text }]
+            : [];
+        });
+        const typographyKey = appAtomRegistry.get(appearanceTypographyAtom).key;
+        messagePrewarmer.update(
+          messages,
+          [theme, m, embedWidth, typographyKey, windowsDrivePaths],
+          (text) =>
             prewarmMarkdown(text, theme, m, {
               splitImages: true,
               width: embedWidth,
               windowsDrivePaths,
-            });
-          }
-        }
-        prewarmedEntriesRef.current = {
-          environmentId,
-          threadId,
-          embedWidth,
-          theme,
-          m,
-          typographyKey,
-          windowsDrivePaths,
-          entries: nextEntries,
-        };
+            }),
+        );
       }, 450);
     };
     if (
@@ -2130,6 +2099,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     locale,
     m,
     mergeBackPending,
+    messagePrewarmer,
     pendingEntry,
     pendingGuestMessages,
     preparingWorktree,
@@ -2220,6 +2190,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           environmentId,
           input: { threadId },
         }),
+      messageShown: messagePrewarmer.shown,
     }),
     [
       canQuote,
@@ -2227,6 +2198,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       cwd,
       environmentId,
       foldExpansion,
+      messagePrewarmer,
       openAgents,
       renderTemplate,
       threadId,

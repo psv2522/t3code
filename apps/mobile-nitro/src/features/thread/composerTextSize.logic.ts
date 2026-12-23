@@ -6,6 +6,11 @@ export interface ComposerTextSize {
   readonly inlineWidth: number;
 }
 
+/** The one-line width at or under which an expanded draft collapses; 0 when no width does. */
+export function composerWrapWidth(size: ComposerTextSize): number {
+  return size.expanded && size.inlineWidth > 0 ? size.inlineWidth - 8 : 0;
+}
+
 /** The composer's text size after its input measured `draft` as `width` × `height` in a slot `viewWidth` wide. */
 export function nextComposerTextSize(
   size: ComposerTextSize,
@@ -27,7 +32,7 @@ export function nextComposerTextSize(
         height,
         expanded:
           draft !== "" &&
-          (multiline || (size.inlineWidth > 0 && (width === 0 || width > size.inlineWidth - 8))),
+          (multiline || (size.inlineWidth > 0 && (width === 0 || width > composerWrapWidth(size)))),
         inlineWidth: size.inlineWidth,
       }
     : {

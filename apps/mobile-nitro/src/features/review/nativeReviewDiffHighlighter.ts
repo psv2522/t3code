@@ -1,5 +1,6 @@
 // Copied from apps/mobile's features/diffs/nativeReviewDiffHighlighter.ts, without its tracing.
 import { tokenizeCode, type HighlightScheme, type TokenizedCode } from "../../lib/highlights.ts";
+import { onMemoryPressure } from "../../lib/memoryPressure.ts";
 import type {
   NativeReviewDiffFile,
   NativeReviewDiffRow,
@@ -55,6 +56,10 @@ const MAX_TOKEN_CACHE_ENTRIES = 8;
 const tokenCacheKeys = new WeakMap<object, object>();
 const tokenCache = new Map<object, { language: string; tokens: TokenizedCode }>();
 let tokenCacheBytes = 0;
+onMemoryPressure(() => {
+  tokenCache.clear();
+  tokenCacheBytes = 0;
+});
 
 function getTokenCacheKey(context: object): object {
   let key = tokenCacheKeys.get(context);

@@ -20,6 +20,7 @@ import {
   markdownWithoutFileLinks,
   markdownWithWholeMath,
   preparedMarkdown,
+  readMarkdown,
 } from "./markdownDocument.ts";
 import { fileLinkColor, markdownStyleJson, type MarkdownStyleVariant } from "./markdownStyle.ts";
 
@@ -194,11 +195,11 @@ interface CitationGroup {
 
 export const Markdown = memo(function Markdown(props: MarkdownProps) {
   const [group] = useState<CitationGroup>(() => ({ views: new Map(), parts: [], cite: undefined }));
-  const parts = !props.renderImage
-    ? null
-    : props.renderTemplate
-      ? markdownPartsWithTemplates(props.text)
-      : markdownParts(props.text);
+  const parts = props.renderImage
+    ? readMarkdown(props.streaming, () =>
+        props.renderTemplate ? markdownPartsWithTemplates(props.text) : markdownParts(props.text),
+      )
+    : null;
   const cite = props.onCite;
   // A render that never commits must not change what the committed text views cite.
   /* oxlint-disable react/immutability -- `group` is one mutable record per mounted Markdown; only event callbacks read it, never render. */
@@ -300,11 +301,8 @@ const MarkdownText = memo(function MarkdownText(props: {
   const typography = useAppearanceTypography();
   const m = useMessages();
   const styleJson = markdownStyleJson(theme, m, typography, props.variant, props.windowsDrivePaths);
-  const { preparedText, fileLinks, mathJson } = preparedForRenderer(
-    props.text,
-    theme,
-    props.variant,
-    props.windowsDrivePaths,
+  const { preparedText, fileLinks, mathJson } = readMarkdown(props.streaming, () =>
+    preparedForRenderer(props.text, theme, props.variant, props.windowsDrivePaths),
   );
   const linksJson = joinLinksJson(props.linksJson ?? "", fileLinks);
   const {

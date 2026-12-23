@@ -6,6 +6,8 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 
+import { onMemoryPressure } from "../../lib/memoryPressure.ts";
+
 // Anything markdown would draw differently from plain text: inline syntax, links and bare URLs,
 // mail addresses, model mentions, list items, setext underlines and rules, indented code.
 const MARKDOWN_HINT =
@@ -70,6 +72,7 @@ export function withoutAssistantCitations(text: string): string {
 }
 
 const cache = new Map<string, string>();
+onMemoryPressure(() => cache.clear());
 
 /**
  * A user message as the markdown its bubble renders, or null when plain text draws the same and

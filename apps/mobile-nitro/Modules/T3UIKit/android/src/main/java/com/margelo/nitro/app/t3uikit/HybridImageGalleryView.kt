@@ -1,6 +1,8 @@
 package com.margelo.nitro.app.t3uikit
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -24,6 +26,7 @@ import com.margelo.nitro.renderer.ViewState
 import java.io.File
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -192,6 +195,7 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
 
   init {
     scaleType = ScaleType.FIT_CENTER
+    dropCacheOnTrimMemory()
   }
 
   fun resetZoom() {
@@ -322,5 +326,21 @@ private class ZoomableImageView(context: Context) : ImageView(context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val bitmapCache = LruCache<String, Bitmap>(16)
+    private val trimMemoryRegistered = AtomicBoolean(false)
+
+    // Full-size photos outlive the gallery in this cache, so the system can have them back.
+    fun dropCacheOnTrimMemory() {
+      if (!trimMemoryRegistered.compareAndSet(false, true)) return
+      AndroidHost.context.applicationContext.registerComponentCallbacks(
+        object : ComponentCallbacks2 {
+          override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) bitmapCache.evictAll()
+          }
+          @Deprecated("Deprecated in Java")
+          override fun onLowMemory() = bitmapCache.evictAll()
+          override fun onConfigurationChanged(newConfig: Configuration) {}
+        },
+      )
+    }
   }
 }

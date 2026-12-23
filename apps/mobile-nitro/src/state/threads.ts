@@ -259,8 +259,7 @@ export function useSidebarRowThreadKey(openThreadKey: string | null): string | n
   );
 }
 
-/** The threads that lists arrange; see `steadyShellsHoldingAtom`. Search reads the live rows. */
-export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
+const heldNavigationThreadShellsAtom = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: shownConnectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
@@ -269,6 +268,14 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 }).navigationThreadShellsAtom;
+
+/** The threads that lists arrange; see `steadyShellsHoldingAtom`. Search reads the live rows. */
+export const steadyNavigationThreadShellsAtom = Atom.make((get) =>
+  // Unheld, the steady snapshots are the live ones, so a second graph would repeat the live one.
+  get(steadyShells.holdingAtom)
+    ? get(heldNavigationThreadShellsAtom)
+    : get(environmentThreadShells.navigationThreadShellsAtom),
+).pipe(Atom.withLabel("nitro:steady-navigation-thread-shells"));
 
 export const environmentProjects = createEnvironmentProjectAtoms({
   serverConfigValueAtom: serverEnvironment.configValueAtom,

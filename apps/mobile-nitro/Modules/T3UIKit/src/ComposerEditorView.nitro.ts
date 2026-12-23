@@ -70,6 +70,11 @@ export declare class ComposerEditorView extends View {
   /** 0 keeps every paste inline. */
   textPasteThresholdBytes: number;
   maxInputChars: number;
+  /**
+   * The one-line width at or under which the draft no longer needs its own row; 0 when no width
+   * does. A one-line draft's width is reported only as it crosses this (Android).
+   */
+  wrapWidth: number;
 
   /**
    * What an empty draft with this placeholder and hint would report through `onContentSizeChange`

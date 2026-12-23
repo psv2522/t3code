@@ -42,6 +42,7 @@ final class HybridComposerEditorView: HybridComposerEditorViewSpec {
   var maxInputChars: Double = 0 {
     didSet { view.textView.maxInputChars = maxInputChars > 0 ? Int(maxInputChars) : Int.max }
   }
+  var wrapWidth: Double = 0
 
   func readDocument() throws -> ComposerEditorState {
     view.currentState()

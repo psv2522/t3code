@@ -9,6 +9,8 @@ import {
   InlineWorkItemLimit,
   MountedThreadRowLimit,
   ThreadHistoryController,
+  ThreadRetentionLimits,
+  ThreadSnapshotDecodeYield,
 } from "@t3tools/client-runtime/state/threads";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,7 +18,6 @@ import * as Queue from "effect/Queue";
 import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import { Platform } from "nitro-ui-core";
 
 import { RELAY_URL } from "../cloud/config.ts";
 import * as Crypto from "../platform/crypto.ts";
@@ -154,7 +155,13 @@ const layerHost = Layer.mergeAll(
   ConnectionPlatform.layer,
 );
 
-const layerHostWithRelay = Relay.layer.pipe(Layer.provideMerge(layerHost));
+// Reconnect warnings repeat for as long as a host is offline; release builds keep errors only.
+const layerLogLevel = Layer.succeed(References.MinimumLogLevel, __DEV__ ? "Info" : "Error");
+
+const layerHostWithRelay = Relay.layer.pipe(
+  Layer.provideMerge(layerHost),
+  Layer.provideMerge(layerLogLevel),
+);
 
 export const serverConfigOptions = {
   omitKeybindings: true,
@@ -211,7 +218,6 @@ const layerConnection = layerClientState.pipe(
   Layer.provideMerge(Layer.mergeAll(BackgroundActivity.layerReporter, layerSnapshotLoader)),
   Layer.provideMerge(
     Connection.layerWithOptions({
-      routeOrder: Platform.OS === "android" ? "saved" : "responsive",
       ...serverConfigOptions,
       directWebSocketHeaders: true,
       pingInterval: "25 seconds",
