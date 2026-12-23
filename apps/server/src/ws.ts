@@ -151,11 +151,14 @@ import { isDirectLoopbackRequest } from "./auth/utils.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
+import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -166,6 +169,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -286,7 +290,11 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
-import { withSocketHeartbeat } from "./socketHeartbeat.ts";
+import {
+  BACKGROUND_DIRECT_SOCKET_HEARTBEAT_INTERVAL,
+  BACKGROUND_PROXIED_SOCKET_HEARTBEAT_INTERVAL,
+  withSocketHeartbeat,
+} from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
@@ -1824,6 +1832,85 @@ const shellReads = new WeakMap<
   ShellRead
 >();
 
+export const WsClientBackground = Context.Reference<
+  SubscriptionRef.SubscriptionRef<boolean> | undefined
+>("t3/ws/WsClientBackground", { defaultValue: () => undefined });
+
+const PROXIED_WS_HEADER_NAMES = [
+  "x-forwarded-for",
+  "forwarded",
+  "via",
+  "cf-ray",
+  "x-amzn-trace-id",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+] as const;
+
+export function isProxiedWsUpgradeRequest(
+  request: HttpServerRequest.HttpServerRequest,
+  connectionMethod?: string,
+): boolean {
+  if (connectionMethod === "relay") return true;
+  for (const header of PROXIED_WS_HEADER_NAMES) {
+    const value = request.headers[header];
+    if (value !== undefined && value.trim() !== "") return true;
+  }
+  return false;
+}
+
+export function coalesceWhileBackground<A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+  background: SubscriptionRef.SubscriptionRef<boolean> | undefined,
+): Stream.Stream<A, E, R> {
+  if (background === undefined) return stream;
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const output = yield* Queue.unbounded<A, E | Cause.Done>();
+      yield* Effect.addFinalizer(() => Queue.shutdown(output));
+      let isBackground = yield* SubscriptionRef.get(background);
+      let pending = Option.none<A>();
+
+      const bgFiber = yield* SubscriptionRef.changes(background).pipe(
+        Stream.runForEach((next) =>
+          Effect.sync(() => {
+            if (next === isBackground) return;
+            isBackground = next;
+            if (!isBackground && Option.isSome(pending)) {
+              const item = pending.value;
+              pending = Option.none();
+              Queue.offerUnsafe(output, item);
+            }
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      yield* stream.pipe(
+        Stream.runForEach((item) =>
+          Effect.sync(() => {
+            if (isBackground) {
+              pending = Option.some(item);
+              return;
+            }
+            Queue.offerUnsafe(output, item);
+          }),
+        ),
+        Effect.exit,
+        Effect.flatMap((exit) =>
+          Fiber.interrupt(bgFiber).pipe(
+            Effect.andThen(
+              Exit.isFailure(exit) ? Queue.failCause(output, exit.cause) : Queue.end(output),
+            ),
+          ),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      return Stream.fromQueue(output);
+    }),
+  );
+}
+
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
     readonly afterSequence?: number;
@@ -1915,6 +2002,21 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       });
     });
 
+    const clientBackground = yield* WsClientBackground;
+    let backgroundFlag =
+      clientBackground === undefined ? false : yield* SubscriptionRef.get(clientBackground);
+    if (clientBackground !== undefined) {
+      yield* SubscriptionRef.changes(clientBackground).pipe(
+        Stream.runForEach((next) =>
+          Effect.sync(() => {
+            backgroundFlag = next;
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
+    const isBackground = clientBackground === undefined ? undefined : () => backgroundFlag;
+    const tokenGate = makeTokenStreamGate({ isBackground });
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
@@ -2189,12 +2291,15 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           )
         : stream;
     const deduped = (
-      input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
+      input.acceptShellDeltas === true
+        ? guarded
+        : skipUnchangedThreadShells(guarded, { isBackground })
     ).pipe(dedupeShellEnrichment);
     return applyShellStreamWireOptions(deduped, {
       compactShell: input.compactShell === true,
       compactIds: input.compactIds === true,
       acceptShellDeltas: input.acceptShellDeltas === true,
+      isBackground,
     }).pipe(
       Stream.mapError(
         (cause) =>
@@ -2679,6 +2784,7 @@ export const layerServerConfigWsRpc = (options: {
         [WS_METHODS.subscribeServerConfig]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
+              const clientBackground = yield* WsClientBackground;
               const omitKeybindings = input.omitKeybindings === true;
               const keybindingsOverridesOnly =
                 !omitKeybindings &&
@@ -2740,52 +2846,55 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 })),
               );
-              const providerStatuses = Stream.zipLatestWith(
-                // Seed the changes-only stream so early source refreshes pair with current providers.
-                Stream.concat(
-                  Stream.fromEffect(providerRegistry.getProviders),
-                  providerRegistry.streamChanges,
-                ),
-                usageLimitSources.streamChanges.pipe(
-                  Stream.changesWith(
-                    usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,
+              const providerStatuses = coalesceWhileBackground(
+                Stream.zipLatestWith(
+                  // Seed the changes-only stream so early source refreshes pair with current providers.
+                  Stream.concat(
+                    Stream.fromEffect(providerRegistry.getProviders),
+                    providerRegistry.streamChanges,
                   ),
-                ),
-                (providers, sources) =>
-                  usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
-              ).pipe(
-                (updates) =>
-                  canManageProviders
-                    ? Stream.zipLatestWith(
-                        updates,
-                        mcpSessions.startupFailureChanges,
-                        withMcpFailures,
-                      )
-                    : updates,
-                // Stripped before the de-dupe below, so snapshot-only changes send nothing.
-                Stream.mapEffect((commandProviders) =>
-                  workspaceSnapshotsOnDemand
-                    ? currentCatalogsPerCwd.pipe(
-                        Effect.map((catalogsPerCwd) =>
-                          withoutWorkspaceSnapshots(
-                            commandProviders,
-                            catalogsPerCwd,
-                            catalogDigests,
+                  usageLimitSources.streamChanges.pipe(
+                    Stream.changesWith(
+                      usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,
+                    ),
+                  ),
+                  (providers, sources) =>
+                    usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
+                ).pipe(
+                  (updates) =>
+                    canManageProviders
+                      ? Stream.zipLatestWith(
+                          updates,
+                          mcpSessions.startupFailureChanges,
+                          withMcpFailures,
+                        )
+                      : updates,
+                  // Stripped before the de-dupe below, so snapshot-only changes send nothing.
+                  Stream.mapEffect((commandProviders) =>
+                    workspaceSnapshotsOnDemand
+                      ? currentCatalogsPerCwd.pipe(
+                          Effect.map((catalogsPerCwd) =>
+                            withoutWorkspaceSnapshots(
+                              commandProviders,
+                              catalogsPerCwd,
+                              catalogDigests,
+                            ),
                           ),
-                        ),
-                      )
-                    : Effect.succeed(commandProviders),
+                        )
+                      : Effect.succeed(commandProviders),
+                  ),
+                  // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
+                  (updates) => Stream.concat(rpcInitialItems([serverConfig.providers]), updates),
+                  Stream.changesWith((previous, next) => sameJsonValue(previous, next)),
+                  Stream.drop(1),
+                  Stream.map((providers) => ({
+                    version: 1 as const,
+                    type: "providerStatuses" as const,
+                    payload: { providers },
+                  })),
+                  Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
                 ),
-                // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
-                (updates) => Stream.concat(rpcInitialItems([serverConfig.providers]), updates),
-                Stream.changesWith((previous, next) => sameJsonValue(previous, next)),
-                Stream.drop(1),
-                Stream.map((providers) => ({
-                  version: 1 as const,
-                  type: "providerStatuses" as const,
-                  payload: { providers },
-                })),
-                Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
+                clientBackground,
               );
               // Gate capability-specific events; older clients reject them and lose their config subscription.
               const environmentThemeUpdates =
@@ -2800,22 +2909,28 @@ export const layerServerConfigWsRpc = (options: {
                   : Stream.empty;
               const usageLimitSourceUpdates =
                 input.usageLimitSources === true
-                  ? usageLimitSources.streamChanges.pipe(
-                      Stream.map((sources) => ({
-                        version: 1 as const,
-                        type: "usageLimitSourcesUpdated" as const,
-                        payload: { sources },
-                      })),
+                  ? coalesceWhileBackground(
+                      usageLimitSources.streamChanges.pipe(
+                        Stream.map((sources) => ({
+                          version: 1 as const,
+                          type: "usageLimitSourcesUpdated" as const,
+                          payload: { sources },
+                        })),
+                      ),
+                      clientBackground,
                     )
                   : Stream.empty;
               const hostPressureUpdates =
                 input.hostPressure === true
-                  ? hostResources.pressure.pipe(
-                      Stream.map((payload) => ({
-                        version: 1 as const,
-                        type: "hostPressureUpdated" as const,
-                        payload,
-                      })),
+                  ? coalesceWhileBackground(
+                      hostResources.pressure.pipe(
+                        Stream.map((payload) => ({
+                          version: 1 as const,
+                          type: "hostPressureUpdated" as const,
+                          payload,
+                        })),
+                      ),
+                      clientBackground,
                     )
                   : Stream.empty;
               // A telemetry status change rides on a settings push, so every client version
@@ -2937,6 +3052,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
+      const clientBackground = yield* WsClientBackground;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
         Ref.get(rpcClientIds).pipe(
@@ -2957,12 +3073,21 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
-        [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
-          Ref.update(rpcClientIds, (clientIds) => {
+        [WS_METHODS.serverReportClientActivity]: (input, metadata) => {
+          const isBg =
+            input.appState === "background" || (input.appState === undefined && !input.visible);
+          return Ref.update(rpcClientIds, (clientIds) => {
             const next = new Set(clientIds);
             next.add(RpcClientId.make(metadata.client.id));
             return next;
           }).pipe(
+            Effect.andThen(
+              clientBackground === undefined
+                ? Effect.void
+                : Effect.flatMap(SubscriptionRef.get(clientBackground), (current) =>
+                    current === isBg ? Effect.void : SubscriptionRef.set(clientBackground, isBg),
+                  ),
+            ),
             Effect.andThen(
               backgroundPolicy.reportClientActivity(
                 currentSessionId,
@@ -2970,7 +3095,8 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 input,
               ),
             ),
-          ),
+          );
+        },
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
@@ -5268,10 +5394,18 @@ export const makeWsRoute = <E, R>(
           : undefined,
         middleware,
       };
+      const clientBackground = yield* SubscriptionRef.make(false);
+      const backgroundInterval = isProxiedWsUpgradeRequest(
+        request,
+        clientAnalyticsProps.connectionMethod,
+      )
+        ? BACKGROUND_PROXIED_SOCKET_HEARTBEAT_INTERVAL
+        : BACKGROUND_DIRECT_SOCKET_HEARTBEAT_INTERVAL;
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
           Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
+          Effect.provideService(WsClientBackground, clientBackground),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -5285,7 +5419,10 @@ export const makeWsRoute = <E, R>(
           Object.create(request, {
             upgrade: {
               value: Effect.map(request.upgrade, (socket) =>
-                withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket),
+                withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket, {
+                  background: clientBackground,
+                  backgroundInterval,
+                }),
               ),
             },
           }),

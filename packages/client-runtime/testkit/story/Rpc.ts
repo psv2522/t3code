@@ -33,12 +33,14 @@ import {
   ConnectionBlockedError,
   ConnectionTransientError,
   PrimaryConnectionTarget,
+  RelayConnectionTarget,
   type ConnectionAttemptError,
   type PreparedConnection,
 } from "../../src/connection/model.ts";
 import * as EnvironmentRegistry from "../../src/connection/registry.ts";
 import * as EnvironmentSupervisor from "../../src/connection/supervisor.ts";
 import { makeBackgroundActivity } from "../../src/rpc/backgroundActivity.ts";
+import { ClientForeground } from "../../src/rpc/foreground.ts";
 import * as RpcSession from "../../src/rpc/session.ts";
 import { makeEnvironmentServerConfigState } from "../../src/state/environmentServers.ts";
 import {
@@ -400,7 +402,8 @@ export const Rpc = {
     box: HostRef,
     options: {
       readonly sessionOptions?: RpcSession.RpcSessionOptions;
-      readonly target?: "bearer" | "primary";
+      readonly target?: "bearer" | "primary" | "relay";
+      readonly foreground?: Stream.Stream<boolean>;
       readonly throttledClock?: boolean;
       readonly awaitReady?: boolean;
     } = {},
@@ -417,7 +420,13 @@ export const Rpc = {
           Effect.suspend(() => (ctx.directScope === scope ? closeDirectSession(ctx) : Effect.void)),
         );
 
-        const wsLayer = Layer.succeed(Socket.WebSocketConstructor, state.webSocketConstructor);
+        const wsLayer =
+          options.foreground === undefined
+            ? Layer.succeed(Socket.WebSocketConstructor, state.webSocketConstructor)
+            : Layer.mergeAll(
+                Layer.succeed(Socket.WebSocketConstructor, state.webSocketConstructor),
+                Layer.succeed(ClientForeground, options.foreground),
+              );
         const factory = yield* RpcSession.RpcSessionFactory.pipe(
           Effect.provide(
             RpcSession.layer(options.sessionOptions ?? {}).pipe(Layer.provide(wsLayer)),
@@ -436,11 +445,16 @@ export const Rpc = {
                   httpBaseUrl: host.httpBaseUrl,
                   wsBaseUrl: host.wsBaseUrl,
                 })
-              : new BearerConnectionTarget({
-                  environmentId: host.environmentId,
-                  label: host.descriptor.label,
-                  connectionId: `conn-${host.environmentId}`,
-                }),
+              : options.target === "relay"
+                ? new RelayConnectionTarget({
+                    environmentId: host.environmentId,
+                    label: host.descriptor.label,
+                  })
+                : new BearerConnectionTarget({
+                    environmentId: host.environmentId,
+                    label: host.descriptor.label,
+                    connectionId: `conn-${host.environmentId}`,
+                  }),
           descriptor: host.descriptor,
           httpBaseUrl: host.httpBaseUrl,
           socketUrl: `${host.wsBaseUrl}/ws`,

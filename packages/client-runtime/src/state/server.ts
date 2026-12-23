@@ -1417,6 +1417,7 @@ export function createServerEnvironmentAtoms<R, E>(
     label: "environment-data:server:database-storage",
     tag: WS_METHODS.serverGetDatabaseStorage,
     idleTtlMs: 0,
+    pauseInBackground: true,
   });
   const reclaimDatabaseSpace = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:server:reclaim-database-space",
@@ -1459,7 +1460,11 @@ export function createServerEnvironmentAtoms<R, E>(
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsSubscribe>) =>
-      subscribe(WS_METHODS.workflowsSubscribe, { ...input, changes: true }).pipe(
+      subscribe(
+        WS_METHODS.workflowsSubscribe,
+        { ...input, changes: true },
+        { pauseInBackground: true },
+      ).pipe(
         Stream.mapAccum(
           (): WorkflowRunsSnapshot | undefined => undefined,
           (snapshot, update) => {
@@ -1577,6 +1582,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:storage-cleanup-report",
       tag: WS_METHODS.serverGetStorageCleanupReport,
       idleTtlMs: 0,
+      pauseInBackground: true,
     }),
     updateStateAtom,
     settingsValueAtom,
@@ -1680,6 +1686,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-state",
       tag: WS_METHODS.providerInstallSubscribe,
       idleTtlMs: 0,
+      pauseInBackground: true,
     }),
     startProviderInstall: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider:install-start",
@@ -1790,10 +1797,12 @@ export function createServerEnvironmentAtoms<R, E>(
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
+      pauseInBackground: true,
     }),
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
+      pauseInBackground: true,
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
@@ -1904,6 +1913,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:resource-telemetry",
       tag: WS_METHODS.subscribeResourceTelemetry,
       idleTtlMs: 0,
+      pauseInBackground: true,
     }),
     resourceTelemetryHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:resource-telemetry-history",

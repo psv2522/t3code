@@ -14,35 +14,72 @@ export interface ClockStore<A> {
 // setTimeout fires immediately for delays beyond a signed 32-bit int.
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
+let clockPaused = false;
+
+interface ManagedTickStore {
+  readonly pause: () => void;
+  readonly refreshBeforeNotify: () => ReadonlyArray<() => void> | null;
+  readonly notifyAndArm: (snapshot: ReadonlyArray<() => void> | null) => void;
+}
+
+const tickStores: Array<ManagedTickStore> = [];
+
 function makeTickStore<A>(read: () => A, periodMs: number): ClockStore<A> {
   let value = read();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
+  const notifyListeners = (snapshot: ReadonlyArray<() => void>) => {
+    for (const listener of snapshot) {
+      if (listeners.has(listener)) listener();
+    }
+  };
+
   // Each tick lands on a wall-clock boundary so every subscriber updates in
   // the same frame instead of each drifting on its own phase.
   const schedule = () => {
+    if (clockPaused) return;
     timer = setTimeout(
       () => {
         timer = undefined;
         const next = read();
         if (next !== value) {
           value = next;
-          for (const listener of listeners) listener();
+          notifyListeners([...listeners]);
         }
         // Listeners may unsubscribe (stopping the clock) or resubscribe (arming
         // a fresh timer) while notified; only continue a clock nobody re-armed.
-        if (listeners.size > 0 && timer === undefined) schedule();
+        if (!clockPaused && listeners.size > 0 && timer === undefined) schedule();
       },
       periodMs - (Date.now() % periodMs),
     );
   };
 
+  tickStores.push({
+    pause: () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+    refreshBeforeNotify: () => {
+      if (listeners.size === 0) return null;
+      const next = read();
+      if (next === value) return null;
+      value = next;
+      return [...listeners];
+    },
+    notifyAndArm: (snapshot) => {
+      if (snapshot !== null) notifyListeners(snapshot);
+      if (!clockPaused && listeners.size > 0 && timer === undefined) schedule();
+    },
+  });
+
   return {
     subscribe: (listener) => {
       if (listeners.size === 0) {
         value = read();
-        schedule();
+        if (!clockPaused) schedule();
       }
       listeners.add(listener);
       return () => {
@@ -54,7 +91,7 @@ function makeTickStore<A>(read: () => A, periodMs: number): ClockStore<A> {
       };
     },
     getSnapshot: () => {
-      if (timer === undefined) value = read();
+      if (listeners.size === 0) value = read();
       return value;
     },
   };
@@ -196,7 +233,9 @@ function passDeadline(entry: DeadlineEntry) {
   clearTimeout(entry.timer);
   entry.timer = undefined;
   entry.passed = true;
-  for (const listener of entry.listeners) listener();
+  for (const listener of Array.from(entry.listeners)) {
+    if (entry.listeners.has(listener)) listener();
+  }
 }
 
 function armDeadline(entry: DeadlineEntry, deadlineMs: number) {
@@ -205,7 +244,50 @@ function armDeadline(entry: DeadlineEntry, deadlineMs: number) {
     passDeadline(entry);
     return;
   }
-  entry.timer = setTimeout(() => armDeadline(entry, deadlineMs), Math.min(delay, MAX_TIMEOUT_MS));
+  if (clockPaused) return;
+  entry.timer = setTimeout(
+    () => {
+      entry.timer = undefined;
+      armDeadline(entry, deadlineMs);
+    },
+    Math.min(delay, MAX_TIMEOUT_MS),
+  );
+}
+
+export function isClockPaused(): boolean {
+  return clockPaused;
+}
+
+/**
+ * Suspends all shared tick and deadline timers without detaching subscribers, then catches up
+ * and re-arms them when resumed.
+ */
+export function setClockPaused(paused: boolean): void {
+  if (clockPaused === paused) return;
+  clockPaused = paused;
+  if (paused) {
+    for (const store of tickStores) store.pause();
+    for (const entry of deadlines.values()) {
+      if (entry.timer !== undefined) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+    }
+    return;
+  }
+  // Refresh every tick store before notifying so cross-store readers like `durationClock`
+  // observe coherent post-resume values on the first callback.
+  const pending = tickStores.map((store) => [store, store.refreshBeforeNotify()] as const);
+  for (const [store, snapshot] of pending) {
+    if (clockPaused) return;
+    store.notifyAndArm(snapshot);
+  }
+  for (const [deadlineMs, entry] of Array.from(deadlines.entries())) {
+    if (clockPaused) return;
+    if (!entry.passed && entry.timer === undefined && entry.listeners.size > 0) {
+      armDeadline(entry, deadlineMs);
+    }
+  }
 }
 
 /** The epoch-ms deadline `delayMs` from now, for `deadlineStore`. */
@@ -231,7 +313,7 @@ export function deadlineStore(deadlineMs: number | null): DeadlineStore {
       if (entry === undefined) {
         entry = { store, listeners: new Set(), passed: Date.now() >= deadlineMs, timer: undefined };
         deadlines.set(deadlineMs, entry);
-        if (!entry.passed) armDeadline(entry, deadlineMs);
+        if (!entry.passed && !clockPaused) armDeadline(entry, deadlineMs);
       }
       const joined = entry;
       joined.listeners.add(listener);

@@ -398,7 +398,7 @@ export function createVcsEnvironmentAtoms<R, E>(
       label: "environment-data:vcs:branch",
       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
       subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.subscribeVcsBranch>) =>
-        subscribeVcsBranch(input),
+        subscribeVcsBranch(input, { pauseInBackground: true }),
     }),
     refreshBranch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:refresh-branch",
@@ -463,7 +463,11 @@ export function createVcsEnvironmentAtoms<R, E>(
     worktreeSetup: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:vcs:worktree-setup",
       subscribe: ({ threadId }: { readonly threadId: ThreadId }) =>
-        subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId, includeProjectCheck: true }),
+        subscribe(
+          WS_METHODS.subscribeWorktreeSetup,
+          { threadId, includeProjectCheck: true },
+          { pauseInBackground: true },
+        ),
       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
     }),
     cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {

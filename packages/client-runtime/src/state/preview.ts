@@ -26,6 +26,7 @@ export function createPreviewEnvironmentAtoms<R, E>(
     label: "environment-data:preview:html-theme",
     tag: WS_METHODS.subscribeHtmlPreviewTheme,
     idleTtlMs: 0,
+    pauseInBackground: true,
   });
   const lifecycleConcurrency = {
     mode: "serial" as const,
@@ -68,6 +69,7 @@ export function createPreviewEnvironmentAtoms<R, E>(
       // Configured URLs are part of this atom's key. Dispose immediately so
       // unmounted projects stop contributing probe candidates on the server.
       idleTtlMs: 0,
+      pauseInBackground: true,
     }),
     open: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:open",

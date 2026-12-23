@@ -1,9 +1,19 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { deadlineStore, recordServerClock, secondTick, toServerClock } from "./clock.ts";
+import {
+  deadlineStore,
+  durationClock,
+  isClockPaused,
+  minuteTick,
+  recordServerClock,
+  secondTick,
+  setClockPaused,
+  toServerClock,
+} from "./clock.ts";
 
 describe("deadlineStore", () => {
   afterEach(() => {
+    setClockPaused(false);
     vi.useRealTimers();
   });
 
@@ -31,6 +41,7 @@ describe("deadlineStore", () => {
 
 describe("secondTick", () => {
   afterEach(() => {
+    setClockPaused(false);
     vi.useRealTimers();
   });
 
@@ -46,6 +57,140 @@ describe("secondTick", () => {
     expect(listener).toHaveBeenCalledTimes(1);
     unsubscribe();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("setClockPaused", () => {
+  afterEach(() => {
+    setClockPaused(false);
+    vi.useRealTimers();
+  });
+
+  it("clears tick timers, keeps subscribed snapshots stable while paused, and catches up on resume", () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1, 12, 0, 5, 200) });
+    const onSecond = vi.fn();
+    const onMinute = vi.fn();
+    const unsubSecond = secondTick.subscribe(onSecond);
+    const unsubMinute = minuteTick.subscribe(onMinute);
+    const pausedSecond = secondTick.getSnapshot();
+    const pausedMinute = minuteTick.getSnapshot();
+    expect(vi.getTimerCount()).toBe(2);
+
+    setClockPaused(true);
+    expect(isClockPaused()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advance past a minute boundary while paused; subscribed snapshots stay frozen.
+    vi.advanceTimersByTime(65_000);
+    expect(secondTick.getSnapshot()).toBe(pausedSecond);
+    expect(minuteTick.getSnapshot()).toBe(pausedMinute);
+    expect(onSecond).not.toHaveBeenCalled();
+    expect(onMinute).not.toHaveBeenCalled();
+
+    // New subscribers added while paused do not arm timers.
+    const lateListener = vi.fn();
+    const unsubLate = secondTick.subscribe(lateListener);
+    expect(vi.getTimerCount()).toBe(0);
+
+    setClockPaused(false);
+    expect(isClockPaused()).toBe(false);
+    expect(secondTick.getSnapshot()).toBe(Date.UTC(2026, 0, 1, 12, 1, 10));
+    expect(minuteTick.getSnapshot()).toBe("2026-01-01T12:01");
+    expect(onSecond).toHaveBeenCalledTimes(1);
+    expect(lateListener).toHaveBeenCalledTimes(1);
+    expect(onMinute).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(2);
+
+    // Resumed timers continue advancing normally.
+    vi.advanceTimersByTime(1_000);
+    expect(secondTick.getSnapshot()).toBe(Date.UTC(2026, 0, 1, 12, 1, 11));
+    expect(onSecond).toHaveBeenCalledTimes(2);
+
+    unsubSecond();
+    unsubLate();
+    unsubMinute();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("handles durationClock switching from tenths to seconds across a pause", () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const duration = durationClock(1_000);
+    const seen: Array<number> = [];
+    const onSecond = vi.fn();
+    const unsubDuration = duration.subscribe(() => {
+      seen.push(duration.getSnapshot());
+    });
+    const unsubSecond = secondTick.subscribe(onSecond);
+    expect(vi.getTimerCount()).toBe(2);
+
+    setClockPaused(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Cross the 10-second switchover while paused.
+    vi.advanceTimersByTime(15_000);
+    expect(duration.getSnapshot()).toBe(1_000);
+
+    setClockPaused(false);
+    // Coherent two-phase refresh: durationClock sees the updated secondTick value immediately,
+    // detaches tenthSecondTick, and leaves only secondTick armed.
+    expect(seen).toEqual([16_000]);
+    expect(onSecond).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    expect(seen).toEqual([16_000, 17_000]);
+
+    unsubDuration();
+    unsubSecond();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("pauses deadlines without losing expired or future triggers on resume", () => {
+    vi.useFakeTimers({ now: 20_000 });
+    const expiredStore = deadlineStore(20_500);
+    const futureStore = deadlineStore(25_000);
+    const onExpired = vi.fn();
+    const onFuture = vi.fn();
+    const unsubExpired = expiredStore.subscribe(onExpired);
+    const unsubFuture = futureStore.subscribe(onFuture);
+    expect(vi.getTimerCount()).toBe(2);
+
+    setClockPaused(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Subscribe to another deadline while paused; no timer is armed until resume.
+    const subscribedPausedStore = deadlineStore(22_000);
+    const onSubscribedPaused = vi.fn();
+    const unsubPaused = subscribedPausedStore.subscribe(onSubscribedPaused);
+    expect(vi.getTimerCount()).toBe(0);
+
+    vi.advanceTimersByTime(3_000);
+    expect(expiredStore.getSnapshot()).toBe(false);
+    expect(subscribedPausedStore.getSnapshot()).toBe(false);
+    expect(futureStore.getSnapshot()).toBe(false);
+    expect(onExpired).not.toHaveBeenCalled();
+    expect(onSubscribedPaused).not.toHaveBeenCalled();
+
+    setClockPaused(false);
+    expect(expiredStore.getSnapshot()).toBe(true);
+    expect(subscribedPausedStore.getSnapshot()).toBe(true);
+    expect(futureStore.getSnapshot()).toBe(false);
+    expect(onExpired).toHaveBeenCalledTimes(1);
+    expect(onSubscribedPaused).toHaveBeenCalledTimes(1);
+    expect(onFuture).not.toHaveBeenCalled();
+    // Only the future deadline remains armed (2s left).
+    expect(vi.getTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(1_999);
+    expect(futureStore.getSnapshot()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(futureStore.getSnapshot()).toBe(true);
+    expect(onFuture).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    unsubExpired();
+    unsubPaused();
+    unsubFuture();
   });
 });
 

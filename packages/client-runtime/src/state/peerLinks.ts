@@ -27,7 +27,7 @@ import {
   keepLinkedThreadView,
   type LinkedThreadView,
 } from "../linkedThread.ts";
-import { request, subscribe } from "../rpc/client.ts";
+import { request, subscribeDynamicWithInput } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, environmentTurnedOff } from "./connections.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import {
@@ -92,14 +92,19 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
           Stream.suspend(() =>
             followLinkedThread({
               items: ({ acceptTextDeltas, ifSnapshotMatches }) =>
-                subscribe(WS_METHODS.peerLinksSubscribeThread, {
-                  ...input,
-                  ifSnapshotMatches,
-                  acceptCompactTurnItems: true,
-                  acceptDedupedBodies: true,
-                  ...(acceptTextDeltas ? { acceptTextDeltas: true } : {}),
-                  acceptCompactItemBodies: true,
-                }),
+                subscribeDynamicWithInput(
+                  WS_METHODS.peerLinksSubscribeThread,
+                  (_session, attempt) =>
+                    Effect.succeed({
+                      ...input,
+                      ifSnapshotMatches: attempt.afterBackground ? null : ifSnapshotMatches,
+                      acceptCompactTurnItems: true,
+                      acceptDedupedBodies: true,
+                      ...(acceptTextDeltas ? { acceptTextDeltas: true } : {}),
+                      acceptCompactItemBodies: true,
+                    }),
+                  { pauseInBackground: true },
+                ).pipe(Stream.map(([, item]) => item)),
               historyPage: (cursor) =>
                 request(WS_METHODS.peerLinksThreadHistoryPage, { ...input, cursor }),
               previous: registry.get(kept),
