@@ -25,10 +25,12 @@ const { clerkPublishableKey } = cloudConfig;
 const app = <AppRoot router={router} />;
 
 // Split by runtime to keep Clerk out of local startup and clerk-js out of browser builds.
-const managedAuthShellModule = hasCloudPublicConfig(cloudConfig)
-  ? isElectron
-    ? import("./components/clerk/ElectronManagedAuthShell")
-    : import("./components/clerk/BrowserManagedAuthShell")
+const ManagedAuthShell = hasCloudPublicConfig(cloudConfig)
+  ? React.lazy(() =>
+      isElectron
+        ? import("./components/clerk/ElectronManagedAuthShell")
+        : import("./components/clerk/BrowserManagedAuthShell"),
+    )
   : null;
 
 const initialRouteLoad = router.load();
@@ -42,20 +44,28 @@ if (isElectron) {
 }
 
 export const startup = Promise.all([
-  managedAuthShellModule?.then((module) => module.default) ?? null,
+  initialRouteLoad,
   hasCloudPublicConfig(cloudConfig)
     ? preloadConnectOnboardingDialog().catch(() => undefined)
     : null,
-  // Chained so settings have usually hydrated; English resolves without a chunk load.
-  initialRouteLoad.then(whenLocaleReady),
 ])
-  .then(([ManagedAuthShell]) => {
+  // Chained so settings have usually hydrated; English resolves without a chunk load.
+  .then(whenLocaleReady)
+  .then(() => {
     // Route chunk failures resolve router.load() and surface later through the error boundary.
     if (chunkLoadState.reloadScheduled) return;
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>
         {ManagedAuthShell && clerkPublishableKey ? (
-          <ManagedAuthShell publishableKey={clerkPublishableKey}>{app}</ManagedAuthShell>
+          <React.Suspense
+            fallback={
+              <main className="flex h-dvh items-center justify-center" role="status">
+                <img src="/apple-touch-icon.png" alt="T3 Code" className="size-16 object-contain" />
+              </main>
+            }
+          >
+            <ManagedAuthShell publishableKey={clerkPublishableKey}>{app}</ManagedAuthShell>
+          </React.Suspense>
         ) : (
           app
         )}

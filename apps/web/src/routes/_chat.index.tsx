@@ -8,6 +8,8 @@ import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
+import { ConnectingState } from "../components/ConnectingState";
+import { resolveConnectingView } from "../components/ConnectingState.logic";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
@@ -45,6 +47,7 @@ function ChatIndexRouteView() {
 }
 
 function IndexDraftLanding() {
+  const { environments } = useEnvironments();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
@@ -102,19 +105,29 @@ function IndexDraftLanding() {
   }, [attempt, handleNewThread, mostRecentProject]);
 
   if (mostRecentProject !== null) {
-    return startState.failed ? (
-      <DraftStartError
-        onRetry={() => {
-          setStartState((state) => ({
-            failed: false,
-            retryRequest: state.retryRequest + 1,
-          }));
-        }}
-      />
-    ) : null;
+    if (startState.failed) {
+      return (
+        <DraftStartError
+          onRetry={() => {
+            setStartState((state) => ({
+              failed: false,
+              retryRequest: state.retryRequest + 1,
+            }));
+          }}
+        />
+      );
+    }
+    const view = resolveConnectingView(
+      environments.filter(({ environmentId }) => environmentId === mostRecentProject.environmentId),
+    );
+    return view.kind === "ready" ? null : <ConnectingState view={view} />;
   }
   // A pending environment cannot prove the workspace is empty.
-  return bootstrapped ? <NoProjectsHero /> : null;
+  return bootstrapped ? (
+    <NoProjectsHero />
+  ) : (
+    <ConnectingState view={resolveConnectingView(environments)} />
+  );
 }
 
 function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
