@@ -19,6 +19,8 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 
 Project skills load from `.gemini/skills`, `.agents/skills` then `.agent/skills`. Global skills live in `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills`. When `~/.gemini/config/mcp_config.json` lists servers, another available provider handles titles and commit messages.
 
+**Orchestrator** appears once in the model picker with the planner you chose in `agy`. Only Orchestrator sessions use the planner and executor from `~/.gemini/antigravity-cli/settings.json`. Change the pair with `/model` in `agy`, then refresh Antigravity models in T3 Code. With **Code mode** on, other models can still start subagents but keep most work in the thread; Orchestrator delegates freely.
+
 Supported Gemini models take video directly. Audio requires a compatible runtime and up to 20 MiB per file. Images, documents and audio share 50 MiB per message. Other files pass by path.
 
 For native `/goal`, **Stop** interrupts work. Tell Antigravity to drop the goal before starting another task.
