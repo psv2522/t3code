@@ -296,6 +296,7 @@ internal class KeyboardInsetHostView(context: Context) : NitroViewGroup(context)
     val translation = -imeBottomPx.toFloat()
 
     var coveredPx = 0
+    var bottomChromePx = 0
     for (i in 0 until childCount) {
       val child = getChildAt(i)
       if (isRiding(child)) {
@@ -304,6 +305,7 @@ internal class KeyboardInsetHostView(context: Context) : NitroViewGroup(context)
         if (height - child.bottom < child.top) {
           coveredPx = max(coveredPx, height - child.top + imeBottomPx)
         }
+        if (child.bottom >= height / 2) bottomChromePx = max(bottomChromePx, height - child.top + imeBottomPx)
       }
     }
     // Content placed part-way down keeps that place in the space the composer and keyboard leave.
@@ -317,12 +319,12 @@ internal class KeyboardInsetHostView(context: Context) : NitroViewGroup(context)
       }
     }
 
-    // The list runs under the composer to the bottom edge, so its padding starts at the composer's
-    // top edge. The composer's height alone leaves out the navigation inset it rests above.
-    val listBottom = max(coveredPx, imeBottomPx)
-    boundList?.setExtraBottomPaddingPx(listBottom)
+    // From the composer's top to the bottom edge, so the gap below it is covered too. Chrome
+    // floating near the top, like the browser preview, is not in the list's way at its end.
+    val listBottom = max(bottomChromePx, imeBottomPx)
+    applyListBottom(listBottom)
 
-    positionScrollToEndButton(listBottom)
+    positionScrollToEndButton(max(coveredPx, imeBottomPx))
   }
 
   private fun positionScrollToEndButton(listBottom: Int) {

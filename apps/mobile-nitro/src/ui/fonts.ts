@@ -60,6 +60,10 @@ export const NATIVE_MONO_FONT_NAMES: Readonly<Record<MobileMonoFontId, string>> 
   meslo: "MesloLGS-NF-Regular",
 };
 
+// Menlo ships only with Apple platforms; MesloLGS NF is Menlo's glyphs and spacing for Android.
+export const MOBILE_TERMINAL_FONT_FAMILY =
+  Platform.OS === "ios" ? "Menlo" : NATIVE_MONO_FONT_NAMES.meslo;
+
 const registeredAssets = new Set<string>();
 
 function registerAssetOnce(asset: FontAsset | undefined): void {

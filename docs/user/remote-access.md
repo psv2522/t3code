@@ -102,3 +102,7 @@ Enable **Settings → Labs → Guest links** and T3 Connect on the online host. 
 Sign in to Connect on the phone and each host. Direct pairing alone doesn't deliver push alerts. Enable **Settings → Sharing & access → Publish agent activity** on each host (shares titles, models and status with the relay) and **Settings → Notifications → Device Notifications** on the phone.
 
 Ordinary alerts are muted in the foreground. Android needs Google Play services. Reopen after a force-stop and check system **Agent alerts**. Enable **Live Activity Updates** on iOS, **Agent Live Updates** on Android 16+ or **Ongoing Agent Activity** on older Android.
+
+### Direct connections on Android
+
+Environments you reach over Tailscale or your local network can't send push notifications. On Android, turn on **Background Updates** in **Settings → Notifications** to keep those connections open in the background and show the agent card without T3 Connect. Turn on **Alerts** for finish, failure, and input notifications. Set battery usage to **Unrestricted** when prompted, and reopen after a restart or force-stop. Environments publishing through T3 Connect keep using push without duplicates. iOS doesn't support this mode.

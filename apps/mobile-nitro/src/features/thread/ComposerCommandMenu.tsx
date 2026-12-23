@@ -77,7 +77,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { createContext, memo, use, useEffect, useLayoutEffect, useState } from "react";
 import { Platform } from "nitro-ui-core";
-import { LiquidGlassView } from "nitro-ui-glass";
+import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import {
   List,
@@ -130,6 +130,7 @@ const MAX_LIST_HEIGHT = 180;
 // Mounting every row only gets slow well past this; below it, plain rows cost less than a list.
 const MAX_PLAIN_ROWS = 50;
 const ESTIMATED_ROW_HEIGHT = 40;
+const glassSupported = Platform.OS === "ios" && isLiquidGlassSupported;
 
 type CommandItem =
   | {
@@ -1085,13 +1086,11 @@ function MenuPopover(props: {
     <View
       style={{
         cornerRadius: 16,
-        ...(Platform.OS === "android"
-          ? { background: theme.glassFallback, borderWidth: 1, borderColor: theme.border }
-          : {}),
+        ...(glassSupported ? {} : { background: theme.glassFallback, borderColor: theme.border }),
       }}
-      layout={{ overflow: "hidden" }}
+      layout={{ overflow: "hidden", ...(glassSupported ? {} : { borderWidth: 1 }) }}
     >
-      {Platform.OS === "android" ? null : (
+      {glassSupported ? (
         <LiquidGlassView
           effect="clear"
           tintColor={theme.glassSurface}
@@ -1099,7 +1098,7 @@ function MenuPopover(props: {
           isUserInteractionEnabled={false}
           layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
         />
-      )}
+      ) : null}
       {label === null ? null : (
         <Text
           fontSize={11}

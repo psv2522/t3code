@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 
@@ -12,6 +12,7 @@ import type { DetailRoutes } from "../../routes.ts";
 export function useTerminalExitNavigation(target: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly draftProjectId?: ProjectId | undefined;
   readonly readFallbackTerminalId: () => string | null;
   readonly onSwitchTerminal?: ((terminalId: string) => void) | undefined;
   readonly onClose?: (() => void) | undefined;
@@ -29,6 +30,7 @@ export function useTerminalExitNavigation(target: {
       navigation.replace("ThreadTerminal", {
         environmentId: target.environmentId,
         threadId: target.threadId,
+        ...(target.draftProjectId === undefined ? {} : { draftProjectId: target.draftProjectId }),
         terminalId: fallbackTerminalId,
       });
       return;

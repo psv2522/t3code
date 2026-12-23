@@ -26,6 +26,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { useNavigation } from "nitro-ui-navigation";
 import {
   AnimationCurve,
+  Application,
   GestureRecognizerState,
   PanGestureRecognizer,
   ScrollView,
@@ -718,7 +719,9 @@ export function ThreadArrangementSheet() {
               background: theme.screen,
               borderColor: theme.border,
               cornerRadius: 12,
-              boxShadow: [{ offsetX: 0, offsetY: 4, blurRadius: 16, color: theme.composerShadow }],
+              boxShadow: Application.supportsShadows
+                ? [{ offsetX: 0, offsetY: 4, blurRadius: 16, color: theme.composerShadow }]
+                : undefined,
             }}
           >
             <Text

@@ -4,6 +4,7 @@ import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
 import { Platform } from "nitro-ui-core";
 
+import { backgroundWatch } from "../../connection/backgroundWatch.ts";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { t3Platform } from "../../platform/native.ts";
@@ -15,8 +16,12 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { showAlert } from "../../ui/uikit.ts";
+import {
+  androidIgnoresBatteryOptimizations,
+  requestAndroidBatteryOptimizationExemption,
+} from "../notifications/androidNotifications.ts";
 import {
   applyLiveActivityUpdatesPreference,
   isLiveActivityEnvironmentUpdateError,
@@ -49,6 +54,103 @@ function isAndroidLiveUpdateSettingsSupported(): boolean {
   } catch {
     return false;
   }
+}
+
+function BackgroundWatchSection() {
+  const m = useMessages();
+  const preferences = useAtomValue(preferencesAtom);
+  const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
+  const [requesting, setRequesting] = useState(false);
+  const [unrestricted, setUnrestricted] = useState(() => androidIgnoresBatteryOptimizations());
+  const supported = backgroundWatch.supported;
+
+  // Re-reads the battery exemption when the user returns from system Settings.
+  useEffect(() => {
+    if (!supported) return;
+    return onAppStateChange((state) => {
+      if (state === "active") setUnrestricted(androidIgnoresBatteryOptimizations());
+    });
+  }, [supported]);
+
+  if (!supported) return null;
+
+  const enabled = preferencesLoaded && preferences.backgroundWatchEnabled === true;
+  const alertsEnabled = preferencesLoaded && preferences.backgroundWatchAlerts === true;
+
+  const requestUnrestricted = () => {
+    if (!requestAndroidBatteryOptimizationExemption()) {
+      void showAlert(
+        mNow(msg("Couldn't open Settings")),
+        mNow(
+          msg`Open Android Settings, select ${{ product: "T3 Code" }}, then set Battery to Unrestricted.`,
+        ),
+      );
+    }
+  };
+
+  const enable = async () => {
+    setRequesting(true);
+    const permission = await requestNotificationPermission().catch(() => null);
+    setRequesting(false);
+    if (permission !== "granted") {
+      await alertOpenSettings(
+        mNow(msg("Notification permission needed")),
+        mNow(msg("Enable notifications in system Settings to show agent updates.")),
+      );
+      return;
+    }
+    void savePreferences({ backgroundWatchEnabled: true });
+    const ignoresBattery = androidIgnoresBatteryOptimizations();
+    setUnrestricted(ignoresBattery);
+    if (!ignoresBattery) {
+      const choice = await showAlert(
+        mNow(msg("Allow background use")),
+        mNow(
+          msg`Set ${{ product: "T3 Code" }}'s battery usage to Unrestricted so Android keeps the connection while your phone is idle.`,
+        ),
+        [{ title: mNow(msg("Not now")), style: "cancel" }, { title: mNow(msg("Continue")) }],
+      );
+      if (choice === 1) requestUnrestricted();
+    }
+  };
+
+  return (
+    <GroupedSection title={m(msg("Direct connections"))}>
+      <ToggleRow
+        title={m(msg("Background Updates"))}
+        description={m(
+          msg`Keeps your environments connected in the background so agent progress and alerts reach this phone over Tailscale or your local network, without ${{ product: "T3 Connect" }}. Shows a quiet persistent notification.`,
+        )}
+        value={preferencesLoaded ? enabled : null}
+        disabled={!preferencesLoaded || requesting}
+        onChange={(next) => {
+          if (next) void enable();
+          else void savePreferences({ backgroundWatchEnabled: false });
+        }}
+      />
+      {enabled ? (
+        <ToggleRow
+          title={m(msg("Alerts"))}
+          description={m(
+            msg(
+              "Also notify when an agent finishes, fails, or needs you. Off shows only the live card.",
+            ),
+          )}
+          value={alertsEnabled}
+          onChange={(next) => void savePreferences({ backgroundWatchAlerts: next })}
+        />
+      ) : null}
+      {enabled && !unrestricted ? (
+        <GroupedRow
+          icon="bolt.circle"
+          title={m(msg("Allow Unrestricted Battery"))}
+          subtitle={m(msg("Android may pause the connection while the phone is idle"))}
+          chevron
+          onPress={requestUnrestricted}
+        />
+      ) : null}
+    </GroupedSection>
+  );
 }
 
 /** Settings → Notifications: Device Notifications and iOS Live Activities / Android Live Updates. */
@@ -349,6 +451,7 @@ export function NotificationsScreen() {
           {m(msg`Sign in to ${{ product: "T3 Connect" }} to receive notifications on this device.`)}
         </Note>
       ) : null}
+      <BackgroundWatchSection />
     </SettingsPage>
   );
 }
