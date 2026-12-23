@@ -75,3 +75,30 @@ it("replaces a warm helper that exits before capture", async () => {
   assert.deepEqual(captureWorker.send.mock.calls[0]?.[0], request);
   pool.close();
 });
+
+it("closes an unused standby after the idle window and starts the next one on demand", () => {
+  vi.useFakeTimers();
+  try {
+    const standbyWorker = makeWorker();
+    const demandWorker = makeWorker();
+    forkMock
+      .mockReset()
+      .mockReturnValueOnce(standbyWorker)
+      .mockReturnValueOnce(demandWorker)
+      .mockReturnValueOnce(makeWorker());
+    const pool = makeSnapShotAccessibilityProcessPool("accessibility.cjs");
+
+    assert.lengthOf(forkMock.mock.calls, 0);
+    pool.warm();
+    vi.advanceTimersByTime(59_000);
+    assert.lengthOf(standbyWorker.kill.mock.calls, 0);
+    vi.advanceTimersByTime(1_000);
+    assert.lengthOf(standbyWorker.kill.mock.calls, 1);
+
+    void pool.read(request);
+    assert.lengthOf(forkMock.mock.calls, 3);
+    pool.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
