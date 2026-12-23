@@ -52,6 +52,8 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
   antigravityExpandsSkillsConfigHome,
   antigravityModelOptions,
+  antigravityPickerModels,
+  isAntigravityOrchestrator,
   AntigravityProviderCapabilities,
   antigravityServesT3Code,
   antigravitySessionMode,
@@ -74,9 +76,12 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  readAntigravityOrchestrator,
+  ANTIGRAVITY_CODE_MODE_SOLO_AGENT,
   resolveAntigravityInstanceDirectories,
   splitSessionEnvironment,
   type AntigravityAuthConfig,
+  type AntigravityOrchestrator,
 } from "../antigravityAuthSupport.ts";
 import type { AntigravityAcpRuntimeInput } from "../acp/AntigravityAcpSupport.ts";
 import { makeAntigravitySessionShell } from "../acp/AntigravitySessionShell.ts";
@@ -604,14 +609,21 @@ export const AntigravityDriver: ProviderDriver<
       }
       return antigravityManagedMaintenanceCapabilities(state, updateManagedRuntime);
     });
+    const readOrchestrator = readAntigravityOrchestrator(
+      fileSystem,
+      path.join(userHome, ".gemini", "antigravity-cli", "settings.json"),
+    );
     const classifyModels = (draft: ServerProviderDraft) =>
       Effect.all([
         currentCatalog,
         managedRuntimeState,
         installation.latestVersion,
         updateChecksEnabled,
+        draft.models.some((model) => isAntigravityOrchestrator(model.slug))
+          ? readOrchestrator
+          : Effect.undefined,
       ]).pipe(
-        Effect.map(([catalog, state, manifestLatestVersion, checksEnabled]) => {
+        Effect.map(([catalog, state, manifestLatestVersion, checksEnabled, orchestrator]) => {
           const listed = draft.models.map((model) => model.slug);
           const snapshot = stampIdentity(
             // The manifest default can be a runtime 1.3 ID; it marks the listed model it belongs to.
@@ -630,6 +642,7 @@ export const AntigravityDriver: ProviderDriver<
           return withVersionAdvisory({
             snapshot: {
               ...snapshot,
+              models: antigravityPickerModels(snapshot.models, orchestrator?.planner),
               setup: {
                 ...snapshot.setup,
                 canAuthenticate: snapshot.setup?.canAuthenticate ?? true,
@@ -659,6 +672,11 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       profileMcpLogFile?: string,
+      options?: {
+        readonly useCodeModeAgent?: boolean;
+        readonly usesOrchestrator?: boolean;
+        readonly orchestrator?: AntigravityOrchestrator | undefined;
+      },
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -692,6 +710,7 @@ export const AntigravityDriver: ProviderDriver<
         baseEnv: processEnvironment,
         auth,
         userHome,
+        codeMode: settings.codeMode,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -735,11 +754,18 @@ export const AntigravityDriver: ProviderDriver<
         profileMcpNames,
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
+          orchestrator: options?.orchestrator,
           profile,
           cwd,
           baseEnv,
           auth,
           logFile,
+          agent:
+            options?.useCodeModeAgent !== true || profile.codeModeAgentReady !== true
+              ? undefined
+              : options.usesOrchestrator === true
+                ? "codemode"
+                : ANTIGRAVITY_CODE_MODE_SOLO_AGENT,
         }),
       };
     });
@@ -837,13 +863,26 @@ export const AntigravityDriver: ProviderDriver<
     > {
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
-      const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
+      const {
+        processEnvironment: threadEnvironment,
+        profileMcpLogFile,
+        useCodeModeAgent,
+        modelSelection,
+        ...runtimeInput
+      } = input;
+      const model =
+        modelSelection?.model === ANTIGRAVITY_DEFAULT_MODEL
+          ? yield* defaultModel
+          : modelSelection?.model;
+      const usesOrchestrator = model !== undefined && isAntigravityOrchestrator(model);
+      const orchestrator = usesOrchestrator ? yield* readOrchestrator : undefined;
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
+        { useCodeModeAgent: useCodeModeAgent ?? settings.codeMode, usesOrchestrator, orchestrator },
       );
       const { makeAntigravityAcpRuntime, spawnAcpAgent } = yield* loadAcpSupport;
       let sharedLogFile: string | undefined;
@@ -919,6 +958,7 @@ export const AntigravityDriver: ProviderDriver<
       return {
         ...runtime,
         profileMcpLogFile: sharedLogFile,
+        ...(orchestrator ? { defaultSubagentModel: orchestrator.executor } : {}),
         setMode: (modeId: string) =>
           runtime.getModeState.pipe(
             Effect.flatMap((modeState) =>
@@ -967,6 +1007,7 @@ export const AntigravityDriver: ProviderDriver<
       const runtime = yield* makeRuntime({
         cwd,
         mcpServers: [],
+        useCodeModeAgent: false,
         ...(input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {}),
       });
       return {
@@ -1340,7 +1381,23 @@ export const AntigravityDriver: ProviderDriver<
             },
           })),
         ),
-      planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
+      planSelectionTransition: Effect.fn("AntigravityDriver.planSelectionTransition")(
+        function* (transition) {
+          const { current, target } = transition;
+          const fallback =
+            current.model === ANTIGRAVITY_DEFAULT_MODEL ||
+            target.model === ANTIGRAVITY_DEFAULT_MODEL
+              ? yield* defaultModel
+              : undefined;
+          const usesOrchestrator = (model: string) =>
+            isAntigravityOrchestrator(
+              model === ANTIGRAVITY_DEFAULT_MODEL ? (fallback ?? "") : model,
+            );
+          return usesOrchestrator(current.model) !== usesOrchestrator(target.model)
+            ? { type: "restart_session" as const }
+            : acpSelectionTransition(transition);
+        },
+      ),
       loadModule: () =>
         Promise.all([
           import("../../orchestration-v2/Adapters/AntigravityAdapter.ts"),
@@ -1361,6 +1418,7 @@ export const AntigravityDriver: ProviderDriver<
           models,
           supportsNativeGoals,
           profileDirectory,
+          processEnvironment,
           onSessionStarted: (started, cwd, session) =>
             provider
               .onSessionStarted(started, cwd, session)
@@ -1392,10 +1450,12 @@ export const AntigravityDriver: ProviderDriver<
             defaultModel,
             models,
             withProcess: authFlow.withProcess,
-            makeRuntime: (cwd) =>
+            makeRuntime: (cwd, modelSelection) =>
               makeRuntime({
                 cwd,
+                modelSelection,
                 mcpServers: [],
+                useCodeModeAgent: false,
               }),
           }),
         ),
