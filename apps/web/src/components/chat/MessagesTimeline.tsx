@@ -2000,7 +2000,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 showsHorizontalScrollIndicator={false}
                 className={cn(
                   "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
-                  topFadeEnabled && "topbar-scroll-fade",
+                  topFadeEnabled && "isolate",
                   // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
                   restoringThreadPosition &&
                     anchorLastUserMessage &&
@@ -2012,6 +2012,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 ListFooterComponent={timelineListFooter}
               />
             </SelectedTimelineRowIdsCtx>
+            {topFadeEnabled ? (
+              <div aria-hidden="true" className="topbar-scroll-fade-overlay" />
+            ) : null}
             {timelineScrollNode ? (
               <TimelineMinimap
                 ref={minimapRef}
