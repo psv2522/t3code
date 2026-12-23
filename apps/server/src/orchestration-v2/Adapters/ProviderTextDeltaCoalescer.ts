@@ -2,6 +2,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import { textSnapshotFlushDelayMs } from "@t3tools/provider-core/server/textSnapshotFlush";
 
 export interface ProviderTextDeltaUpdate {
   readonly turnId: string;
@@ -113,15 +114,17 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
           ? Effect.void
           : Effect.uninterruptible(
               Effect.gen(function* () {
-                const shouldSchedule = yield* flushLock.withPermit(
+                const scheduleDelayMs = yield* flushLock.withPermit(
                   Effect.sync(() => {
                     const key = providerTextBufferKey(turnId, itemId);
                     const existing = buffered.get(key);
+                    let textLength: number;
                     if (existing !== undefined) {
                       existing.text += delta;
                       // The first snapshot reserves the item position. Completion still drains all text.
-                      if (onlyFirstSnapshot) return false;
+                      if (onlyFirstSnapshot) return null;
                       existing.dirty = true;
+                      textLength = existing.text.length;
                     } else {
                       buffered.set(key, {
                         turnId,
@@ -129,14 +132,15 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
                         text: delta,
                         dirty: true,
                       });
+                      textLength = delta.length;
                     }
-                    if (flushScheduled) return false;
+                    if (flushScheduled) return null;
                     flushScheduled = true;
-                    return true;
+                    return textSnapshotFlushDelayMs(input.flushIntervalMs, textLength);
                   }),
                 );
-                if (shouldSchedule) {
-                  yield* Effect.sleep(Duration.millis(Math.max(1, input.flushIntervalMs))).pipe(
+                if (scheduleDelayMs !== null) {
+                  yield* Effect.sleep(Duration.millis(scheduleDelayMs)).pipe(
                     Effect.andThen(flushDirty),
                     Effect.interruptible,
                     Effect.forkIn(coalescerScope),

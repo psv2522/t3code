@@ -458,7 +458,7 @@ const layerHttpServer = Layer.unwrap(
         host: bindHost,
         port: config.port,
         gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
-        websocket: RPC_WEBSOCKET_OPTIONS,
+        websocket: { ...RPC_WEBSOCKET_OPTIONS, perMessageDeflate: Ws.perMessageDeflate },
       },
     );
     const layerServe = needsLoopbackClaim(yield* HostProcess.Platform, bindHost)

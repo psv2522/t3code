@@ -468,6 +468,7 @@ const makeLayerConfigSources = () => {
         current: Effect.succeed([]),
         streamChanges: Stream.make([]),
         refresh: Effect.void,
+        poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() => Effect.succeed(null)),
         consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
       }),
     ),
@@ -651,11 +652,11 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 
-it.effect("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
+// Thread and shell live updates batch in windows that need real time to close.
+it.live("thread resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("thread"),
 );
 
-// Shell updates batch through `Stream.groupedWithin`, whose window needs real time to close.
 it.live("shell resume skips unknown types, synchronizes, and receives the live tail", () =>
   resumeSkipsUnknownTypes("shell"),
 );
@@ -719,6 +720,25 @@ it.effect("coalesces streaming replay before synchronization and the live tail",
         [completed!.sequence + 1, "Next"],
       ],
     );
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect("thread resume with HTTP fallback answers snapshot-required instead of a snapshot", () =>
+  Effect.gen(function* () {
+    const items = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread:http-fallback"),
+      afterSequence: 1_000_000,
+      httpSnapshotFallback: true,
+      requestCompletionMarker: true,
+    }).pipe(
+      Effect.flatMap(Stream.runCollect),
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: () => Effect.die("must not load a socket snapshot"),
+        getThreadSnapshotWindow: () => Effect.die("must not load a socket snapshot"),
+      }),
+    );
+    assert.deepEqual(Array.from(items), [{ kind: "snapshot-required" }]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -1688,7 +1708,7 @@ const serveWebSocketRoute = (subject: string) =>
           NodeHttpServer.layer(NodeHttp.createServer, {
             host: "127.0.0.1",
             port: 0,
-            websocket: RPC_WEBSOCKET_OPTIONS,
+            websocket: { ...RPC_WEBSOCKET_OPTIONS, perMessageDeflate: Ws.perMessageDeflate },
           }),
         ),
         Layer.provide(services),
@@ -1700,44 +1720,64 @@ const serveWebSocketRoute = (subject: string) =>
   });
 
 it.live.each([
-  { subject: "desktop-bootstrap", extensions: "" },
-  { subject: "one-time-token", extensions: "permessage-deflate" },
-])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
-  Effect.gen(function* () {
-    const url = yield* serveWebSocketRoute(subject);
-    const socket = yield* Effect.acquireRelease(
-      Effect.sync(() => new WebSocket(url, { origin: "t3code://app" })),
-      (socket) => Effect.sync(() => socket.terminate()),
-    );
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          socket.once("open", resolve);
-          socket.once("error", reject);
-        }),
-    );
-    assert.equal(socket.extensions, extensions);
+  { subject: "desktop-bootstrap", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: undefined, extensions: "" },
+  { subject: "one-time-token", host: "mac.tailnet.ts.net", extensions: "permessage-deflate" },
+  {
+    subject: "one-time-token",
+    host: "mac.tailnet.ts.net",
+    extensions: "permessage-deflate",
+    bareOffer: true,
+  },
+])(
+  "negotiates compression for $subject sessions (host=$host, bareOffer=$bareOffer)",
+  ({ subject, host, extensions, bareOffer }) =>
+    Effect.gen(function* () {
+      const url = yield* serveWebSocketRoute(subject);
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(
+          () =>
+            new WebSocket(url, {
+              origin: "t3code://app",
+              ...(host ? { headers: { host } } : {}),
+              // 0 offers `permessage-deflate` without `client_max_window_bits`, as OkHttp does.
+              ...(bareOffer ? { perMessageDeflate: { clientMaxWindowBits: 0 } } : {}),
+            }),
+        ),
+        (socket) => Effect.sync(() => socket.terminate()),
+      );
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            socket.once("open", resolve);
+            socket.once("error", reject);
+          }),
+      );
+      assert.equal(socket.extensions, extensions);
 
-    const frames = yield* Effect.callback<number>((resume) => {
-      let count = 0;
-      let answers = 0;
-      socket.on("message", (data) => {
-        count += 1;
-        answers += RpcSerialization.json.makeUnsafe().decode(String(data)).length;
-        if (answers === 40) resume(Effect.succeed(count));
+      const frames = yield* Effect.callback<number>((resume) => {
+        let count = 0;
+        let answers = 0;
+        socket.on("message", (data) => {
+          count += 1;
+          answers += RpcSerialization.json.makeUnsafe().decode(String(data)).length;
+          if (answers === 40) resume(Effect.succeed(count));
+        });
+        socket.send(JSON.stringify(Array.from({ length: 40 }, () => ({ _tag: "Ping" }))));
       });
-      socket.send(JSON.stringify(Array.from({ length: 40 }, () => ({ _tag: "Ping" }))));
-    });
-    if (extensions === "") assert.equal(frames, 40);
-    else assert.isBelow(frames, 10);
-  }).pipe(Effect.scoped),
+      if (extensions === "") assert.equal(frames, 40);
+      else assert.isBelow(frames, 10);
+    }).pipe(Effect.scoped),
 );
 
 // Pings over one plain and one compressed socket each time it reads a line.
 const PING_CLIENT = `
 import { WebSocket } from "@effect/platform-node/NodeWS";
 const open = (perMessageDeflate) => new Promise((resolve, reject) => {
-  const socket = new WebSocket(process.argv[1], { perMessageDeflate });
+  const socket = new WebSocket(process.argv[1], {
+    perMessageDeflate,
+    headers: { host: "mac.tailnet.ts.net" },
+  });
   socket.once("open", () => resolve(socket));
   socket.once("error", reject);
 });
@@ -2385,6 +2425,9 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           current: Effect.succeed([]),
           streamChanges: Stream.make([]),
           refresh: Effect.void,
+          poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+            Effect.succeed(null),
+          ),
           consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
         }),
       ),
@@ -2797,6 +2840,9 @@ it.effect(
               ),
             ),
             refresh: Effect.void,
+            poolResetAt: Effect.fn("wsTest.UsageLimitSources.poolResetAt")(() =>
+              Effect.succeed(null),
+            ),
             consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
           }),
         ),

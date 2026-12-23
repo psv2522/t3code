@@ -150,7 +150,9 @@ const CLIENT_BOUNDED_OPT_INS = {
   deferTurns: "1",
   pruneOffWindowMessages: "1",
   historyGap: "1",
-} satisfies Required<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type>;
+} satisfies Required<
+  Omit<typeof EnvironmentOrchestrationThreadBoundedSnapshotQuery.Type, "inlineWorkItemLimit">
+>;
 const CLIENT_HISTORY_OPT_INS = {
   dedupeBodies: "1",
   compactIds: "1",
@@ -187,7 +189,7 @@ const CLIENT_THREAD_SUBSCRIPTION = {
 } satisfies Required<
   Omit<
     OrchestrationV2SubscribeThreadInput,
-    "threadId" | "afterSequence" | "eventLogId" | "background"
+    "threadId" | "afterSequence" | "eventLogId" | "background" | "httpSnapshotFallback" | "inlineWorkItemLimit"
   >
 >;
 const CLIENT_SHELL_SUBSCRIPTION = {
@@ -1156,6 +1158,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
           cookie: "",
           perMessageDeflate: remote,
           frameParts: true,
+          ...(remote ? { headers: { host: "mac.tailnet.ts.net" } } : {}),
         }).pipe(
           Effect.tap((socket) =>
             Effect.sync(() => {
