@@ -117,6 +117,7 @@ import * as ProviderInstallationGate from "../../provider/ProviderInstallationGa
 import { withInlineContext } from "../ContextHandoffDelivery.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ClaudeAdapter from "./ClaudeAdapter.ts";
+import { claudeTaskOutputRoot } from "./ClaudeTaskOutputTail.ts";
 import {
   ClaudeSdkFrames,
   claudeRunnerError,
@@ -5741,6 +5742,54 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         input: "Get-ChildItem",
         output: "README.md",
       });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("names a background command's log file until its task ends", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-tasks-" });
+      const environment = { CLAUDE_CODE_TMPDIR: tmpDir };
+      const root = claudeTaskOutputRoot(environment, yield* Path.Path, null, "darwin")!;
+      const tasks = NodePath.join(root, "project", NATIVE_SESSION, "tasks");
+      const outputFile = NodePath.join(tasks, "bg-dev.output");
+      yield* fileSystem.makeDirectory(tasks, { recursive: true });
+      yield* fileSystem.writeFileString(outputFile, "ready\n");
+
+      const h = yield* makeClaudeHarness({ environment });
+      yield* h.startTurn("Start the dev server");
+      const id = "toolu_bg_dev";
+      yield* h.claude.emitAll([
+        F.assistantToolUse({
+          id,
+          name: "Bash",
+          input: { command: "vp run dev", run_in_background: true },
+        }),
+        F.taskStarted({
+          taskId: "bg-dev",
+          toolUseId: id,
+          description: "Dev server",
+          isBackgrounded: true,
+          taskType: "local_bash",
+        }),
+        F.toolResult(
+          { toolUseId: id, content: "Command running in background with ID: bg-dev." },
+          { toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "bg-dev" } },
+        ),
+      ]);
+      yield* h.harness.awaitEventOf("command_output.background", (e) => e.outputFile !== null);
+      yield* h.claude.emitAll([F.taskNotification({ taskId: "bg-dev", toolUseId: id })]);
+      yield* h.harness.awaitEventOf("command_output.background", (e) => e.outputFile === null);
+
+      const item = h.harness.turnItems().find((i) => i.nativeItemRef?.nativeId === id);
+      assert.isDefined(item);
+      assert.deepEqual(
+        h.harness.eventsOf("command_output.background").map((e) => [e.itemId, e.outputFile]),
+        [
+          [item!.id, outputFile],
+          [item!.id, null],
+        ],
+      );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

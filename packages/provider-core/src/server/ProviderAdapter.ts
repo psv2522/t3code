@@ -261,6 +261,14 @@ export const ProviderAdapterEvent = Schema.Union([
     /** Replace any retained live tail before appending (e.g., cursor-zero shell recovery). */
     replace: Schema.optional(Schema.Boolean),
   }),
+  /** A settled command still runs in the background and writes to `outputFile`; null once it ends. */
+  Schema.Struct({
+    type: Schema.Literal("command_output.background"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    itemId: TurnItemId,
+    outputFile: Schema.NullOr(Schema.String),
+  }),
   /** Unpersisted predicted next prompt for the run; empty `text` withdraws it. */
   Schema.Struct({
     type: Schema.Literal("prompt_suggestion.updated"),

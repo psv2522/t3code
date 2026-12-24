@@ -247,7 +247,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
                             elapsed={showHeader ? null : elapsed}
                           />
                         ) : null}
-                        {streams && execution?.status === "running" ? (
+                        {streams && execution ? (
                           <ThreadCommandOutput
                             environmentId={target.environmentId}
                             threadId={pending?.sourceThreadId ?? execution.threadId}

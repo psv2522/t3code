@@ -15,6 +15,7 @@ import {
   type TerminalOutputState,
 } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
@@ -306,6 +307,44 @@ layer("CommandOutputHub", (it) => {
       });
       const late = yield* subscribeFrames(threadId);
       assert.equal((yield* takeFrame(late)).text, "retained\nmore\n");
+    }),
+  );
+
+  it.effect("a settled command keeps streaming until its background task ends", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const target = { threadId, itemId: ITEM_ID };
+      const chunks = yield* Queue.unbounded<string>();
+      let follows = 0;
+      yield* hub.background({
+        ...target,
+        follow: ({ stop, onChunk }) =>
+          Effect.suspend(() => {
+            follows += 1;
+            return Queue.take(chunks).pipe(
+              Effect.flatMap(onChunk),
+              Effect.forever,
+              Effect.raceFirst(Deferred.await(stop)),
+              Effect.andThen(onChunk("done\n")),
+            );
+          }),
+      });
+      yield* writeCommandItem(threadId, { status: "completed", output: "Running in background" });
+      yield* hub.finish(target);
+      assert.equal(follows, 0);
+
+      const frames = yield* subscribeFrames(threadId);
+      assert.deepInclude(yield* takeFrame(frames), { text: "", running: true });
+      yield* Queue.offer(chunks, "tick 1\n");
+      yield* TestClock.adjust("1 second");
+      assert.deepInclude(yield* takeFrame(frames), { text: "tick 1\n", running: true });
+
+      yield* hub.background({ ...target, follow: null });
+      yield* TestClock.adjust("1 second");
+      assert.deepInclude(yield* takeFrame(frames), { text: "tick 1\ndone\n", running: false });
+      assert.equal(yield* Queue.take(frames), "ended");
+      assert.equal(follows, 1);
     }),
   );
 
