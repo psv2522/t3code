@@ -105,7 +105,12 @@ function activitySource(value: unknown): ToolActivitySource | undefined {
     return undefined;
   }
   const icon = activityIcon(source?.icon);
-  return { key, name, kind, ...(icon ? { icon } : {}) };
+  return {
+    key,
+    name: key === "mcp:codemode_cm" ? "Code Mode" : name,
+    kind,
+    ...(icon ? { icon } : {}),
+  };
 }
 
 export function extractToolActivityPresentation(
