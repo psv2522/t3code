@@ -1,4 +1,5 @@
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
+import * as CodeMode from "../../provider/CodeMode.ts";
 import {
   recordCodexSteers,
   type CodexSteerState,
@@ -1027,6 +1028,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly modelSelection: ModelSelection;
     readonly models?: ReadonlyArray<ServerProviderModel>;
     readonly hasT3Mcp?: boolean;
+    readonly codeMode?: boolean;
     readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
@@ -1091,7 +1093,19 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : {
+            ...t3Context,
+            ...workspaceContext,
+            ...appContext,
+            ...(input.codeMode
+              ? {
+                  t3_code_mode: {
+                    kind: "application" as const,
+                    value: CodeMode.CODE_MODE_INSTRUCTIONS,
+                  },
+                }
+              : {}),
+          };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1972,12 +1986,30 @@ function codexMcpServerNames(config: {
   };
 }
 
+const codeModeKey = `mcp_servers.${CodeMode.CODE_MODE_SERVER}`;
+function wantsCodexCodeMode(
+  policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
+  session: McpProviderSession.McpProviderSessionConfig | undefined,
+) {
+  return (
+    CodeMode.allowsCodeMode(policy) &&
+    session?.tools?.servers.some((server) => server.name === CodeMode.CODE_MODE_SERVER) === true
+  );
+}
+
+const codeModeConfig = {
+  "features.shell_tool": false,
+  "features.unified_exec": false,
+  "features.code_mode": false,
+};
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: ModelSelection;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  readonly nativeFallback?: boolean;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
@@ -1997,13 +2029,18 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const codeMode = !input.nativeFallback && wantsCodexCodeMode(input.runtimePolicy, mcpSession);
   const mcpServerConfig: Record<string, Schema.Json> =
     t3Server === undefined
       ? {}
       : {
           // Override only T3's servers so launch-argument MCP servers survive;
           // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
+          ...codexUserMcpServers(
+            tools.servers.filter((server) => codeMode || server.name !== CodeMode.CODE_MODE_SERVER),
+            threadId,
+            input.mcpServerNames,
+          ),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -2026,6 +2063,7 @@ function codexThreadRuntimeParams(input: {
     config: {
       ...CODEX_THREAD_CONFIG,
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
+      ...(codeMode ? codeModeConfig : {}),
       ...(!input.backgroundCompaction
         ? {}
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
@@ -2114,6 +2152,9 @@ function codexUserMcpServers(
       `mcp_servers.${server.name}`,
       server.transport.type === "stdio"
         ? {
+            ...(server.name === CodeMode.CODE_MODE_SERVER
+              ? { omit_tools_from: ["code_mode", "deferred"] }
+              : {}),
             command: server.transport.command,
             args: [...server.transport.args],
             env: {
@@ -2132,6 +2173,9 @@ function codexUserMcpServers(
               : {}),
           }
         : {
+            ...(server.name === CodeMode.CODE_MODE_SERVER
+              ? { omit_tools_from: ["code_mode", "deferred"] }
+              : {}),
             url: server.transport.url,
             http_headers: mcpServerVariableRecord(server.transport.headers),
             ...(server.transport.oauth === undefined
@@ -3090,6 +3134,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             hasT3Mcp: boolean;
             toolsFingerprint: string;
             loadId: string;
+            codeMode: "off" | "pending" | "ready" | "fallback";
           }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
@@ -3115,6 +3160,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           backgroundCompaction: boolean,
           mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
           loadId: string,
+          codeMode: "off" | "pending" | "ready" | "fallback" = "off",
         ) => {
           beginMcpStartupLoad(id);
           const previous = loadedConfig.get(id);
@@ -3126,6 +3172,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             toolsFingerprint: previous?.toolsFingerprint ?? mcpSession?.tools?.fingerprint ?? "",
             // An in-place resume keeps the environment its shells already have.
             loadId: previous?.loadId ?? loadId,
+            codeMode: previous?.codeMode ?? codeMode,
           });
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -9577,6 +9624,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   Object.hasOwn(params.config, "features.async_compaction"),
                   mcpSession,
                   loadId,
+                  Object.hasOwn(params.config, codeModeKey) ? "pending" : "off",
                 );
               }),
             ),
@@ -9625,6 +9673,32 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           },
         );
 
+        const codeModeReady = (threadId: string) =>
+          CodeMode.waitForCodeMode(
+            client
+              .request("mcpServerStatus/list", {
+                threadId,
+                serverName: CodeMode.CODE_MODE_SERVER,
+                detail: "toolsAndAuthOnly",
+              })
+              .pipe(
+                Effect.map(({ data }) => {
+                  const server = data.find((entry) => entry.name === CodeMode.CODE_MODE_SERVER);
+                  if (
+                    server?.runtimeStatus === "starting" ||
+                    server?.runtimeStatus === "notStarted"
+                  )
+                    return undefined;
+                  return (
+                    server !== undefined &&
+                    !server.toolsError &&
+                    (server.runtimeStatus == null || server.runtimeStatus === "connected") &&
+                    CodeMode.hasCodeModeTools(Object.keys(server.tools))
+                  );
+                }),
+              ),
+          );
+
         // Once sent, turn/start needs its own RPC deadline so a late answer still has an owner.
         const retryStopped = toProtocolError("Codex retry stopped before turn/start.");
         const retryExpired = () =>
@@ -9667,6 +9741,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
             const mcpServerNames = config === undefined ? undefined : codexMcpServerNames(config);
             const pinned = loadedConfig.get(threadId);
+            const wantsCodeMode = wantsCodexCodeMode(turnInput.runtimePolicy, mcpSession);
+            if (
+              pinned?.codeMode === "pending" &&
+              wantsCodeMode &&
+              (yield* codeModeReady(threadId))
+            ) {
+              pinned.codeMode = "ready";
+            }
             const asyncCompaction = yield* backgroundCompactionEnabled;
             let reloadTools = false;
             if (
@@ -9690,32 +9772,54 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // Reloading without the server list would lose the user's disabled MCP overrides.
             if (
               pinned !== undefined &&
-              mcpServerNames !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)) ||
-                reloadTools)
+              (pinned.codeMode === "pending" ||
+                (pinned.codeMode !== "off") !== wantsCodeMode ||
+                (mcpServerNames !== undefined &&
+                  (pinned.backgroundCompaction !== asyncCompaction ||
+                    [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)) ||
+                    reloadTools)))
             ) {
               // Only a fresh load replaces the pinned MCP routes or changes async compaction.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
-              const reloadedSession = yield* readThreadMcpSession(
-                turnInput.threadId,
-                turnInput.runtimePolicy.cwd,
-                mcpServerNames,
-              );
-              yield* resumeNativeThread(threadId, mcpServerNames, reloadedSession, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  backgroundCompaction: asyncCompaction,
-                  lateBackgroundCompaction: supportsCompactionThreshold,
-                  mcpToolRefresh: supportsMcpToolRefresh,
-                  threadId: turnInput.threadId,
-                  mcpSession: reloadedSession,
-                  mcpServerNames,
-                  reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
-                }),
-              }).pipe(withAppServerDeadline("thread/resume"));
+              const names =
+                mcpServerNames ?? (yield* readMcpServerNames(turnInput.runtimePolicy.cwd));
+              const reload = Effect.fn("CodexAdapter.reloadTools")(function* (
+                nativeFallback: boolean,
+              ) {
+                const reloadedSession = yield* readThreadMcpSession(
+                  turnInput.threadId,
+                  turnInput.runtimePolicy.cwd,
+                  names,
+                );
+                yield* resumeNativeThread(threadId, names, reloadedSession, {
+                  excludeTurns: true,
+                  ...codexThreadRuntimeParams({
+                    backgroundCompaction: asyncCompaction,
+                    lateBackgroundCompaction: supportsCompactionThreshold,
+                    mcpToolRefresh: supportsMcpToolRefresh,
+                    threadId: turnInput.threadId,
+                    runtimePolicy: turnInput.runtimePolicy,
+                    nativeFallback,
+                    mcpSession: reloadedSession,
+                    mcpServerNames: names,
+                    reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+                  }),
+                }).pipe(withAppServerDeadline("thread/resume"));
+              });
+              const failed = pinned.codeMode === "pending";
+              yield* reload(failed);
+              if (wantsCodeMode) {
+                const ready = !failed && (yield* codeModeReady(threadId));
+                if (!failed && !ready) {
+                  yield* unsubscribeNativeThread(threadId);
+                  loadedConfig.delete(threadId);
+                  yield* reload(true);
+                }
+                const current = loadedConfig.get(threadId);
+                if (current) current.codeMode = ready ? "ready" : "fallback";
+              }
             }
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
@@ -9725,6 +9829,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
               hasT3Mcp: mcpSession !== undefined,
+              codeMode: loadedConfig.get(threadId)?.codeMode === "ready",
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
@@ -10397,42 +10502,53 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   backgroundCompactionEnabled,
                 ]),
               ),
-              Effect.flatMap(([[mcpSession, mcpServerNames], models, backgroundCompaction]) => {
-                const loadId = String(++loadSequence);
-                return client
-                  .request("thread/start", {
-                    ...withListenerOwner(
-                      codexThreadRuntimeParams({
-                        backgroundCompaction,
-                        lateBackgroundCompaction: supportsCompactionThreshold,
-                        mcpToolRefresh: supportsMcpToolRefresh,
-                        threadId: threadInput.threadId,
-                        mcpSession,
-                        mcpServerNames,
-                        modelSelection: threadInput.modelSelection,
-                        runtimePolicy: threadInput.runtimePolicy,
-                        reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                      }),
-                      loadId,
-                    ),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => {
-                        recordLoad(
-                          response.thread.id,
-                          mcpServerNames,
+              Effect.flatMap(([[mcpSession, mcpServerNames], models, backgroundCompaction]) =>
+                Effect.gen(function* () {
+                  let loadId = "";
+                  const start = (nativeFallback: boolean) => {
+                    loadId = String(++loadSequence);
+                    return client.request("thread/start", {
+                      ...withListenerOwner(
+                        codexThreadRuntimeParams({
+                          nativeFallback,
                           backgroundCompaction,
+                          lateBackgroundCompaction: supportsCompactionThreshold,
+                          mcpToolRefresh: supportsMcpToolRefresh,
+                          threadId: threadInput.threadId,
                           mcpSession,
-                          loadId,
-                        );
-                      }),
-                    ),
+                          mcpServerNames,
+                          modelSelection: threadInput.modelSelection,
+                          runtimePolicy: threadInput.runtimePolicy,
+                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                        }),
+                        loadId,
+                      ),
+                      threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? "subagent"
+                        : "user",
+                    });
+                  };
+                  const enabled = wantsCodexCodeMode(threadInput.runtimePolicy, mcpSession);
+                  let response = yield* start(false);
+                  const ready = enabled && (yield* codeModeReady(response.thread.id));
+                  if (enabled && !ready) {
+                    yield* unsubscribeNativeThread(response.thread.id);
+                    yield* Effect.logWarning(
+                      "Codex Code Mode unavailable, restoring native tools.",
+                    );
+                    response = yield* start(true);
+                  }
+                  recordLoad(
+                    response.thread.id,
+                    mcpServerNames,
+                    backgroundCompaction,
+                    mcpSession,
+                    loadId,
+                    ready ? "ready" : enabled ? "fallback" : "off",
                   );
-              }),
+                  return response;
+                }),
+              ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
@@ -12005,6 +12121,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 forkBackgroundCompaction,
                 mcpSession,
                 loadId,
+                wantsCodexCodeMode(threadInput.runtimePolicy, mcpSession) ? "pending" : "off",
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

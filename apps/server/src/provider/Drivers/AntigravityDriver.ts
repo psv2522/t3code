@@ -76,6 +76,7 @@ import {
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
+  sessionToolProfile,
   readAntigravityOrchestrator,
   ANTIGRAVITY_CODE_MODE_SOLO_AGENT,
   resolveAntigravityInstanceDirectories,
@@ -674,6 +675,7 @@ export const AntigravityDriver: ProviderDriver<
       profileMcpLogFile?: string,
       options?: {
         readonly useCodeModeAgent?: boolean;
+        readonly sessionTools?: AntigravityAdapterRuntimeInput["sessionTools"];
         readonly usesOrchestrator?: boolean;
         readonly orchestrator?: AntigravityOrchestrator | undefined;
       },
@@ -733,9 +735,23 @@ export const AntigravityDriver: ProviderDriver<
               : cause,
         ),
       );
+      const sessionProfile =
+        options?.sessionTools === undefined
+          ? profile
+          : yield* sessionToolProfile(profile, options.sessionTools.server).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.mapError(
+                (cause) =>
+                  new AcpErrors.AcpTransportError({
+                    detail: "Could not prepare Antigravity tools.",
+                    cause,
+                  }),
+              ),
+            );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
       const { readAntigravityProfileMcpNames } = yield* loadAcpSupport;
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+      const profileMcpNames = yield* readAntigravityProfileMcpNames(sessionProfile.geminiHome).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
@@ -755,13 +771,13 @@ export const AntigravityDriver: ProviderDriver<
         spawn: buildAntigravityAcpSpawnInput({
           installation: executable,
           orchestrator: options?.orchestrator,
-          profile,
+          profile: sessionProfile,
           cwd,
           baseEnv,
           auth,
           logFile,
           agent:
-            options?.useCodeModeAgent !== true || profile.codeModeAgentReady !== true
+            options?.useCodeModeAgent !== true || sessionProfile.codeModeAgentReady !== true
               ? undefined
               : options.usesOrchestrator === true
                 ? "codemode"
@@ -867,6 +883,7 @@ export const AntigravityDriver: ProviderDriver<
         processEnvironment: threadEnvironment,
         profileMcpLogFile,
         useCodeModeAgent,
+        sessionTools,
         modelSelection,
         ...runtimeInput
       } = input;
@@ -882,7 +899,12 @@ export const AntigravityDriver: ProviderDriver<
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
-        { useCodeModeAgent: useCodeModeAgent ?? settings.codeMode, usesOrchestrator, orchestrator },
+        {
+          useCodeModeAgent: useCodeModeAgent ?? settings.codeMode,
+          usesOrchestrator,
+          orchestrator,
+          ...(sessionTools && (sessionTools.server || settings.codeMode) ? { sessionTools } : {}),
+        },
       );
       const { makeAntigravityAcpRuntime, spawnAcpAgent } = yield* loadAcpSupport;
       let sharedLogFile: string | undefined;
@@ -905,7 +927,7 @@ export const AntigravityDriver: ProviderDriver<
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
         spawn,
-        profileMcpNames,
+        profileMcpNames: sessionTools ? [...profileMcpNames, "codemode_cm"] : profileMcpNames,
         ...(shared === undefined
           ? {}
           : {
@@ -1410,6 +1432,7 @@ export const AntigravityDriver: ProviderDriver<
         const makeNativeLogger = yield* makeAcpNativeLoggerFactory();
         return yield* makeAntigravityAdapter({
           instanceId,
+          useProfileCodeMode: settings.codeMode,
           selfInvocation,
           environment: processEnvironment,
           makeRuntime: (input) => makeRuntime(input, { shareProcess: true }),

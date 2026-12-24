@@ -247,7 +247,7 @@ describe("Antigravity Auto", () => {
   );
 
   it.each(["auto", "auto-accept-edits"] as const)(
-    "allows read-only Code Mode calls in %s mode while gating codemode_exec",
+    "keeps Code Mode calls subject to %s approvals",
     (runtimeMode) => {
       const policy = { runtimeMode, cwd: "/workspace" };
       const request = (
@@ -260,7 +260,7 @@ describe("Antigravity Auto", () => {
       });
       expect(
         antigravityPermissionDisposition(policy, request("Run mcp_codemode_cm_codemode_read?")),
-      ).toBe("allow");
+      ).toBe("ask");
       expect(
         antigravityPermissionDisposition(
           policy,
@@ -269,7 +269,7 @@ describe("Antigravity Auto", () => {
             ToolName: "codemode_read",
           }),
         ),
-      ).toBe("allow");
+      ).toBe("ask");
       expect(
         antigravityPermissionDisposition(policy, request("Run mcp_codemode_cm_codemode_exec?")),
       ).toBe("ask");
