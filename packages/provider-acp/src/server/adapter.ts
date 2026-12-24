@@ -310,6 +310,7 @@ const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 const NATIVE_GOAL_TERMINAL_MARKER = /<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->/;
 
 export interface AcpAdapterRuntimeInput {
+  readonly useNativeTools?: boolean;
   readonly modelSelection?: ModelSelection;
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -601,10 +602,13 @@ export interface AcpAdapterFlavor {
     request: EffectAcpSchema.CreateElicitationRequest,
   ) => ElicitationQuestionForm | undefined;
   readonly withRuntimeStartup?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
-  readonly makeRuntime: (
-    input: AcpAdapterRuntimeInput,
-  ) => Effect.Effect<
-    AcpSessionRuntime.AcpSessionRuntime["Service"],
+  readonly makeRuntime: (input: AcpAdapterRuntimeInput) => Effect.Effect<
+    AcpSessionRuntime.AcpSessionRuntime["Service"] & {
+      readonly toolsReady?: Effect.Effect<boolean>;
+      readonly requiresToolRestart?: (
+        policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+      ) => boolean;
+    },
     EffectAcpErrors.AcpError,
     ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
   >;
@@ -4426,7 +4430,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return {
             modelSelection: input.modelSelection,
             cwd: sessionCwd,
-            runtimePolicy: input.runtimePolicy,
+            runtimePolicy: latestRuntimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
               : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
@@ -4505,7 +4509,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let runtimeStartedAt = 0;
         /** Outlives the turn: a continuation run has no prompt of its own. */
         const turnPromptSentAt = new Map<string, number>();
-        let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let runtime!: Effect.Success<ReturnType<AcpAdapterFlavor["makeRuntime"]>>;
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
         let runtimeThreadId: ThreadId | null = null;
@@ -10374,6 +10378,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const spawnAcpRuntime = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
           resumeSessionId?: string,
+          useNativeTools = false,
         ) {
           if (runtimeScope !== undefined) {
             yield* Scope.close(runtimeScope, Exit.void);
@@ -10386,9 +10391,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           openAgentRequests = new Set();
           runtime = yield* flavor
-            .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
-            )
+            .makeRuntime({
+              ...makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                mcpContext,
+                resumeSessionId,
+              ),
+              ...(useNativeTools ? { useNativeTools } : {}),
+            })
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
@@ -10412,8 +10423,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           );
         });
 
-        const restartAcpRuntime = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          yield* spawnAcpRuntime(threadId);
+        const restartAcpRuntime = Effect.fnUntraced(function* (
+          threadId: ThreadId | null,
+          useNativeTools: boolean,
+        ) {
+          yield* spawnAcpRuntime(threadId, undefined, useNativeTools);
           yield* wireAcpRuntimeHandlers(runtime, yield* Ref.get(runtimeCallbackGeneration));
         });
 
@@ -12660,11 +12674,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
+          useNativeTools = false,
         ) {
           const restartRequired = yield* Ref.get(runtimeRestartRequired);
           if (!restartRequired) return false;
           yield* reportStartupPhase("launch");
-          yield* restartAcpRuntime(threadId).pipe(
+          yield* restartAcpRuntime(threadId, useNativeTools).pipe(
             Effect.onError(() => reportStartupPhase(undefined)),
           );
           yield* Ref.set(runtimeRestartRequired, false);
@@ -13131,6 +13146,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               });
             }
             useProviderThreadIdentity(turnInput.providerThread);
+            if (runtime.requiresToolRestart?.(turnInput.runtimePolicy)) {
+              yield* Ref.set(runtimeRestartRequired, true);
+            }
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             let requestedSessionId: string;
@@ -13155,8 +13173,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             );
             const needsSessionActivation =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
-            if (needsSessionActivation) {
-              const activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            let activated = needsSessionActivation
+              ? yield* activateSession(requestedSessionId, turnInput.threadId)
+              : undefined;
+            if (runtime.toolsReady && !(yield* runtime.toolsReady)) {
+              yield* Effect.logWarning("ACP tools unavailable, restoring native tools.", {
+                driver,
+              });
+              yield* Ref.set(runtimeRestartRequired, true);
+              yield* restartRuntimeAfterTeardownIfRequired(turnInput.threadId, true);
+              activated = yield* activateSession(requestedSessionId, turnInput.threadId);
+            }
+            if (activated) {
               yield* Ref.set(activeSessionId, activated.sessionId);
               yield* Ref.set(loadingSessionId, null);
               yield* setActiveSessionSetup(activated);
