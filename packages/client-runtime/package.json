@@ -237,6 +237,7 @@
     "./state/vcs": "./src/state/vcs.ts",
     "./work-log/user-input": "./src/work-log/userInput.ts",
     "./work-log/item-detail": "./src/work-log/itemDetail.ts",
+    "./work-log/format-script": "./src/work-log/formatScript.ts",
     "./work-log/thread-feed": "./src/work-log/threadFeed.ts",
     "./work-log/run-folds": "./src/work-log/runFolds.ts",
     "./work-log/entry-icon": "./src/work-log/entryIcon.ts",
@@ -348,6 +349,7 @@
     "gt-i18n": "12.0.0",
     "jszip": "3.10.2",
     "lucide": "0.564.0",
+    "prettier": "3.10.2",
     "three": "0.187.0",
     "unbash": "^6.0.4"
   },
