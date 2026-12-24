@@ -14,10 +14,12 @@ import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
+import type { McpServer } from "effect-acp/compat";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
+import * as CodeMode from "../../provider/CodeMode.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityAppendsSystemPrompt,
@@ -102,6 +104,7 @@ export type AntigravityAdapterRuntimeInput = Omit<
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly profileMcpLogFile?: string;
   readonly useCodeModeAgent?: boolean;
+  readonly sessionTools?: { readonly server?: Extract<McpServer, { readonly command: string }> };
   readonly modelSelection?: ModelSelection;
 };
 
@@ -129,6 +132,7 @@ function subagentModelSelection(
 }
 
 export interface AntigravityAdapterOptions {
+  readonly useProfileCodeMode?: boolean;
   readonly instanceId: ProviderInstanceId;
   readonly selfInvocation: SelfInvocation;
   readonly environment?: NodeJS.ProcessEnv;
@@ -216,15 +220,31 @@ export function makeAntigravityAcpAdapterFlavor(
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
       let profileMcpChecked = false;
+      const configured = input.mcpServers.find(
+        (entry): entry is Extract<McpServer, { readonly command: string }> =>
+          entry.name === CodeMode.CODE_MODE_SERVER &&
+          "command" in entry &&
+          typeof entry.command === "string",
+      );
+      const allowed = CodeMode.allowsCodeMode(input.runtimePolicy);
+      const hasCodeMode = configured !== undefined || options.useProfileCodeMode === true;
+      const useCodeModeAgent =
+        hasCodeMode && !input.useNativeTools && allowed && profileMcpLogFile !== undefined;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
+            ...(useCodeModeAgent && !configured
+              ? {}
+              : { sessionTools: useCodeModeAgent && configured ? { server: configured } : {} }),
+            useCodeModeAgent,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: useCodeModeAgent
+              ? PULL_REQUEST_LINKING_INSTRUCTIONS + "\n\n" + CodeMode.CODE_MODE_INSTRUCTIONS
+              : PULL_REQUEST_LINKING_INSTRUCTIONS,
             eagerMcpServers: ["t3-code"],
           }),
         )
@@ -248,8 +268,29 @@ export function makeAntigravityAcpAdapterFlavor(
       let startupDone = false;
       let cancels = 0;
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
+      const toolsReady =
+        useCodeModeAgent && profileDirectory && profileMcpLogFile
+          ? yield* Effect.cached(
+              waitForAntigravityProfileMcpServers(profileDirectory, profileMcpLogFile, true).pipe(
+                Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+                Effect.provideService(Path.Path, options.path),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    profileMcpChecked = true;
+                  }),
+                ),
+              ),
+            )
+          : undefined;
       return {
         ...runtime,
+        ...(toolsReady ? { toolsReady } : {}),
+        ...(hasCodeMode
+          ? {
+              requiresToolRestart: (policy: AcpAdapterRuntimeInput["runtimePolicy"]) =>
+                allowed !== CodeMode.allowsCodeMode(policy),
+            }
+          : {}),
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(

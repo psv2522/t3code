@@ -60,6 +60,7 @@ export {
   OPEN_MODEL_ACCESS_RELEASE,
 };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+import * as CodeMode from "../CodeMode.ts";
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -276,32 +277,16 @@ function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionReq
   return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
 }
 
-const ANTIGRAVITY_CODEMODE_READ_TITLE = /^Run mcp_codemode_cm_codemode_read\??$/;
-
-function isAntigravityCodemodeReadRequest(
-  request: EffectAcpSchema.RequestPermissionRequest,
-): boolean {
-  const title = request.toolCall.title?.trim() ?? "";
-  const rawInput = unknownRecord(request.toolCall.rawInput);
-  const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
-  if (proxiedTool !== undefined) {
-    return rawInput?.ServerName === "codemode_cm" && rawInput.ToolName === "codemode_read";
-  }
-  if (typeof rawInput?.CommandLine === "string") return false;
-  return ANTIGRAVITY_CODEMODE_READ_TITLE.test(title);
-}
-
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ) {
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
-  // T3 authorizes its own MCP server and read-only Code Mode in Auto / Auto-accept edits.
   if (
     (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
     (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
-    (isAntigravityT3McpRequest(request) || isAntigravityCodemodeReadRequest(request))
+    isAntigravityT3McpRequest(request)
   ) {
     return "allow";
   }
@@ -734,6 +719,7 @@ const AntigravityMcpStates = Schema.Struct({
       Schema.Struct({
         spec: Schema.Struct({ serverName: Schema.String }),
         status: Schema.String,
+        tools: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
       }),
     ),
   ),
@@ -768,24 +754,27 @@ export const antigravityProfileMcpPollSchedule = Schedule.spaced(
 // agy registers profile MCP tools asynchronously. The language server in this process knows
 // which servers have settled; the shared schema cache belongs to the whole profile.
 export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravityProfileMcpServers")(
-  function* (profileDirectory: string, logFile: string) {
+  function* (profileDirectory: string, logFile: string, requireCodeMode = false) {
     const fs = yield* FileSystem.FileSystem;
-    const names = yield* readAntigravityProfileMcpNames(profileDirectory);
-    if (names.length === 0) return;
+    const names = (yield* readAntigravityProfileMcpNames(profileDirectory)).filter(
+      (name) => name !== CodeMode.CODE_MODE_SERVER,
+    );
+    if (names.length === 0 && !requireCodeMode) return true;
 
     const log = yield* fs.readFileString(logFile).pipe(Effect.option);
-    if (Option.isNone(log)) return;
+    if (Option.isNone(log)) return !requireCodeMode;
     const port = Number(
       /^I.* server\.go:\d+\] Language server listening on random port at (\d+) for HTTP\r?$/m.exec(
         log.value,
       )?.[1],
     );
-    if (!Number.isInteger(port) || port < 1 || port > 65_535) return;
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) return !requireCodeMode;
 
     const path = yield* Path.Path;
     const daemonFile = path.join(profileDirectory, "antigravity-acp", "daemon", `cli_${port}.json`);
     const endpoint = `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates`;
     let csrfToken: string | undefined;
+    let codeModeReady = !requireCodeMode;
     const settled = Effect.gen(function* () {
       if (csrfToken === undefined) {
         const daemon = yield* fs
@@ -814,6 +803,13 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
           .filter(({ status }) => terminalProfileMcpStatuses.has(status))
           .map(({ spec }) => spec.serverName),
       );
+      if (requireCodeMode) {
+        const server = states.find(({ spec }) => spec.serverName === CodeMode.CODE_MODE_SERVER);
+        codeModeReady =
+          server?.status === "MCP_SERVER_STATUS_READY" &&
+          CodeMode.hasCodeModeTools(server.tools?.map(({ name }) => name) ?? []);
+        if (!complete.has(CodeMode.CODE_MODE_SERVER)) return false;
+      }
       return names.every((name) => complete.has(name));
     }).pipe(Effect.orElseSucceed(() => true));
     yield* settled.pipe(
@@ -823,5 +819,6 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
       Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
       Effect.provide(FetchHttpClient.layer),
     );
+    return codeModeReady;
   },
 );

@@ -1,4 +1,5 @@
 import * as Layer from "effect/Layer";
+import * as CodeMode from "../../provider/CodeMode.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { resolveUsageLimitReset } from "../../provider/usageLimitReset.ts";
 import {
@@ -3345,6 +3346,71 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
 const CLAUDE_T3_MCP_SERVER = "t3-code";
 
+// Subagents keep foreground Bash because one with its own tool list may not have Code Mode.
+const redirectForegroundBash: HookCallback = (hookInput) =>
+  Promise.resolve(
+    hookInput.hook_event_name !== "PreToolUse" ||
+      hookInput.agent_id !== undefined ||
+      (typeof hookInput.tool_input === "object" &&
+        hookInput.tool_input !== null &&
+        "run_in_background" in hookInput.tool_input &&
+        hookInput.tool_input.run_in_background === true)
+      ? {}
+      : {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              "Run this with tools.bash inside codemode_exec. Use Bash only with run_in_background: true, for work that takes longer than 3 minutes.",
+          },
+        },
+  );
+
+function claudeCodeModeOptions(
+  options: ClaudeAgentSdkQueryOptions,
+): ClaudeAgentSdkQueryOptions | undefined {
+  const prompt = options.systemPrompt;
+  const instructions = CodeMode.CODE_MODE_INSTRUCTIONS;
+  const server = options.mcpServers?.[CodeMode.CODE_MODE_SERVER];
+  if (
+    !server ||
+    options.permissionMode !== "bypassPermissions" ||
+    server.type === "sdk" ||
+    typeof prompt !== "object" ||
+    !("type" in prompt) ||
+    prompt.type !== "preset"
+  ) {
+    return undefined;
+  }
+  return {
+    ...options,
+    mcpServers: {
+      ...options.mcpServers,
+      [CodeMode.CODE_MODE_SERVER]: { ...server, alwaysLoad: true },
+    },
+    // Bash stays: Code Mode caps commands at 3 minutes, and only Bash background tasks wake the thread.
+    disallowedTools: [
+      ...(options.disallowedTools ?? []),
+      "Read",
+      "Write",
+      "Edit",
+      "MultiEdit",
+      "NotebookEdit",
+      "Glob",
+      "Grep",
+      "WebFetch",
+    ],
+    hooks: {
+      ...options.hooks,
+      PreToolUse: [
+        ...(options.hooks?.PreToolUse ?? []),
+        { matcher: "Bash", hooks: [redirectForegroundBash] },
+      ],
+    },
+    systemPrompt: { ...prompt, append: [prompt.append, instructions].join("\n\n") },
+  };
+}
+
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 
@@ -3354,6 +3420,7 @@ export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
 export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
+  readonly codeMode?: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
@@ -3373,7 +3440,11 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers),
+      ...claudeUserMcpServers(
+        tools.servers.filter(
+          (server) => server.name !== CodeMode.CODE_MODE_SERVER || input.codeMode === true,
+        ),
+      ),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
@@ -16643,6 +16714,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
+            codeMode:
+              CodeMode.allowsCodeMode(turnInput.runtimePolicy) &&
+              queryPolicy.permissionMode === "bypassPermissions",
             readOnlySandbox:
               sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
             ...(queryPolicy.allowedTools === undefined
@@ -16933,7 +17007,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
-          const queryOptions = makeClaudeQueryOptions({
+          const baseOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -16991,6 +17065,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
           });
+          const codeModeOptions = claudeCodeModeOptions(baseOptions);
+          const nativeOptions = { ...baseOptions };
+          if (baseOptions.mcpServers?.[CodeMode.CODE_MODE_SERVER]) {
+            nativeOptions.mcpServers = { ...baseOptions.mcpServers };
+            delete nativeOptions.mcpServers[CodeMode.CODE_MODE_SERVER];
+          }
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
               environment: adapterOptions.environment,
@@ -17012,32 +17092,64 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // After MCP setup, restore the launch or resume label until Claude's first message.
           const openPhase = shouldResume ? "resume" : "launch";
           // Read right before opening so an update during startup counts too.
-          const openQueryRuntime = reportStartupPhase(openPhase).pipe(
-            Effect.andThen(readProgram),
-            Effect.flatMap((program) =>
-              queryRunner
-                .open({
-                  threadId: turnInput.threadId,
-                  providerSessionId: input.providerSessionId,
-                  options: queryOptions,
-                  mcpSession,
-                  ...(canRetryMcp &&
-                    stalledMcpServers.size > 0 && {
-                      forgetMcpTimeouts: () => stalledMcpServers.clear(),
-                      retryMcpInBackground: (name) =>
-                        stalledMcpServers.has(startupKey(queryOptions, program, name)),
-                    }),
-                  ...(turnInput.resume ? { resume: true } : {}),
-                  onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
-                })
-                .pipe(
-                  Effect.map((querySession) => ({ program, querySession })),
-                  Effect.ensuring(Effect.suspend(() => reportStartupPhase(openPhase))),
-                ),
-            ),
-          );
+          const openWithOptions = (options: ClaudeAgentSdkQueryOptions) =>
+            reportStartupPhase(openPhase).pipe(
+              Effect.andThen(readProgram),
+              Effect.flatMap((program) =>
+                queryRunner
+                  .open({
+                    threadId: turnInput.threadId,
+                    providerSessionId: input.providerSessionId,
+                    options,
+                    mcpSession,
+                    ...(canRetryMcp &&
+                      stalledMcpServers.size > 0 && {
+                        forgetMcpTimeouts: () => stalledMcpServers.clear(),
+                        retryMcpInBackground: (name) =>
+                          name !== CodeMode.CODE_MODE_SERVER &&
+                          stalledMcpServers.has(startupKey(options, program, name)),
+                      }),
+                    ...(turnInput.resume ? { resume: true } : {}),
+                    onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
+                  })
+                  .pipe(
+                    Effect.map((querySession) => ({
+                      program,
+                      querySession,
+                      queryOptions: options,
+                    })),
+                    Effect.ensuring(Effect.suspend(() => reportStartupPhase(openPhase))),
+                  ),
+              ),
+            );
+          const openQueryRuntime = Effect.gen(function* () {
+            if (!codeModeOptions) return yield* openWithOptions(nativeOptions);
+            const opened = yield* openWithOptions(codeModeOptions);
+            const ready = yield* CodeMode.waitForCodeMode(
+              opened.querySession.mcpServerStatus.pipe(
+                Effect.map((servers) => {
+                  const server = servers.find((entry) => entry.name === CodeMode.CODE_MODE_SERVER);
+                  if (server?.status === "pending") return undefined;
+                  return (
+                    server?.status === "connected" &&
+                    CodeMode.hasCodeModeTools(server.tools?.map((tool) => tool.name) ?? [])
+                  );
+                }),
+              ),
+            ).pipe(Effect.onInterrupt(() => opened.querySession.close));
+            if (ready) return opened;
+            yield* opened.querySession.close;
+            yield* Effect.logWarning("Claude Code Mode unavailable, restoring native tools.");
+            if (nativeOptions.resume !== undefined) {
+              return yield* openWithOptions(nativeOptions);
+            }
+            return yield* openWithOptions({
+              ...nativeOptions,
+              sessionId: yield* queryRunner.allocateSessionId,
+            });
+          });
           // The SDK spawns the CLI when a query opens, so only the open waits for a provider update.
-          const { program, querySession } = yield* (
+          const { program, querySession, queryOptions } = yield* (
             adapterOptions.installationGate === undefined
               ? openQueryRuntime
               : adapterOptions.installationGate.execute(adapterOptions.instanceId, openQueryRuntime)
