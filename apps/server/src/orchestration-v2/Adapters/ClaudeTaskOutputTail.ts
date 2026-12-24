@@ -35,7 +35,7 @@ export function claudeTaskOutputRoot(
   return path.resolve(cwd ?? ".", base, `claude-${uid}`);
 }
 
-const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
+export const locateClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   readonly root: string;
   readonly sessionId: string;
   readonly taskId: string;
@@ -61,6 +61,15 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   return Option.none<string>();
 });
 
+const pauseUnlessStopped = (stop: Deferred.Deferred<void>) =>
+  Deferred.await(stop).pipe(
+    Effect.as(true),
+    Effect.timeoutOrElse({
+      duration: CLAUDE_TASK_OUTPUT_POLL_MS,
+      orElse: () => Effect.succeed(false),
+    }),
+  );
+
 /** Complete stop on tool result or turn end, then await the effect; it performs a final read before returning. */
 export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(function* (input: {
   readonly root: string;
@@ -69,21 +78,25 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
   readonly stop: Deferred.Deferred<void>;
   readonly onChunk: (chunk: string) => Effect.Effect<void>;
 }) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const pause = Deferred.await(input.stop).pipe(
-    Effect.as(true),
-    Effect.timeoutOrElse({
-      duration: CLAUDE_TASK_OUTPUT_POLL_MS,
-      orElse: () => Effect.succeed(false),
-    }),
-  );
+  const pause = pauseUnlessStopped(input.stop);
   let file = Option.none<string>();
   for (let attempt = 0; Option.isNone(file); attempt += 1) {
-    file = yield* locate(input);
+    file = yield* locateClaudeTaskOutput(input);
     if (Option.isSome(file)) break;
     if (attempt + 1 >= MAX_LOCATE_ATTEMPTS || (yield* pause)) return;
   }
-  const filePath = file.value;
+  yield* tailOutputFile({ filePath: file.value, stop: input.stop, onChunk: input.onChunk });
+});
+
+/** Follows a growing file until `stop`, then performs a final read before returning. */
+export const tailOutputFile = Effect.fn("ClaudeTaskOutputTail.tailFile")(function* (input: {
+  readonly filePath: string;
+  readonly stop: Deferred.Deferred<void>;
+  readonly onChunk: (chunk: string) => Effect.Effect<void>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const pause = pauseUnlessStopped(input.stop);
+  const { filePath } = input;
   let decoder = new TextDecoder("utf-8", { fatal: false });
   let offset = 0;
   let last = yield* Deferred.isDone(input.stop);

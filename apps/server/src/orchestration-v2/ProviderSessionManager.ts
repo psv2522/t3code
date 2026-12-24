@@ -91,6 +91,7 @@ import {
   latestStartedRun,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
+import { tailOutputFile } from "./Adapters/ClaudeTaskOutputTail.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -3658,6 +3659,39 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
+      /** Background commands end with their session, even when it never reports them ending. */
+      const withBackgroundOutputs = (events: LiveSessionEntry["runtime"]["events"]) => {
+        const targets = new Map<string, CommandOutputHub.CommandOutputTarget>();
+        return events.pipe(
+          Stream.tap((event) => {
+            if (event.type !== "command_output.background") return Effect.void;
+            const { threadId, itemId, outputFile } = event;
+            if (outputFile === null) targets.delete(itemId);
+            else targets.set(itemId, { threadId, itemId });
+            return commandOutput.background({
+              threadId,
+              itemId,
+              follow:
+                outputFile === null
+                  ? null
+                  : (input) =>
+                      tailOutputFile({ filePath: outputFile, ...input }).pipe(
+                        Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      ),
+            });
+          }),
+          Stream.ensuring(
+            Effect.suspend(() =>
+              Effect.forEach(
+                targets.values(),
+                (target) => commandOutput.background({ ...target, follow: null }),
+                { discard: true },
+              ),
+            ),
+          ),
+        );
+      };
+
       const startEventPump = (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
@@ -3667,7 +3701,7 @@ export const layerWithOptions = (
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
-        return entry.runtime.events.pipe(
+        return withBackgroundOutputs(entry.runtime.events).pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
@@ -3678,6 +3712,7 @@ export const layerWithOptions = (
                 Effect.andThen(commandOutput.append(nativeEvent)),
               );
             }
+            if (nativeEvent.type === "command_output.background") return Effect.void;
             // A query process can exit under a live session, after the run's last event.
             if (nativeEvent.type === "background_work.lost") {
               return writeReleasedWorkNote({

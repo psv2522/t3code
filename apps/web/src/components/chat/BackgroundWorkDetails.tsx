@@ -85,9 +85,7 @@ function buildBackgroundSections(
           ? gt({ context: "title of a background shell command" })`Command`
           : kindLabel(task.kind);
       const outputItemId =
-        streamsOutput && item?.type === "command_execution" && item.status === "running"
-          ? item.id
-          : undefined;
+        streamsOutput && item?.type === "command_execution" ? item.id : undefined;
       const agent = task.kind === "subagent" && item?.type === "subagent" ? item : undefined;
       const childThreadId =
         task.kind === "subagent" ? (task.childThreadId ?? agent?.childThreadId) : undefined;

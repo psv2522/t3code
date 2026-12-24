@@ -18,7 +18,9 @@ import { commandItemOutput } from "@t3tools/shared/commandOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -42,11 +44,24 @@ const MAX_LIVE_COMMANDS = 64;
 const MAX_FINISHED_COMMANDS = 16;
 const MAX_FINAL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
 
+/** Emits output from the start, or its recent tail, until `stop`. */
+type FollowOutput = (input: {
+  readonly stop: Deferred.Deferred<void>;
+  readonly onChunk: (chunk: string) => Effect.Effect<void>;
+}) => Effect.Effect<void>;
+
+interface BackgroundOutput {
+  readonly follow: FollowOutput;
+  follower: { readonly fiber: Fiber.Fiber<void>; readonly stop: Deferred.Deferred<void> } | null;
+}
+
 interface Subscriber {
   pendingAppend: string;
   needsReplace: boolean;
   /** `needsReplace` was caused by the subscriber falling behind. */
   overflowed: boolean;
+  /** Watched a settled command run on in the background, so its tail outranks the stored output. */
+  followed: boolean;
   readonly wake: Queue.Queue<void>;
 }
 
@@ -58,6 +73,10 @@ export interface CommandOutputHubShape {
   ) => Effect.Effect<void>;
   /** Retains the tail briefly for settlements without output; otherwise rows use persisted output. */
   readonly finish: (input: CommandOutputTarget) => Effect.Effect<void>;
+  /** Keeps a settled command live until `follow` is null. It runs only while someone watches. */
+  readonly background: (
+    input: CommandOutputTarget & { readonly follow: FollowOutput | null },
+  ) => Effect.Effect<void>;
   /** Running command rows store output at most once, so reads of a row take the live tail. */
   readonly withLiveOutput: (
     item: OrchestrationV2TurnItem,
@@ -120,6 +139,8 @@ export const make = Effect.gen(function* () {
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
+  const scope = yield* Effect.scope;
+  const backgrounds = new Map<string, BackgroundOutput>();
 
   const wakeAll = (key: string, chunk: string, replace = false) =>
     Effect.forEach(
@@ -166,10 +187,61 @@ export const make = Effect.gen(function* () {
     Effect.sync(() => {
       const key = commandKey(target);
       const tail = tails.get(key);
-      if (tail === undefined) return;
+      if (tail === undefined || backgrounds.has(key)) return;
       tails.delete(key);
       setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
     });
+
+  const followBackground = Effect.fnUntraced(function* (target: CommandOutputTarget) {
+    const key = commandKey(target);
+    const source = backgrounds.get(key);
+    if (source === undefined || source.follower !== null || !subscribers.has(key)) return;
+    for (const subscriber of subscribers.get(key) ?? []) subscriber.followed = true;
+    const stop = Deferred.makeUnsafe<void>();
+    let replace = true;
+    const fiber = yield* source
+      .follow({
+        stop,
+        onChunk: (chunk) =>
+          Effect.suspend(() => {
+            const first = replace;
+            replace = false;
+            return append({ ...target, chunk, replace: first });
+          }),
+      })
+      .pipe(Effect.forkIn(scope));
+    source.follower = { fiber, stop };
+  });
+
+  const unfollowBackground = (key: string) =>
+    Effect.suspend(() => {
+      const source = backgrounds.get(key);
+      if (source === undefined || source.follower === null) return Effect.void;
+      const { fiber } = source.follower;
+      source.follower = null;
+      tails.delete(key);
+      return Fiber.interrupt(fiber);
+    });
+
+  const background: CommandOutputHubShape["background"] = Effect.fn("CommandOutputHub.background")(
+    function* ({ follow, ...target }) {
+      const key = commandKey(target);
+      const source = backgrounds.get(key);
+      if (follow !== null) {
+        if (source !== undefined) return;
+        backgrounds.set(key, { follow, follower: null });
+        return yield* followBackground(target);
+      }
+      if (source === undefined) return;
+      if (source.follower !== null) {
+        yield* Deferred.succeed(source.follower.stop, undefined);
+        yield* Fiber.await(source.follower.fiber);
+      }
+      backgrounds.delete(key);
+      yield* finish(target);
+      yield* wakeAll(key, "", true);
+    },
+  );
 
   const subscribe: CommandOutputHubShape["subscribe"] = (target) =>
     Stream.unwrap(
@@ -180,6 +252,7 @@ export const make = Effect.gen(function* () {
           pendingAppend: "",
           needsReplace: true,
           overflowed: false,
+          followed: backgrounds.has(key),
           wake,
         };
         // Subscribe before reading to avoid losing intervening chunks.
@@ -187,13 +260,16 @@ export const make = Effect.gen(function* () {
         keySubscribers.add(subscriber);
         subscribers.set(key, keySubscribers);
         yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
+          Effect.suspend(() => {
             keySubscribers.delete(subscriber);
-            if (keySubscribers.size === 0 && subscribers.get(key) === keySubscribers) {
-              subscribers.delete(key);
+            if (keySubscribers.size > 0 || subscribers.get(key) !== keySubscribers) {
+              return Effect.void;
             }
+            subscribers.delete(key);
+            return unfollowBackground(key);
           }),
         );
+        yield* followBackground(target);
 
         // Persisted items provide settlement and final output; snapshot-only providers (ACP, Pi) also stream here.
         let snapshotOutput: string | undefined;
@@ -269,9 +345,9 @@ export const make = Effect.gen(function* () {
           lastFrameAt = yield* Clock.currentTimeMillis;
           throttle = COMMAND_OUTPUT_FRAME_INTERVAL_MS;
           const tail = tails.get(key) ?? finished.get(key);
-          if (settled !== undefined) {
+          if (settled !== undefined && !backgrounds.has(key)) {
             const output =
-              settled.output === undefined && tail !== undefined
+              (settled.output === undefined || subscriber.followed) && tail !== undefined
                 ? formatTerminalOutput(tail)
                 : persistedCommandOutput(commandItemOutput(settled));
             if (settledAtSubscribe) {
@@ -333,7 +409,7 @@ export const make = Effect.gen(function* () {
       return tail === undefined ? item : { ...item, output: formatTerminalOutput(tail).text };
     });
 
-  return CommandOutputHub.of({ append, finish, subscribe, withLiveOutput });
+  return CommandOutputHub.of({ append, finish, background, subscribe, withLiveOutput });
 });
 
 export const layer: Layer.Layer<

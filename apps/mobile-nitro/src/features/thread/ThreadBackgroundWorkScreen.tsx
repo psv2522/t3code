@@ -396,7 +396,7 @@ function WorkRow(props: {
               {showHeader ? null : elapsed}
             </Pressable>
           ) : null}
-          {props.streams && execution?.status === "running" ? (
+          {props.streams && execution ? (
             <CommandOutput
               environmentId={props.environmentId}
               threadId={pending?.sourceThreadId ?? execution.threadId}
