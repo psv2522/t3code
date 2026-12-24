@@ -671,7 +671,7 @@ def build_nitro(args, checkout, state, env, pnpm, versions, sdk, sdkmanager, sou
           flush=True)
     with ThreadPoolExecutor(max_workers=3) as pool:
         typecheck_future = pool.submit(
-            run, [pnpm, 'exec', 'effect-tsgo', 'tsc', '--noEmit', '-p', 'apps/mobile-nitro/tsconfig.json'], checkout, env)
+            run, [pnpm, 'exec', 'effect-tsgo', 'tsrs', '--noEmit', '-p', 'apps/mobile-nitro/tsconfig.json'], checkout, env)
         prepare_future = pool.submit(
             run, [pnpm, 'exec', 'nitro-ui', 'prepare'], nitro, prepare_env) if needs_prepare else None
         signing_future = pool.submit(signing_identity, state, signing_env)
@@ -836,7 +836,7 @@ def main():
     print('Typechecking mobile', flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         typecheck_future = pool.submit(
-            run, [pnpm, 'exec', 'effect-tsgo', 'tsc', '--noEmit', '-p', 'apps/mobile/tsconfig.json'], checkout, env)
+            run, [pnpm, 'exec', 'effect-tsgo', 'tsrs', '--noEmit', '-p', 'apps/mobile/tsconfig.json'], checkout, env)
         fingerprint_future = pool.submit(native_fingerprint, mobile, env)
         config_future = pool.submit(
             run, [pnpm, 'exec', 'expo', 'config', '--type', 'public', '--json'], mobile, env, True)
