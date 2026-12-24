@@ -7,8 +7,9 @@ export const CODE_MODE_SERVER = "codemode_cm";
 export const CODE_MODE_INSTRUCTIONS =
   "Use codemode_read for inspection and codemode_exec for edits and shell commands, even when native shell or patch tools are available. " +
   "Batch related work in one JavaScript call, run independent reads with Promise.all, and filter results before returning only useful excerpts. " +
-  "Commands stop after 45 seconds unless you raise timeoutMs on both the call and tools.bash, up to 180000. " +
-  "Run longer commands and dev servers as background tasks in the native shell. If there is no native shell, detach them with nohup, send their output to a log file and check it later. " +
+  "Top-level variables and functions stay available in later calls, so define a helper once and reuse it by name. " +
+  "A script still running after timeoutMs keeps running and hands back a scriptId to wait for or stop, so don't send it again. " +
+  "Run dev servers and commands that take longer than 3 minutes as background tasks in the native shell. If there is no native shell, detach them with nohup, send their output to a log file and check it later. " +
   "Pass the workspace as cwd. Keep T3 tools, approvals, planning and delegation native. Never use scripts to bypass permissions.";
 
 export function allowsCodeMode(policy: ProviderAdapterRuntimePolicy | undefined) {
