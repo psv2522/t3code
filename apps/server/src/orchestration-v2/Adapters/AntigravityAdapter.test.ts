@@ -776,6 +776,11 @@ describe("AntigravityAdapter profile MCP wait", () => {
               new Promise<NodeHttp.Server>((resolve) => {
                 const srv = NodeHttp.createServer((request, response) => {
                   requests.push(request.url);
+                  if (request.headers["x-antigravity-csrf-token"] !== "session-token") {
+                    response.writeHead(401).end();
+                    checked.resolve();
+                    return;
+                  }
                   response.setHeader("Content-Type", "application/json");
                   response.end(
                     encodeJson({
@@ -803,6 +808,12 @@ describe("AntigravityAdapter profile MCP wait", () => {
         const address = server.address();
         if (!address || typeof address === "string") throw new Error("Expected an HTTP listener");
 
+        const daemon = path.join(profileDirectory, "antigravity-acp", "daemon");
+        yield* fileSystem.makeDirectory(daemon);
+        yield* fileSystem.writeFileString(
+          path.join(daemon, `cli_${address.port}.json`),
+          encodeJson({ httpPort: address.port, csrfToken: "session-token" }),
+        );
         const calls: Array<string> = [];
         const inner = {
           prompt: () => Effect.sync(() => calls.push("prompt")).pipe(Effect.as(END_TURN)),

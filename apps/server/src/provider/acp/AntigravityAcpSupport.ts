@@ -722,6 +722,12 @@ export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileM
   },
 );
 
+const decodeAntigravityDaemon = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ httpPort: Schema.Number, csrfToken: Schema.NonEmptyString }),
+  ),
+);
+
 const AntigravityMcpStates = Schema.Struct({
   states: Schema.optionalKey(
     Schema.Array(
@@ -776,30 +782,45 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
     );
     if (!Number.isInteger(port) || port < 1 || port > 65_535) return;
 
-    const settled = HttpClient.post(
-      `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates`,
-      {
-        headers: { "Connect-Protocol-Version": "1" },
+    const path = yield* Path.Path;
+    const daemonFile = path.join(profileDirectory, "antigravity-acp", "daemon", `cli_${port}.json`);
+    const endpoint = `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates`;
+    let csrfToken: string | undefined;
+    const settled = Effect.gen(function* () {
+      if (csrfToken === undefined) {
+        const daemon = yield* fs
+          .readFileString(daemonFile)
+          .pipe(Effect.flatMap(decodeAntigravityDaemon), Effect.option);
+        if (Option.isSome(daemon) && daemon.value.httpPort === port) {
+          csrfToken = daemon.value.csrfToken;
+        }
+      }
+      const response = yield* HttpClient.post(endpoint, {
+        headers: {
+          "Connect-Protocol-Version": "1",
+          ...(csrfToken ? { "x-antigravity-csrf-token": csrfToken } : {}),
+        },
         body: HttpBody.text("{}", "application/json"),
-      },
-    ).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(AntigravityMcpStates)),
-      Effect.map(({ states = [] }) => {
-        const complete = new Set(
-          states
-            .filter(({ status }) => terminalProfileMcpStatuses.has(status))
-            .map(({ spec }) => spec.serverName),
-        );
-        return names.every((name) => complete.has(name));
-      }),
-      Effect.orElseSucceed(() => true),
-    );
+      });
+      if (response.status === 401) {
+        csrfToken = undefined;
+        return false;
+      }
+      const { states = [] } = yield* HttpClientResponse.filterStatusOk(response).pipe(
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(AntigravityMcpStates)),
+      );
+      const complete = new Set(
+        states
+          .filter(({ status }) => terminalProfileMcpStatuses.has(status))
+          .map(({ spec }) => spec.serverName),
+      );
+      return names.every((name) => complete.has(name));
+    }).pipe(Effect.orElseSucceed(() => true));
     yield* settled.pipe(
       Effect.repeat({ schedule: antigravityProfileMcpPollSchedule, while: (ready) => !ready }),
       Effect.timeoutOption("10 seconds"),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
       Effect.provide(FetchHttpClient.layer),
     );
   },
