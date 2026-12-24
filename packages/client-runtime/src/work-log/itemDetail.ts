@@ -10,6 +10,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import {
   collectToolFilePaths,
+  isCodeModeTool,
   isJavaScriptReplTool,
   truncatedCommandNotificationPrefix,
 } from "@t3tools/shared/toolActivity";
@@ -191,7 +192,7 @@ export function toolArgumentLanguage(
   argument: ToolArgument,
   tool?: Pick<
     Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-    "toolName" | "nativeItemRef"
+    "toolName" | "title" | "nativeItemRef"
   >,
 ): "html" | "typescript" | "json" | null {
   const { key, inlineJson } = argument;
@@ -200,6 +201,7 @@ export function toolArgumentLanguage(
   if (
     key === "code" &&
     (isJavaScriptReplTool(tool?.toolName) ||
+      isCodeModeTool(tool?.toolName, tool?.title) ||
       (tool?.toolName === "execute" && tool.nativeItemRef?.driver === "opencode"))
   ) {
     return "typescript";

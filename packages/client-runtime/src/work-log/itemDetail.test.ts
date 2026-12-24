@@ -60,6 +60,19 @@ it("highlights JSON scalars inline and keeps structured JSON in blocks", () => {
   ]);
 });
 
+it.each([
+  ["mcp__codemode_cm__codemode_exec", null, "typescript"],
+  ["Read", "Code Mode (read)", "typescript"],
+  ["Read", "Read", null],
+])("highlights Code Mode scripts for %s titled %s", (toolName, title, language) => {
+  expect(
+    toolArgumentLanguage(
+      { key: "code", text: "const a = 1;", inlineJson: false },
+      { toolName, title, nativeItemRef: null },
+    ),
+  ).toBe(language);
+});
+
 function toolItem(output: unknown): Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> {
   return {
     id: TurnItemId.make("images"),
