@@ -64,6 +64,29 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it.each([
+  ["McpCodemodeCmCodemodeRead", "Code Mode · Read"],
+  ["codemode_cm.codemode_read", "Code Mode · Read"],
+  ["mcp__codemode_cm__codemode_exec", "Code Mode · Run"],
+  ["Run mcp_codemode_cm_codemode_read", "Code Mode · Read"],
+  ["Code Mode (exec): bash (42ms)", "Code Mode · Run: bash (42ms)"],
+])("shows a readable Code Mode label for %s", (toolName, summary) => {
+  const item: OrchestrationV2TurnItem = {
+    ...base("code-mode", "2026-08-29T00:00:00.000Z", 1),
+    type: "dynamic_tool",
+    toolName,
+    toolSource: { key: "mcp:codemode_cm", name: "codemode cm", kind: "integration" },
+    input: {},
+    output: null,
+  };
+  expect(buildThreadFeed([projected(item, 0)])).toMatchObject([
+    {
+      type: "activity-group",
+      activities: [{ summary, workEntry: { toolSource: { name: "Code Mode" } } }],
+    },
+  ]);
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",
