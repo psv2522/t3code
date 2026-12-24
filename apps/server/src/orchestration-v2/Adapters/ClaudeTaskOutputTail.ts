@@ -60,6 +60,15 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (root: string,
   return projectDir;
 });
 
+const pauseUnlessStopped = (stop: Deferred.Deferred<void>) =>
+  Deferred.await(stop).pipe(
+    Effect.as(true),
+    Effect.timeoutOrElse({
+      duration: CLAUDE_TASK_OUTPUT_POLL_MS,
+      orElse: () => Effect.succeed(false),
+    }),
+  );
+
 /** Complete stop on tool result or turn end, then await the effect; it performs a final read before returning. */
 export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(function* (input: {
   readonly root: string;
@@ -72,15 +81,8 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
   readonly stop: Deferred.Deferred<void>;
   readonly onChunk: (chunk: string) => Effect.Effect<void>;
 }) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const pause = Deferred.await(input.stop).pipe(
-    Effect.as(true),
-    Effect.timeoutOrElse({
-      duration: CLAUDE_TASK_OUTPUT_POLL_MS,
-      orElse: () => Effect.succeed(false),
-    }),
-  );
+  const pause = pauseUnlessStopped(input.stop);
   const output = path.join(input.sessionId, "tasks", `${input.taskId}.output`);
   let filePath = path.join(yield* Ref.get(input.projectDir), output);
   let found = yield* fileExists(filePath);
@@ -111,6 +113,32 @@ export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(funct
     found = yield* fileExists(filePath);
     if (stopped && !found) return;
   }
+  yield* tailOutputFile({ filePath, stop: input.stop, onChunk: input.onChunk });
+});
+
+export const locateClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.locateAll")(function* (input: {
+  readonly roots: ReadonlyArray<string>;
+  readonly sessionId: string;
+  readonly taskId: string;
+}) {
+  const path = yield* Path.Path;
+  const output = path.join(input.sessionId, "tasks", `${input.taskId}.output`);
+  for (const root of input.roots) {
+    const projectDir = yield* locate(root, output);
+    if (projectDir !== undefined) return Option.some(path.join(projectDir, output));
+  }
+  return Option.none<string>();
+});
+
+/** Follows a growing file until `stop`, then performs a final read before returning. */
+export const tailOutputFile = Effect.fn("ClaudeTaskOutputTail.tailFile")(function* (input: {
+  readonly filePath: string;
+  readonly stop: Deferred.Deferred<void>;
+  readonly onChunk: (chunk: string) => Effect.Effect<void>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const pause = pauseUnlessStopped(input.stop);
+  const { filePath } = input;
   let decoder = new TextDecoder("utf-8", { fatal: false });
   let offset = 0;
   let last = yield* Deferred.isDone(input.stop);

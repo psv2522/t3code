@@ -17,6 +17,7 @@ import {
 } from "@t3tools/provider-core/server/promptSuggestion";
 import {
   claudeTaskOutputRoot,
+  locateClaudeTaskOutput,
   readClaudeOutputFileTail,
   tailClaudeTaskOutput,
 } from "./ClaudeTaskOutputTail.ts";
@@ -144,6 +145,7 @@ import {
   type ProviderTurnId,
   type RunId,
   type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   type ChatAttachment,
@@ -9442,6 +9444,34 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ),
               );
 
+        const backgroundOutputs = new Map<
+          string,
+          {
+            readonly threadId: ThreadId;
+            readonly itemId: TurnItemId;
+            readonly outputFile: string;
+            announced: boolean;
+          }
+        >();
+        // The roster can list a command before or after its call settles.
+        const syncBackgroundOutputs = Effect.gen(function* () {
+          if (backgroundOutputs.size === 0) return;
+          const rosters = [...(yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()];
+          for (const [taskId, output] of backgroundOutputs) {
+            const pending = rosters.some((roster) => roster.has(taskId));
+            if (pending === output.announced) continue;
+            if (pending) output.announced = true;
+            else backgroundOutputs.delete(taskId);
+            yield* emitProviderEvent({
+              type: "command_output.background",
+              driver: CLAUDE_PROVIDER,
+              threadId: output.threadId,
+              itemId: output.itemId,
+              outputFile: pending ? output.outputFile : null,
+            });
+          }
+        });
+
         const replacePendingBackgroundTasks =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (
@@ -9485,6 +9515,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             yield* Ref.update(awaitedBackgroundTasksByNativeThread, keepListed);
             yield* Ref.update(userActionBackgroundTasksByNativeThread, keepListed);
+            yield* syncBackgroundOutputs;
           });
 
         const upsertPendingBackgroundTask =
@@ -9517,6 +9548,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             yield* rememberOpaqueTasks([task]);
             yield* markWakeEligibleOpaqueBackgroundTasks(nativeThreadId, [task.taskId]);
+            yield* syncBackgroundOutputs;
           });
 
         const clearPendingBackgroundTask = (nativeThreadId: string, taskId: string) =>
@@ -9547,6 +9579,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   nativeThreadId,
                   taskId,
                 ),
+                syncBackgroundOutputs,
               ]),
             ),
           );
@@ -9568,6 +9601,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               nativeThreadId,
             );
             yield* endClaudeMonitorTasks((_taskId, task) => task.nativeThreadId === nativeThreadId);
+            yield* syncBackgroundOutputs;
           });
 
         const forgetAbsorbedWake = (nativeThreadId: string) =>
@@ -11720,6 +11754,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           Effect.orDie,
         );
 
+        const trackBackgroundOutput = Effect.fnUntraced(function* (
+          toolCall: ActiveClaudeToolCall,
+          message: SDKMessage,
+          output: ClaudeNativeToolOutput,
+        ) {
+          if (toolCall.classification.itemType !== "command_execution") return;
+          const taskId = field(claudeNativeToolOutputValue(output), "backgroundTaskId");
+          const sessionId = field(message, "session_id");
+          const root = (yield* Ref.get(queryContext))?.taskOutputRoot;
+          if (typeof taskId !== "string" || typeof sessionId !== "string" || root === undefined) {
+            return;
+          }
+          const file = yield* locateClaudeTaskOutput({ roots: [root], sessionId, taskId }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+          if (Option.isNone(file)) return;
+          backgroundOutputs.set(taskId, {
+            threadId: toolCall.threadId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver: CLAUDE_PROVIDER,
+              nativeItemId: toolCall.nativeItemId,
+            }),
+            outputFile: file.value,
+            announced: false,
+          });
+          for (const [oldest, { announced }] of backgroundOutputs) {
+            if (backgroundOutputs.size <= 64) break;
+            if (!announced) backgroundOutputs.delete(oldest);
+          }
+          yield* syncBackgroundOutputs;
+        });
+
         const settleToolCall = Effect.fnUntraced(function* (input: {
           readonly context: ActiveClaudeTurnContext | null;
           readonly toolCall: ActiveClaudeToolCall;
@@ -11743,6 +11810,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.context !== null &&
               (yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId));
           yield* stopTaskOutputTail(toolCall.nativeItemId);
+          // Before the call settles, so a client already showing it keeps streaming.
+          yield* trackBackgroundOutput(toolCall, input.message, input.output);
           const output =
             toolCall.classification.itemType === "command_execution"
               ? yield* withPersistedClaudeCommandOutput(input.output).pipe(
