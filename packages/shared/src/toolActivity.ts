@@ -124,6 +124,13 @@ function codeModeToolTitle(
   return `Code Mode · ${mode.toLowerCase() === "read" ? "Read" : "Run"}${summary?.[2] ?? ""}`;
 }
 
+export function isCodeModeTool(
+  toolName: string | null | undefined,
+  retainedTitle?: string | null,
+): boolean {
+  return codeModeToolTitle(toolName, retainedTitle) !== undefined;
+}
+
 export type DynamicToolTitle =
   | { readonly kind: "title"; readonly title: string }
   | { readonly kind: "computer-use" }
