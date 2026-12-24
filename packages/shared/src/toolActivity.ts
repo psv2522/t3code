@@ -106,6 +106,24 @@ export function dynamicToolSurface(toolName: string | null | undefined, input: u
     : undefined;
 }
 
+const CODE_MODE_TOOL =
+  /^(?:(?:used|using|run|running) )?(?:(?:mcp__)?codemode_cm(?:\.|__)|mcp_codemode_cm_|MCP Tool |McpCodemodeCm)?codemode_?(read|exec)\??$/iu;
+const CODE_MODE_SUMMARY = /^Code Mode \((read|exec)\)(: .*)?$/u;
+
+function codeModeToolTitle(
+  toolName: string | null | undefined,
+  retainedTitle?: string | null,
+): string | undefined {
+  const summary =
+    CODE_MODE_SUMMARY.exec(retainedTitle ?? "") ?? CODE_MODE_SUMMARY.exec(toolName ?? "");
+  const mode =
+    summary?.[1] ??
+    CODE_MODE_TOOL.exec(toolName ?? "")?.[1] ??
+    CODE_MODE_TOOL.exec(retainedTitle ?? "")?.[1];
+  if (!mode) return undefined;
+  return `Code Mode · ${mode.toLowerCase() === "read" ? "Read" : "Run"}${summary?.[2] ?? ""}`;
+}
+
 export type DynamicToolTitle =
   | { readonly kind: "title"; readonly title: string }
   | { readonly kind: "computer-use" }
@@ -117,6 +135,8 @@ export function describeDynamicToolTitle(
   input: unknown,
   retainedTitle?: string | null,
 ): DynamicToolTitle | undefined {
+  const codeMode = codeModeToolTitle(toolName, retainedTitle);
+  if (codeMode) return { kind: "title", title: codeMode };
   if (isJavaScriptReplTool(toolName)) {
     const title = asTrimmedString(retainedTitle);
     const meaningfulTitle =
