@@ -3388,7 +3388,7 @@ function claudeCodeModeOptions(
       ...options.mcpServers,
       [CodeMode.CODE_MODE_SERVER]: { ...server, alwaysLoad: true },
     },
-    // Bash stays: Code Mode caps commands at 3 minutes, and only Bash background tasks wake the thread.
+    // Bash stays: only its background tasks wake the thread when they end.
     disallowedTools: [
       ...(options.disallowedTools ?? []),
       "Read",
