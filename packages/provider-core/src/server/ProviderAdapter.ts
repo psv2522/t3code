@@ -265,6 +265,14 @@ export const ProviderAdapterEvent = Schema.Union([
       Schema.declare<() => string>((value): value is () => string => typeof value === "function"),
     ),
   }),
+  /** A settled command still runs in the background and writes to `outputFile`; null once it ends. */
+  Schema.Struct({
+    type: Schema.Literal("command_output.background"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    itemId: TurnItemId,
+    outputFile: Schema.NullOr(Schema.String),
+  }),
   /** Unpersisted predicted next prompt for the run; empty `text` withdraws it. */
   Schema.Struct({
     type: Schema.Literal("prompt_suggestion.updated"),
