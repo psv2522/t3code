@@ -19,6 +19,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
+import type { McpServer } from "effect-acp/compat";
+import { CODE_MODE_INSTRUCTIONS } from "./CodeMode.ts";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -820,6 +822,74 @@ const repairCodeModeLaunchCommands = Effect.fn("repairCodeModeLaunchCommands")(f
 });
 
 export const ANTIGRAVITY_CODE_MODE_SOLO_AGENT = "codemode-focused";
+
+export const sessionToolProfile = Effect.fn("Antigravity.sessionToolProfile")(function* (
+  profile: AntigravityProfile,
+  server: Extract<McpServer, { readonly command: string }> | undefined,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ag-tools-" });
+  const config = path.join(home, "config");
+  const plugins = path.join(config, "plugins");
+  yield* fs.makeDirectory(plugins, { recursive: true });
+  for (const [folder, skip] of [
+    ["", "config"],
+    ["config", "plugins"],
+    ["config/plugins", "codemode"],
+  ] as const) {
+    const source = path.join(profile.geminiHome, folder);
+    if (!(yield* fs.exists(source))) continue;
+    for (const name of yield* fs.readDirectory(source)) {
+      if (name === skip) continue;
+      const from = path.join(source, name);
+      const to = path.join(home, folder, name);
+      if (folder === "config/plugins") yield* fs.copy(from, to);
+      else yield* fs.symlink(from, to);
+    }
+  }
+  if (server) {
+    const plugin = path.join(plugins, "codemode");
+    const agent = path.join(plugin, "agents", "codemode");
+    yield* fs.makeDirectory(agent, { recursive: true });
+    yield* fs.writeFileString(path.join(plugin, "plugin.json"), '{"name":"codemode"}');
+    const cm = {
+      command: server.command,
+      args: server.args ?? [],
+      env: Object.fromEntries((server.env ?? []).map(({ name, value }) => [name, value])),
+      tools: { codemode_read: { eager: true }, codemode_exec: { eager: true } },
+      timeoutSeconds: 180,
+    };
+    yield* fs.writeFileString(
+      path.join(plugin, "mcp_config.json"),
+      yield* encodeJson({ mcpServers: { cm } }),
+      { mode: 0o600 },
+    );
+    const instructions = `---
+name: codemode
+description: Code Mode
+mainAgent: true
+subagent: true
+tools:
+  - search_web
+  - ask_question
+  - update_steps
+  - invoke_subagent
+  - schedule
+---
+
+${CODE_MODE_INSTRUCTIONS}
+`;
+    yield* fs.writeFileString(path.join(agent, "agent.md"), instructions);
+    const solo = path.join(plugin, "agents", ANTIGRAVITY_CODE_MODE_SOLO_AGENT);
+    yield* fs.makeDirectory(solo);
+    yield* fs.writeFileString(
+      path.join(solo, "agent.md"),
+      antigravityCodeModeSoloAgent(instructions),
+    );
+  }
+  return { ...profile, geminiHome: home, codeModeAgentReady: server !== undefined };
+});
 
 const SOLO_DELEGATION_RULE = `
 

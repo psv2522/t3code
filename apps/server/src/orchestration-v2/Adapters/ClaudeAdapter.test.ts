@@ -1170,6 +1170,91 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     );
   });
 
+  it.effect.each(["ready", "partial", "plan", "supervised"] as const)(
+    "opens Claude with the safe tool set when Code Mode is %s",
+    (state) =>
+      Effect.gen(function* () {
+        let checks = 0;
+        const h = yield* makeClaudeHarness({
+          runtimePolicy: {
+            runtimeMode: state === "supervised" ? "approval-required" : "full-access",
+            interactionMode: state === "plan" ? "plan" : "default",
+          },
+          query: {
+            mcp: {
+              mcpServerStatus: Effect.sync(() => {
+                checks++;
+                return [
+                  {
+                    name: "codemode_cm",
+                    status: "connected" as const,
+                    tools:
+                      state === "partial"
+                        ? [{ name: "codemode_read" }]
+                        : [{ name: "codemode_read" }, { name: "codemode_exec" }],
+                  },
+                ];
+              }),
+            },
+          },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, {
+            tools: {
+              servers: [
+                {
+                  name: "codemode_cm",
+                  transport: { type: "stdio", command: "node", args: ["cm.js"], env: [] },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "cm",
+            },
+          }),
+        );
+        yield* h.startTurn("Inspect the workspace");
+        const options = h.claude.latestOptions()!;
+        assert.equal(checks, state === "ready" || state === "partial" ? 1 : 0);
+        assert.equal(options.disallowedTools?.includes("Read") ?? false, state === "ready");
+        assert.notInclude(options.disallowedTools ?? [], "Bash");
+        const bashHook = options.hooks?.PreToolUse?.at(-1)?.hooks[0];
+        assert.equal(bashHook !== undefined, state === "ready");
+        if (bashHook) {
+          const bash = (toolInput: Record<string, unknown>, agentId?: string) =>
+            Effect.promise(() =>
+              bashHook(
+                {
+                  hook_event_name: "PreToolUse",
+                  session_id: "session",
+                  transcript_path: "/tmp/transcript",
+                  cwd: "/tmp",
+                  tool_name: "Bash",
+                  tool_input: toolInput,
+                  tool_use_id: "bash",
+                  ...(agentId === undefined ? {} : { agent_id: agentId }),
+                },
+                "bash",
+                { signal: new AbortController().signal },
+              ),
+            );
+          assert.nestedPropertyVal(
+            yield* bash({ command: "ls" }),
+            "hookSpecificOutput.permissionDecision",
+            "deny",
+          );
+          assert.deepEqual(yield* bash({ command: "ls", run_in_background: true }), {});
+          assert.deepEqual(yield* bash({ command: "ls" }, "agent-1"), {});
+        }
+        assert.equal(Object.hasOwn(options.mcpServers ?? {}, "codemode_cm"), state === "ready");
+        if (state === "ready")
+          assert.deepInclude(options.mcpServers?.codemode_cm, { alwaysLoad: true });
+        assert.equal(
+          JSON.stringify(options.systemPrompt).includes("codemode_exec"),
+          state === "ready",
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "sends append launch arguments after T3 instructions and merges --settings with user tools",
     () =>

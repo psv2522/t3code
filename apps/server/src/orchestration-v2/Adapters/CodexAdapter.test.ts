@@ -1937,6 +1937,67 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["ready", "partial", "plan", "supervised"] as const)(
+    "opens Codex with the safe tool set when Code Mode is %s",
+    (state) =>
+      Effect.gen(function* () {
+        const scenario = "code-mode";
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: true,
+          tools: {
+            servers: [
+              {
+                name: "codemode_cm",
+                transport: { type: "stdio", command: "node", args: ["cm.js"], env: [] },
+              },
+            ],
+            disabledSkills: [],
+            fingerprint: "cm",
+          },
+        });
+        const { controller } = yield* openCodexHarness({
+          scenario,
+          runtimePolicy: {
+            runtimeMode: state === "supervised" ? "approval-required" : "full-access",
+            interactionMode: state === "plan" ? "plan" : "default",
+          },
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "mcpServerStatus/list"
+                ? Effect.succeed({
+                    data: [
+                      {
+                        name: "codemode_cm",
+                        runtimeStatus: "connected",
+                        authStatus: "unsupported",
+                        tools: Object.fromEntries(
+                          (state === "partial"
+                            ? ["codemode_read"]
+                            : ["codemode_read", "codemode_exec"]
+                          ).map((name) => [name, { name, inputSchema: { type: "object" } }]),
+                        ),
+                        resources: [],
+                        resourceTemplates: [],
+                      },
+                    ],
+                  })
+                : fallback(),
+          },
+        });
+        const starts = controller.requests().filter(({ method }) => method === "thread/start");
+        assert.lengthOf(starts, state === "partial" ? 2 : 1);
+        const { config } = starts.at(-1)!.params as { config: Record<string, unknown> };
+        assert.equal(config["features.shell_tool"] === false, state === "ready");
+        assert.equal(Object.hasOwn(config, "mcp_servers.codemode_cm"), state === "ready");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";

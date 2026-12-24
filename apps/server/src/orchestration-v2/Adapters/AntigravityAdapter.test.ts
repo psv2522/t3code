@@ -750,6 +750,50 @@ describe("AntigravityAdapter compaction", () => {
 });
 
 describe("AntigravityAdapter profile MCP wait", () => {
+  it.effect("reopens with native tools before sending a prompt when Code Mode never starts", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-antigravity-test");
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        threadId,
+        environmentId: EnvironmentId.make("env-cm"),
+        providerSessionId: ProviderSessionId.make("provider-session-antigravity-test"),
+        providerInstanceId: ProviderInstanceId.make("antigravity-test"),
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+        tools: {
+          servers: [
+            {
+              name: "codemode_cm",
+              transport: { type: "stdio", command: "node", args: ["cm.js"], env: [] },
+            },
+          ],
+          disabledSkills: [],
+          fingerprint: "cm",
+        },
+      });
+      const profileDirectory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const launches: boolean[] = [];
+      const prompts: number[] = [];
+      const agy = yield* openAgyHarness({
+        profileDirectory,
+        runtime: (index, input) => {
+          launches.push(input.useCodeModeAgent === true);
+          return {
+            onPrompt: () =>
+              Effect.sync(() => {
+                prompts.push(index);
+                return END_TURN;
+              }),
+          };
+        },
+      });
+      yield* agy.thread.turn("inspect the folder");
+      assert.deepEqual(launches, [true, false]);
+      assert.deepEqual(prompts, [1]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.live.each(["ready", "stopped"] as const)(
     "keeps another process's cache from releasing a prompt that is $0",
     (outcome) =>

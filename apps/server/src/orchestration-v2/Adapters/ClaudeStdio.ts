@@ -183,9 +183,11 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
       ].some((key) => Object.hasOwn(options.extraArgs ?? {}, key))
     )
       return;
-    const commands = (session.tools?.servers ?? []).flatMap(({ name, transport, eager }) =>
-      transport.type === "stdio" && !eager ? [{ name, transport }] : [],
-    );
+    const commands = (session.tools?.servers ?? []).flatMap(({ name, transport, eager }) => {
+      const server = mcpServers[name];
+      if (!server || ("alwaysLoad" in server && server.alwaysLoad)) return [];
+      return transport.type === "stdio" && !eager ? [{ name, transport }] : [];
+    });
     if (commands.length === 0) return;
     const source = yield* claudeEnvironment(cwd, env, settings, options.managedSettings);
     if (!source) return;
