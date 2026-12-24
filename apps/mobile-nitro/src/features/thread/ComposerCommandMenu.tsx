@@ -885,6 +885,7 @@ function MenuPopover(props: {
               }${entry.title}`,
             }))
           : [
+              ...modelItems(props.options, props.providers, pathQuery),
               ...matchComposerThreadItems(
                 {
                   shells,
@@ -906,7 +907,6 @@ function MenuPopover(props: {
                 },
                 m,
               ),
-              ...modelItems(props.options, props.providers, pathQuery),
               ...matchComposerProjectItems({
                 projects,
                 environmentId,

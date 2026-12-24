@@ -672,9 +672,9 @@ export function useComposerCommandMenu({
           ? buildComposerModelItems(modelOptions, pathQuery, modelProviders)
           : [];
       return [
+        ...modelItems,
         ...threadItems,
         ...environmentItems,
-        ...modelItems,
         ...(environmentId
           ? matchComposerProjectItems({ projects, environmentId, query: pathQuery }).map(
               (item) => ({ ...item, kind: "directory" as const }),
