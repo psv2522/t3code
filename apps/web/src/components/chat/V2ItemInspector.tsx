@@ -18,6 +18,7 @@ import {
   turnItemOutputImages,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { formatScript } from "@t3tools/client-runtime/work-log/format-script";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ExternalLinkIcon } from "lucide-react";
 import { memo, type ReactNode, Suspense, use } from "react";
@@ -100,6 +101,10 @@ function SyntaxTokens({
   ]);
 }
 
+function FormattedScript({ code }: { readonly code: string }) {
+  return <SyntaxTokens text={use(formatScript(code))} language="typescript" />;
+}
+
 const monoClassName =
   "font-mono text-(length:--font-size-code,var(--text-2xs)) leading-relaxed whitespace-pre-wrap break-words select-text";
 
@@ -128,7 +133,11 @@ function StructuredValue({
       {syntax ? (
         <RenderErrorBoundary fallback={fallback}>
           <Suspense fallback={fallback}>
-            <SyntaxTokens text={text} language={syntax} />
+            {syntax === "typescript" ? (
+              <FormattedScript code={text} />
+            ) : (
+              <SyntaxTokens text={text} language={syntax} />
+            )}
           </Suspense>
         </RenderErrorBoundary>
       ) : (

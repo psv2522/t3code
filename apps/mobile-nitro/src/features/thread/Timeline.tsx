@@ -23,10 +23,12 @@ import {
 import {
   isJsonToolText,
   threadReadTarget,
+  toolArgumentLanguage,
   toolCallLines,
   turnItemDetailRevision,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { formatScript } from "@t3tools/client-runtime/work-log/format-script";
 import {
   formatItemFullDetail,
   formatLiveThoughtPreview,
@@ -67,7 +69,17 @@ import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  Suspense,
+  use,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -1359,6 +1371,10 @@ function DetailText(props: {
   );
 }
 
+function ScriptDetailText({ name, code }: { readonly name: string; readonly code: string }) {
+  return <DetailText text={`${name}\n${use(formatScript(code))}`} tone="foreground" />;
+}
+
 type DetailResult = ReturnType<typeof detailTarget> extends Atom.Atom<infer R> ? R : never;
 
 /** Reads the row's settled detail from the server while it is open. */
@@ -1475,17 +1491,27 @@ function WorkRowDetail(props: {
             : null;
   const exitCode =
     call && shown.type === "command_execution" && shown.exitCode ? shown.exitCode : null;
+  const isScript = (argument: Parameters<typeof toolArgumentLanguage>[0]) =>
+    shown.type === "dynamic_tool" && toolArgumentLanguage(argument, shown) === "typescript";
+  const scripts = call?.args?.filter(isScript) ?? [];
   const lines = call
     ? [
         call.command,
-        ...(call.args ?? []).map(({ key, text, inlineJson }) =>
-          !inlineJson && isJsonToolText(text) ? `${key}\n${text}` : `${key} ${text}`,
-        ),
+        ...(call.args ?? [])
+          .filter((argument) => !isScript(argument))
+          .map(({ key, text, inlineJson }) =>
+            !inlineJson && isJsonToolText(text) ? `${key}\n${text}` : `${key} ${text}`,
+          ),
         call.argsText,
       ].filter((line): line is string => Boolean(line))
     : [];
   return (
     <View layout={{ paddingLeft: 28, paddingTop: 2, paddingBottom: 4, gap: 6 }}>
+      {scripts.map(({ key, text }) => (
+        <Suspense key={key} fallback={<DetailText text={`${key}\n${text}`} tone="foreground" />}>
+          <ScriptDetailText name={key} code={text} />
+        </Suspense>
+      ))}
       {lines.map((line) => (
         <DetailText key={line} text={line} tone="foreground" />
       ))}

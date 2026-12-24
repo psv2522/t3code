@@ -28,6 +28,8 @@ import type { LegendListRef } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { useIsFocused } from "@react-navigation/native";
 import {
+  Suspense,
+  use,
   useEffect,
   useId,
   useLayoutEffect,
@@ -102,6 +104,7 @@ import {
   turnItemOutputImages,
   turnItemOutputText,
 } from "@t3tools/client-runtime/work-log/item-detail";
+import { formatScript } from "@t3tools/client-runtime/work-log/format-script";
 import { useTurnItemDetail } from "../../state/queries";
 import {
   resolveThreadWorkGroupInitialScroll,
@@ -932,15 +935,17 @@ function WorkspacePreparationRetryButton(props: {
   );
 }
 
-function ToolCodeText({
-  code,
-  language,
-  theme,
-}: {
+interface ToolCodeTextProps {
   readonly code: string;
   readonly language: "typescript" | "html" | "json";
   readonly theme: "light" | "dark";
-}) {
+}
+
+function FormattedScriptText({ code, ...props }: ToolCodeTextProps) {
+  return <ToolCodeText code={use(formatScript(code))} {...props} />;
+}
+
+function ToolCodeText({ code, language, theme }: ToolCodeTextProps) {
   const lines = useMarkdownCodeHighlight({ code, language, theme, enabled: true });
   return <HighlightedCodeText code={code} lines={lines} />;
 }
@@ -1631,11 +1636,28 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
                     argument,
                     shownItem.type === "dynamic_tool" ? shownItem : undefined,
                   );
-                  const value = language ? (
-                    <ToolCodeText code={text} language={language} theme={props.themeAppearance} />
-                  ) : (
-                    text
-                  );
+                  const value =
+                    language === "typescript" ? (
+                      <Suspense
+                        fallback={
+                          <ToolCodeText
+                            code={text}
+                            language={language}
+                            theme={props.themeAppearance}
+                          />
+                        }
+                      >
+                        <FormattedScriptText
+                          code={text}
+                          language={language}
+                          theme={props.themeAppearance}
+                        />
+                      </Suspense>
+                    ) : language ? (
+                      <ToolCodeText code={text} language={language} theme={props.themeAppearance} />
+                    ) : (
+                      text
+                    );
                   return language && !inlineJson ? (
                     <View key={key}>
                       <Text className="font-mono text-2xs leading-normal text-foreground-muted">
