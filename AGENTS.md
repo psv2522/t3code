@@ -189,6 +189,7 @@ Update flow, build, install, rollback and Android APK details: [docs/operations/
 ### Rules for agents
 
 - Never run `p2code install`, `p2code rollback`, `p2code update` (without `--no-install`), or `t3 update`/service restarts from inside T3 Code: agent sessions run under the background server that those commands restart and the desktop app they quit (`scripts/p2code.sh in-t3` detects this). The exception is `scripts/p2code-update.sh --launch`, which hands the whole update, install included, to launchd outside T3's process tree. Run it when the owner asks you to update (add `--relaunch` to reopen the desktop app), do not stop at a build, and check on it with `scripts/p2code-update.sh --status`. Only the conflict or fix thread adds `--resume`.
+- Before you push, run `vp run check:changed fork/p2code/custom`, not the bare command above. A bare run compares with `main`, so it checks the whole carried stack. After a rebase you have not pushed, pass the commit your work starts on instead.
 - For a build without an install, run `p2code update --no-install` and tell the owner to run `p2code install` in a plain terminal.
 - Never use `sudo`; the scripts refuse to run as root. A root run creates a second T3 installation and root-owned files.
 - Commit before building. The build refuses a dirty tree. Do not run a build while rebasing or switching branches; the build reads the working tree.
