@@ -6,7 +6,7 @@ Moved out of AGENTS.md so it loads only when needed. Read it before changing `sc
 
 1. Requires a clean tree and the `p2code/custom` and `main` branches. Adds the `origin` remote if missing.
 2. Fetches upstream, fast-forwards `main`, rebases `p2code/custom` onto it. Warns if files under `apps/server/src/persistence/Migrations` changed since the installed build.
-3. Runs the dependency guard, `vp i` and the workspace typecheck (`scripts/p2code-update.sh --typecheck`: `effect-tsgo tsrs --noEmit` per package; upstream dropped the per-package tasks, and `vp run check` also fails on lint rules carried code does not meet). A pass on a clean tree records the tree and the installed lockfile in `~/.p2code/run/typechecked`, and the update skips the typecheck while both still match. A failure in any of these hands off to a fix thread (see Failed steps below).
+3. Runs the dependency guard, `vp i` and the workspace typecheck (`scripts/p2code-update.sh --typecheck`: `effect-tsgo tsrs --noEmit` per package, two at a time, reporting every package that fails; upstream dropped the per-package tasks, and `vp run check` also fails on lint rules carried code does not meet). A pass on a clean tree records the tree and the installed lockfile in `~/.p2code/run/typechecked`, and the update skips the typecheck while both still match. A failure in any of these hands off to a fix thread (see Failed steps below).
 4. Pushes `main` and `p2code/custom` (skipped with `--no-push`).
 5. Stops if `HEAD` equals `~/.p2code/installed-head` (override with `--force`).
 6. Builds, then installs. Inside T3 Code it builds only and tells the owner to run `p2code install`.

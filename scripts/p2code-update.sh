@@ -179,12 +179,10 @@ typecheck_key() {
 }
 
 run_typecheck() {
-  local dir key
+  local key
   key="$(typecheck_key)" || return
-  for dir in apps/* packages/*; do
-    [[ -f "$dir/tsconfig.json" ]] || continue
-    (cd "$dir" && "$REPO/node_modules/.bin/effect-tsgo" tsrs --noEmit) || return
-  done
+  printf '%s\0' apps/*/tsconfig.json packages/*/tsconfig.json |
+    xargs -0 -n 1 -P 2 node_modules/.bin/effect-tsgo tsrs --noEmit --pretty false -p || return
   vp run --filter @t3tools/marketing typecheck || return
   tree_clean && [[ "$(typecheck_key)" == "$key" ]] || return 0
   mkdir -p "$(dirname "$TYPECHECK_FILE")"
