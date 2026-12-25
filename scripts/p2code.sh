@@ -266,7 +266,7 @@ cmd_build() {
   fi
   step "Building server executable ($exe_label)" env PATH="$exe_path" VP_NODE_VERSION="$sea_node" "$exe_node" apps/server/scripts/cli.ts build-exe --verbose
   step "Stripping server executable" strip -x apps/server/dist-exe/t3
-  step "Packaging CLI archive" node scripts/build-cli-archive.ts \
+  step "Packaging CLI archive" env TAR_WRITER_OPTIONS=gzip:compression-level=0 node scripts/build-cli-archive.ts \
     --platform "$TARGET_PLATFORM" \
     --arch "$TARGET_ARCH" \
     --version "$version" \
@@ -417,7 +417,7 @@ backup_state() {
   active_version > "$backup/previous-version"
   [[ ! -f "$OUT_ROOT/installed-head" ]] || cp "$OUT_ROOT/installed-head" "$backup/previous-head"
   if [[ -d "$APPS_DIR/$INSTALLED_APP_NAME.app" ]]; then
-    run tar -czf "$backup/$INSTALLED_APP_NAME.app.tgz" -C "$APPS_DIR" "$INSTALLED_APP_NAME.app" || die "Could not back up the app."
+    run tar --options gzip:compression-level=1 -czf "$backup/$INSTALLED_APP_NAME.app.tgz" -C "$APPS_DIR" "$INSTALLED_APP_NAME.app" || die "Could not back up the app."
   fi
 }
 
