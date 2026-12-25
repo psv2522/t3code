@@ -44,7 +44,8 @@ def bundle_archive(archive, version, identity, entitlements):
                         '--entitlements', str(entitlements), str(app)], check=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
         output = work / 'bundled.tar.gz'
-        subprocess.run(['tar', '-czf', str(output), '-C', str(work), stem], check=True)
+        subprocess.run(['tar', '--options', 'gzip:compression-level=1', '-czf', str(output),
+                        '-C', str(work), stem], check=True)
         os.replace(output, archive)
 
 
