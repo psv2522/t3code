@@ -23,6 +23,7 @@ CONFLICT_MODEL="claude-sonnet-5-6"
 CONFLICT_EFFORT="high"
 CONFLICT_THREAD_FILE="$OUT_ROOT/run/conflict-thread"
 PRE_REBASE_FILE="$OUT_ROOT/run/pre-rebase-head"
+TYPECHECK_FILE="$OUT_ROOT/run/typechecked"
 RUNNING_STATUS_STALE_AFTER=30
 THREAD_CHECK_TTL=30
 CONFLICT_STATUS_GRACE=120
@@ -43,6 +44,7 @@ Sync the fork with pingdotgg/t3code main, rebase local changes, push, then build
   --sync-only    Sync, rebase, push and check; do not build or install
   --no-install   Sync, push, check and build; do not install
   --no-push      Do not push main and $WORK_BRANCH to $PUSH_REMOTE
+  --typecheck    Only typecheck the workspace; an update skips a commit that already passed
   --force        Rebuild even when nothing changed since the last install
   --check        Fetch upstream and print JSON saying whether an update is pending; changes nothing
   -v, --verbose  Show full command output instead of one line per step
@@ -65,6 +67,7 @@ RELAUNCH=0
 ANDROID=0
 RESUME=0
 CARRIED_TESTS=0
+TYPECHECK=0
 for arg in "$@"; do
   case "$arg" in
     --sync-only) SYNC_ONLY=1 ;;
@@ -79,6 +82,7 @@ for arg in "$@"; do
     --android) ANDROID=1 ;;
     --resume) RESUME=1 ;;
     --carried-tests) CARRIED_TESTS=1 ;;
+    --typecheck) TYPECHECK=1 ;;
     --verbose|-v) VERBOSE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "Unknown option: $arg" ;;
@@ -167,6 +171,29 @@ run_carried_tests() {
 if [[ "$CARRIED_TESTS" -eq 1 ]]; then
   cd "$REPO"
   run_carried_tests
+  exit $?
+fi
+
+typecheck_key() {
+  printf '%s %s' "$(git rev-parse 'HEAD^{tree}')" "$(git hash-object node_modules/.pnpm/lock.yaml)"
+}
+
+run_typecheck() {
+  local dir key
+  key="$(typecheck_key)" || return
+  for dir in apps/* packages/*; do
+    [[ -f "$dir/tsconfig.json" ]] || continue
+    (cd "$dir" && "$REPO/node_modules/.bin/effect-tsgo" tsrs --noEmit) || return
+  done
+  vp run --filter @t3tools/marketing typecheck || return
+  tree_clean && [[ "$(typecheck_key)" == "$key" ]] || return 0
+  mkdir -p "$(dirname "$TYPECHECK_FILE")"
+  printf '%s' "$key" > "$TYPECHECK_FILE"
+}
+
+if [[ "$TYPECHECK" -eq 1 ]]; then
+  cd "$REPO"
+  run_typecheck
   exit $?
 fi
 
@@ -397,7 +424,7 @@ finish_instructions() {
   cat <<EOF
 Finish the update yourself, end to end, so no second thread is needed:
 
-- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; the typecheck (\`pnpm exec effect-tsgo tsrs --noEmit\` in every apps/* and packages/* directory with a tsconfig.json); \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
+- Run these in order and fix anything that fails, as fixups of the owning commits (see above), restarting the list after each fix: \`vp i\`; the typecheck (\`scripts/p2code-update.sh --typecheck\`; the resume job skips it for the commit that passed); \`python3 -I scripts/p2code-deps-guard.py $PRE_REBASE HEAD\` (it must print nothing); \`git status\` (clean, on $WORK_BRANCH).
 - Run \`scripts/p2code.sh build\`. It takes several minutes, so run it in the background and wait for it to finish. Fix a build failure the same way and rebuild. It refuses a dirty tree.
 - Run \`$RESUME_COMMAND\`. It starts a background job that pushes, reuses your build and installs. The install restarts the T3 Code server, which ends this session, so do not wait for it. Do not run \`p2code install\`, \`p2code update\`, \`p2code rollback\` or \`t3 update\` yourself. Do not start any other thread.
 - The resume job does not fetch upstream again: it ships the exact head and build you made, and commits that land upstream meanwhile wait for the next update. Do not rebase onto a newer main after your build; that invalidates it.
@@ -520,7 +547,11 @@ if [[ -n "$installed" ]] && git cat-file -e "$installed^{commit}" 2>/dev/null; t
 fi
 
 guarded "Installing dependencies" vp i
-guarded "Typechecking against carried dependencies" bash -c 'for d in apps/* packages/*; do [[ -f "$d/tsconfig.json" ]] || continue; (cd "$d" && pnpm exec effect-tsgo tsrs --noEmit) || exit 1; done; vp run --filter @t3tools/marketing typecheck' 
+if [[ "$(cat "$TYPECHECK_FILE" 2>/dev/null || true)" == "$(typecheck_key)" ]]; then
+  printf '  typecheck: already passed for this commit\n'
+else
+  guarded "Typechecking against carried dependencies" run_typecheck
+fi
 guarded "Checking that install and checks left tracked files unchanged" git diff --exit-code --stat
 
 push_all() {
