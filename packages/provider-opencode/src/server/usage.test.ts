@@ -638,6 +638,82 @@ describe("openCodeUsageReader", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("answers a provisional read from a saved snapshot that holds no usage", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem
+        .makeTempDirectoryScoped({ prefix: "opencode-saved-root-" })
+        .pipe(Effect.flatMap(fileSystem.realPath));
+      const stateDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "opencode-saved-state-",
+      });
+      const dbPath = path.join(dir, "opencode.db");
+      const db = new NodeSqlite.DatabaseSync(dbPath);
+      try {
+        db.exec(
+          "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)",
+        );
+        db.prepare(
+          "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)",
+        ).run(
+          "msg-since-saved",
+          "ses-since-saved",
+          1780000000000,
+          1780000000000,
+          JSON.stringify({
+            role: "assistant",
+            modelID: "claude-sonnet-4-5",
+            providerID: "anthropic",
+            time: { created: 1780000000000 },
+            tokens: { input: 200, output: 40, reasoning: 0, cache: { read: 10, write: 0 } },
+          }),
+        );
+      } finally {
+        db.close();
+      }
+      yield* fileSystem.writeFileString(
+        path.join(stateDir, "usage-opencode-cache-v1.json"),
+        JSON.stringify({
+          version: 4,
+          strings: [],
+          databases: { [dbPath]: { s: "saved", c: 0, r: [] } },
+        }),
+      );
+      if (openCodeUsageReader.kind !== "scan") throw new Error("Expected an OpenCode scan reader");
+      const scanReader = openCodeUsageReader;
+      const scan = (fromMemory: boolean) =>
+        scanReader
+          .scan({
+            instances: [
+              {
+                instanceId: ProviderInstanceId.make("opencode"),
+                config: undefined,
+                environment: { OPENCODE_DATA_DIR: dir },
+                configured: true,
+              },
+            ],
+            settings: DEFAULT_SERVER_SETTINGS,
+            windowStartMs: 0,
+            retentionCutoffMs: 0,
+            awaitRefresh: true,
+            fromMemory,
+            stateDir,
+          })
+          .pipe(
+            Effect.provideService(HostProcess.Environment, {}),
+            Effect.provideService(HostProcess.HomeDirectory, dir),
+          );
+
+      assert.deepStrictEqual(yield* scan(true), [
+        { dir, files: [{ path: dbPath, records: [] }], status: "ok", refreshing: true },
+      ]);
+      const [exact] = yield* scan(false);
+      assert.isUndefined(exact?.refreshing);
+      assert.strictEqual(exact?.files?.[0]?.records.length, 1);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("reparses free gateway models that an older cache saved as unpriced", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

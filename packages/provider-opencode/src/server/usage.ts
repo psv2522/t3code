@@ -967,17 +967,15 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
                 }),
               }));
               const hasMissingTables = diskFiles.some((file) => file.missingTables);
-              if (dedupedFiles.some((file) => file.records.length > 0)) {
-                return {
-                  dir,
-                  files: dedupedFiles,
-                  status: hasMissingTables ? ("partial" as const) : ("ok" as const),
-                  ...(hasMissingTables
-                    ? { message: "Some OpenCode history could not be read." }
-                    : {}),
-                  refreshing: true as const,
-                };
-              }
+              return {
+                dir,
+                files: dedupedFiles,
+                status: hasMissingTables ? ("partial" as const) : ("ok" as const),
+                ...(hasMissingTables
+                  ? { message: "Some OpenCode history could not be read." }
+                  : {}),
+                refreshing: true as const,
+              };
             }
           }
           const result = yield* readOpenCodeUsage(
