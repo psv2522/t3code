@@ -3409,7 +3409,7 @@ const redirectForegroundBash: HookCallback = (hookInput) =>
         },
   );
 
-function claudeCodeModeOptions(
+export function claudeCodeModeOptions(
   options: ClaudeAgentSdkQueryOptions,
 ): ClaudeAgentSdkQueryOptions | undefined {
   const prompt = options.systemPrompt;

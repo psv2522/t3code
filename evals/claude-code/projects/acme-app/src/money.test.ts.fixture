@@ -1,0 +1,10 @@
+import { expect, it } from "vite-plus/test";
+import { addTax, formatMoney } from "./money.ts";
+
+it("formats minor units", () => {
+  expect(formatMoney({ amount: 1999, currency: "EUR" })).toBe("EUR 19.99");
+});
+
+it("adds tax", () => {
+  expect(addTax({ amount: 1000, currency: "EUR" }, 19)).toEqual({ amount: 1190, currency: "EUR" });
+});

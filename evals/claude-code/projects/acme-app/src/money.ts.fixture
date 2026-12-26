@@ -1,0 +1,12 @@
+export interface Money {
+  readonly amount: number;
+  readonly currency: string;
+}
+
+export function formatMoney({ amount, currency }: Money): string {
+  return `${currency} ${(amount / 100).toFixed(2)}`;
+}
+
+export function addTax({ amount, currency }: Money, percent: number): Money {
+  return { amount: Math.floor(amount * (1 + percent / 100)), currency };
+}

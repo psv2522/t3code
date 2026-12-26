@@ -49,9 +49,13 @@ const providerSessionId = ProviderSessionId.make("provider-session:mcp-tool-use-
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
 const driver = ProviderDriverKind.make("claudeAgent");
 
-/** Calls T3's `t3_background_wait` with `running` as the session's running background task IDs. */
+/**
+ * Calls T3's `t3_background_wait` with `running` as the session's running background task IDs and
+ * `finished` as the ones that already ended.
+ */
 export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWait")(function* (
   running: ReadonlyArray<string>,
+  finished: ReadonlyArray<string> = [],
 ) {
   const now = yield* DateTime.now;
   const providerThread = {
@@ -68,8 +72,14 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
   const runtime = {
     driver,
     providerSessionId,
-    awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) =>
-      Effect.succeed({ matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)) }),
+    awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) => {
+      const matched = [...new Set(input.taskIds)].filter((id) => running.includes(id));
+      return Effect.succeed(
+        matched.length === 0 && input.taskIds.some((id) => finished.includes(id))
+          ? { matched, unmatchedKind: "finished" as const }
+          : { matched },
+      );
+    },
   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
   const real = yield* Layer.build(
     ThreadManagementService.layer.pipe(

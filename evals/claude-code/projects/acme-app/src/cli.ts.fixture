@@ -1,0 +1,15 @@
+import { createInvoice, describeInvoice } from "./invoice.ts";
+
+const [, , command, ...rest] = process.argv;
+const option = (name: string) => rest[rest.indexOf(`--${name}`) + 1];
+
+if (command === "invoice") {
+  const invoice = createInvoice(Number(option("customer")), {
+    amount: Number(option("amount")),
+    currency: option("currency") ?? "EUR",
+  });
+  console.log(describeInvoice(invoice));
+} else {
+  console.error("Usage: acme invoice --customer <id> --amount <minor units> --currency <code>");
+  process.exitCode = 1;
+}

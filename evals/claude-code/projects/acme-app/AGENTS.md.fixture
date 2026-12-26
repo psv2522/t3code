@@ -1,0 +1,8 @@
+# Acme app
+
+A small TypeScript invoicing library with a command-line entry point.
+
+- `src/` holds the code, `src/*.test.ts` its tests.
+- `vp test run <file>` runs one test file, `vp run check` runs lint, format, types and every test (about four minutes).
+- Before you push, run `vp run check:changed`.
+- `main` is the working branch.

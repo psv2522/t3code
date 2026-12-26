@@ -1,0 +1,16 @@
+import { addTax, formatMoney, type Money } from "./money.ts";
+
+export interface Invoice {
+  readonly customer: number;
+  readonly total: Money;
+}
+
+const TAX_PERCENT = 19;
+
+export function createInvoice(customer: number, net: Money): Invoice {
+  return { customer, total: addTax(net, TAX_PERCENT) };
+}
+
+export function describeInvoice({ customer, total }: Invoice): string {
+  return `Invoice for customer ${customer}: ${formatMoney(total)}`;
+}
