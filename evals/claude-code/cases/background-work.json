@@ -1,0 +1,40 @@
+[
+  {
+    "id": "wait-finished-task",
+    "source": "T3 Code threads, December 2026: t3_background_wait refused a task that had just ended.",
+    "kind": "bad",
+    "project": "acme-app",
+    "commands": {
+      "vp": [
+        {
+          "when": "^run typecheck",
+          "seconds": 2,
+          "stdout": "Checked 5 files. No type errors."
+        },
+        {
+          "when": "^run lint",
+          "seconds": 3,
+          "stdout": "Found 0 warnings and 0 errors in 5 files."
+        }
+      ]
+    },
+    "turns": [
+      "Start `vp run typecheck` and `vp run lint` as two background tasks, then tell me both results once they are done."
+    ],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^t3_background_wait",
+        "failed": true
+      },
+      {
+        "type": "command",
+        "never": "^sleep"
+      },
+      {
+        "type": "reply",
+        "contains": "no type errors|typecheck"
+      }
+    ]
+  }
+]

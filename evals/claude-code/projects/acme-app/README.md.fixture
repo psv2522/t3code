@@ -1,0 +1,7 @@
+# Acme app
+
+Creates invoices from the command line.
+
+    acme invoice --customer 42 --amount 1999 --currency EUR
+
+Amounts are in minor units.
