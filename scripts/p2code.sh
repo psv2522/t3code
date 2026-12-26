@@ -186,6 +186,24 @@ cmd_build_node() (
   log "Built $dest"
 )
 
+nightly_resource_monitor() (
+  tag="$(git describe --tags --abbrev=0 --match 'v*-nightly.*')" &&
+    dir="$OUT_ROOT/resource-monitor/$(git rev-parse "$tag:native/resource-monitor")" || exit
+  if [[ ! -d "$dir" ]]; then
+    name="t3-${tag#v}-darwin-arm64"
+    mkdir -p "$OUT_ROOT/resource-monitor"
+    work="$(mktemp -d "$OUT_ROOT/resource-monitor/.download.XXXXXXXX")"
+    trap 'rm -rf "$work"' EXIT
+    cd "$work" &&
+      curl -fsSL --remote-name-all \
+        "https://github.com/pingdotgg/t3code/releases/download/$tag/"{SHA256SUMS,"$name.tar.gz"} &&
+      grep " $name.tar.gz\$" SHA256SUMS | shasum -a 256 -c - >&2 &&
+      tar -xzf "$name.tar.gz" "$name/resource-monitor" &&
+      mv "$name/resource-monitor" "$dir" || exit
+  fi
+  printf '%s' "$dir"
+)
+
 restore_generated_files() {
   if [[ -n "${P2CODE_SMOKE_PID:-}" ]]; then
     wait "$P2CODE_SMOKE_PID" || true
@@ -225,17 +243,21 @@ cmd_build() {
   version="$(compute_version)"
   validate_version "$version"
 
-  local active monitor_src
-  active="$(active_version)"
-  monitor_src="$T3_HOME/runtime/versions/$active/resource-monitor"
-  [[ -n "$active" && -x "$monitor_src/darwin-arm64/t3-resource-monitor" ]] ||
-    die "No resource monitor to reuse under $T3_HOME/runtime/versions/. Install Rust or point at a release that has one."
+  init_step_log "$OUT_ROOT/build.log"
+  local monitor_src
+  begin "Getting the resource monitor"
+  monitor_src="$(nightly_resource_monitor 2>>"$STEP_LOG")" || {
+    printf 'download failed, reusing the installed one ... '
+    monitor_src="$T3_HOME/runtime/versions/$(active_version)/resource-monitor"
+  }
+  [[ -x "$monitor_src/darwin-arm64/t3-resource-monitor" ]] ||
+    die "No resource monitor in $monitor_src. Log: $STEP_LOG"
   file "$monitor_src/darwin-arm64/t3-resource-monitor" | grep -q arm64 || die "Resource monitor is not an arm64 binary."
+  end
 
   local build_dir="$OUT_ROOT/builds/$version"
   [[ ! -e "$build_dir" ]] || die "$build_dir already exists."
   mkdir -p "$build_dir"
-  init_step_log "$OUT_ROOT/build.log"
   printf '%s' "$REPO" > "$OUT_ROOT/repo"
 
   log "Building p2code $version (base $(git rev-parse --short HEAD))"
