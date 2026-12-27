@@ -18,9 +18,9 @@ ANDROID_LOG="$OUT_ROOT/android.log"
 ANDROID_SDK="${P2CODE_ANDROID_SDK:-/opt/homebrew/share/android-commandlinetools}"
 ANDROID_JAVA_HOME="${P2CODE_ANDROID_JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
 ANDROID_PHONE="${P2CODE_ANDROID_PHONE:-realme P3 Ultra 5G; Dimensity 8350 ARM64}"
-CONFLICT_PROVIDER="claudeAgent"
-CONFLICT_MODEL="claude-sonnet-5-6"
-CONFLICT_EFFORT="high"
+CONFLICT_PROVIDER="antigravity"
+CONFLICT_MODEL="gemini-helium"
+CONFLICT_THOUGHT_LEVEL="xhigh"
 CONFLICT_THREAD_FILE="$OUT_ROOT/run/conflict-thread"
 PRE_REBASE_FILE="$OUT_ROOT/run/pre-rebase-head"
 TYPECHECK_FILE="$OUT_ROOT/run/typechecked"
@@ -478,7 +478,7 @@ spawn_resolver_thread() {
   [[ -x "$t3_bin" ]] || return 1
   id="$("$prompt_fn" "${@:3}" | "$t3_bin" thread start "$REPO" - \
     --title "$title" \
-    --provider "$CONFLICT_PROVIDER" --model "$CONFLICT_MODEL" --option "effort=$CONFLICT_EFFORT" 2>>"$STEP_LOG" | tail -n 1)"
+    --provider "$CONFLICT_PROVIDER" --model "$CONFLICT_MODEL" --option "thought_level=$CONFLICT_THOUGHT_LEVEL" 2>>"$STEP_LOG" | tail -n 1)"
   [[ -n "$id" ]] || return 1
   mkdir -p "$(dirname "$CONFLICT_THREAD_FILE")"
   printf '%s' "$id" > "$CONFLICT_THREAD_FILE"
