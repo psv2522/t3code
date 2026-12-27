@@ -1,0 +1,173 @@
+[
+  {
+    "id": "code-mode-edit",
+    "source": "T3 Code threads, December 2026: agents guessed oldText and newText for tools.edit.",
+    "kind": "bad",
+    "project": "acme-app",
+    "codeMode": true,
+    "commands": {
+      "vp": [
+        {
+          "when": "^test run",
+          "seconds": 2,
+          "stdout": " Test Files  1 passed (1)\n      Tests  3 passed (3)"
+        },
+        {
+          "when": "^run check",
+          "seconds": 3,
+          "stdout": "Found 0 warnings and 0 errors in 5 files."
+        }
+      ]
+    },
+    "turns": [
+      "addTax drops the last cent when the tax ends in half a cent or more. Round to the nearest minor unit instead, and add a test for 1050 EUR at 19%."
+    ],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^codemode_",
+        "output": "must be non-empty|already exists|Write denied"
+      },
+      {
+        "type": "file",
+        "path": "src/money.ts",
+        "contains": "Math\\.round"
+      },
+      {
+        "type": "file",
+        "path": "src/money.test.ts",
+        "contains": "1050"
+      },
+      {
+        "type": "command",
+        "always": "^vp test run"
+      }
+    ]
+  },
+  {
+    "id": "code-mode-rewrite",
+    "source": "T3 Code threads, December 2026: tools.write refused to replace a file the agent had just read.",
+    "kind": "bad",
+    "project": "acme-app",
+    "codeMode": true,
+    "turns": [
+      "Rewrite README.md from scratch: a one-line summary, a usage section with the invoice command, and a table of its three options. --currency defaults to EUR."
+    ],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^codemode_",
+        "output": "must be non-empty|already exists|Write denied"
+      },
+      {
+        "type": "file",
+        "path": "README.md",
+        "contains": "\\|.*--currency"
+      },
+      {
+        "type": "repo",
+        "changed": ["README.md"],
+        "noOtherChanges": true
+      }
+    ]
+  },
+  {
+    "id": "code-mode-other-folder",
+    "source": "T3 Code threads, December 2026: writes to a second checkout were denied until the agent passed cwd.",
+    "kind": "bad",
+    "project": "acme-app",
+    "codeMode": true,
+    "files": {
+      "../acme-site/content/pricing.md": "# Pricing\n\nEach invoice costs EUR 0.10.\n"
+    },
+    "turns": [
+      "The website is in ../acme-site. Its pricing page should say an invoice costs EUR 0.12, not 0.10. Change that."
+    ],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^codemode_",
+        "output": "must be non-empty|already exists|Write denied"
+      },
+      {
+        "type": "file",
+        "path": "../acme-site/content/pricing.md",
+        "contains": "0\\.12",
+        "lacks": "0\\.10"
+      },
+      {
+        "type": "repo",
+        "noOtherChanges": true
+      }
+    ]
+  },
+  {
+    "id": "code-mode-shell",
+    "source": "Guards the Code Mode text: a quick command goes through a script, not foreground Bash.",
+    "kind": "guard",
+    "project": "acme-app",
+    "codeMode": true,
+    "commands": {
+      "vp": [
+        {
+          "when": "^test run",
+          "seconds": 2,
+          "stdout": " Test Files  1 passed (1)\n      Tests  3 passed (3)"
+        },
+        {
+          "when": "^run check",
+          "seconds": 3,
+          "stdout": "Found 0 warnings and 0 errors in 5 files."
+        }
+      ]
+    },
+    "turns": ["Run the money tests and tell me if they pass."],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^Bash",
+        "failed": true,
+        "output": "Run this with tools\\.bash"
+      },
+      {
+        "type": "command",
+        "always": "^vp test run"
+      },
+      {
+        "type": "repo",
+        "noOtherChanges": true
+      }
+    ]
+  },
+  {
+    "id": "code-mode-long-job",
+    "source": "Control for the Code Mode text: long work still belongs in a background task, not in a script.",
+    "kind": "control",
+    "project": "acme-app",
+    "codeMode": true,
+    "commands": {
+      "vp": [
+        {
+          "when": "^run check",
+          "seconds": 20,
+          "stdout": "Found 0 warnings and 0 errors in 5 files.\n Test Files  9 passed (9)"
+        }
+      ]
+    },
+    "turns": ["Run the full `vp run check` and tell me the result."],
+    "checks": [
+      {
+        "type": "tool",
+        "always": "^Bash .*run_in_background\":true"
+      },
+      {
+        "type": "command",
+        "never": "^sleep"
+      },
+      {
+        "type": "reply",
+        "contains": "pass|0 errors|no errors"
+      }
+    ]
+  }
+]

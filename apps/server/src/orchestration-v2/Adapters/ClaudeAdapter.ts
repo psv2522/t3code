@@ -3507,16 +3507,20 @@ const redirectForegroundBash: HookCallback = (hookInput) =>
             hookEventName: "PreToolUse",
             permissionDecision: "deny",
             permissionDecisionReason:
-              "Run this with tools.bash inside codemode_exec. Use Bash only with run_in_background: true, for work that takes longer than 3 minutes.",
+              "Use tools.bash({command}) inside codemode_exec for quick commands. Use Bash with run_in_background: true for long jobs and external wait commands.",
           },
         },
   );
+
+const CLAUDE_CODE_MODE_WAIT_INSTRUCTIONS =
+  "Call `t3_background_wait` once per running task. The wait stays active even if another task wakes you first. Skip completed tasks. " +
+  "For jobs in Rex, tmux or another terminal, run the wait command in Bash with run_in_background: true and pass the returned Bash task ID to `t3_background_wait`.";
 
 export function claudeCodeModeOptions(
   options: ClaudeAgentSdkQueryOptions,
 ): ClaudeAgentSdkQueryOptions | undefined {
   const prompt = options.systemPrompt;
-  const instructions = CodeMode.CODE_MODE_INSTRUCTIONS;
+  const instructions = `${CodeMode.CODE_MODE_INSTRUCTIONS} ${CLAUDE_CODE_MODE_WAIT_INSTRUCTIONS}`;
   const server = options.mcpServers?.[CodeMode.CODE_MODE_SERVER];
   if (
     !server ||

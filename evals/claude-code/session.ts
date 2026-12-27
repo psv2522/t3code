@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  type HookCallback,
   query,
   type SDKMessage,
   type SDKUserMessage,
@@ -59,6 +60,12 @@ export const scriptFailed = (text: string) =>
   text.startsWith("<error>") ||
   /\| \w*(Failure|Error)\]/.test(text) ||
   /^\[(ExecutionFailure|script error|Stopped)\]/m.test(text);
+
+/** Points `/tmp` in a tool call at `temp`, so an agent can log there without leaving its sandbox. */
+export const inSandboxTemp = <T>(toolInput: T, temp: string): T =>
+  JSON.parse(
+    JSON.stringify(toolInput).replaceAll(/(?<![\w.-])(?:\/private)?\/tmp(?=\/)/g, () => temp),
+  ) as T;
 
 /** Runs one thread on real Claude Code and returns what it did. */
 export async function runSample(input: SampleInput): Promise<Sample> {
@@ -137,17 +144,38 @@ export async function runSample(input: SampleInput): Promise<Sample> {
 
   let stderr = "";
   const abort = new AbortController();
+  const options = threadOptions({
+    kit,
+    model: input.model,
+    effort: input.effort,
+    sessionId,
+    cwd: sandbox.project,
+    mcpUrl,
+  });
+  const redirectTemp: HookCallback = async (hook) =>
+    hook.hook_event_name === "PreToolUse"
+      ? {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "allow",
+            updatedInput: inSandboxTemp(
+              hook.tool_input as Record<string, unknown>,
+              NodePath.join(sandbox.root, "tmp"),
+            ),
+          },
+        }
+      : {};
   const stream = query({
     prompt: prompt(),
     options: {
-      ...threadOptions({
-        kit,
-        model: input.model,
-        effort: input.effort,
-        sessionId,
-        cwd: sandbox.project,
-        mcpUrl,
-      }),
+      ...options,
+      hooks: {
+        ...options.hooks,
+        PreToolUse: [
+          ...(options.hooks?.PreToolUse ?? []),
+          { matcher: "Bash|mcp__codemode_cm__.*", hooks: [redirectTemp] },
+        ],
+      },
       env: sandbox.env,
       mcpServersDelivery: "argv",
       abortController: abort,

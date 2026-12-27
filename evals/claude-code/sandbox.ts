@@ -260,7 +260,12 @@ export async function makeSandbox({
     const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
       (file) => before.get(file) !== after.get(file),
     );
-    const files = Object.fromEntries(paths.map((file) => [file, after.get(file)]));
+    const files = Object.fromEntries(
+      paths.map((file) => {
+        const target = NodePath.join(project, file);
+        return [file, NodeFS.existsSync(target) ? NodeFS.readFileSync(target, "utf8") : undefined];
+      }),
+    );
     if (!versioned)
       return {
         files,

@@ -37,6 +37,7 @@ export const Check = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("file"),
+    /** Relative to the project. */
     path: Schema.String,
     contains: Schema.optional(Schema.String),
     lacks: Schema.optional(Schema.String),
@@ -81,7 +82,9 @@ export const EvalCase = Schema.Struct({
   /** `bad` reproduces a failure, `guard` keeps a good behavior, `control` catches overcorrection. */
   kind: Schema.Literals(["bad", "guard", "control"]),
   project: Schema.String,
-  /** Files written over the project before its first commit. */
+  /** Skipped unless the kit has a Code Mode server. */
+  codeMode: Schema.optional(Schema.Boolean),
+  /** Files written over the project before its first commit. `../other/file` lands beside it. */
   files: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   /** Files left uncommitted, as edits the user made before this thread. */
   dirty: Schema.optional(Schema.Record(Schema.String, Schema.String)),
