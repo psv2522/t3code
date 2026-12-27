@@ -105,7 +105,14 @@ const command = Command.make(
     const unknown = wanted.filter((id) => !all.some((test) => test.id === id));
     if (unknown.length > 0)
       return yield* Effect.die(new Error(`No case named ${unknown.join(", ")}.`));
-    const tests = all.filter(({ id }) => wanted.length === 0 || wanted.includes(id));
+    const chosen = all.filter(({ id }) => wanted.length === 0 || wanted.includes(id));
+    const tests = chosen.filter(
+      ({ codeMode }) => codeMode !== true || kit.settings.codeMode !== undefined,
+    );
+    if (tests.length < chosen.length)
+      yield* Effect.log(
+        `Skipped ${chosen.length - tests.length} cases that need a kit with a Code Mode server.`,
+      );
 
     const context = yield* Effect.context<Effect.Services<ReturnType<typeof makeBackgroundWait>>>();
     const backgroundWait: BackgroundWait = (running, finished, input) =>

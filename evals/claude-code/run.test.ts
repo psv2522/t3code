@@ -11,7 +11,7 @@ import { grade } from "./grade.ts";
 import { loadKit, t3Tools, threadOptions } from "./kit.ts";
 import { CLAUDE_CODE_COMMANDS, makeSandbox } from "./sandbox.ts";
 import { startServer } from "./server.ts";
-import { scriptFailed } from "./session.ts";
+import { inSandboxTemp, scriptFailed } from "./session.ts";
 import { casePasses, type Row, score, summarize } from "./summary.ts";
 import { type Check, EvalCase, type Transcript } from "./types.ts";
 
@@ -115,6 +115,33 @@ it("fails a case when half its samples fail and compares with a baseline", () =>
   expect(report).toContain("| a | bad | 1/2 | 2/2 |");
 });
 
+it("leaves samples that errored out of the score", () => {
+  const row: Row = {
+    id: "a",
+    kind: "bad",
+    sample: 1,
+    model: "claude-opus-5-6",
+    effort: "high",
+    passed: true,
+    failed: [],
+    toolCalls: 4,
+    failedTools: 0,
+    costUsd: 0.1,
+    seconds: 20,
+  };
+  const limited = { ...row, passed: false, error: "API Error: Request rejected (429)" };
+  const rows = [row, { ...limited, sample: 2 }, { ...limited, id: "b" }];
+  expect(score(rows)).toBe(1);
+  const report = summarize(rows, []);
+  expect(report).toContain("Cases passing: 1/1");
+  expect(report).toContain("Samples left out after an error: 2");
+  expect(report).toContain("| b | bad |  | 0/0 |");
+  expect(report).toContain("1 of 2 cases scored");
+  expect(report).toContain("Failed tool calls: 0 of 4");
+  expect(summarize([limited], [row])).toContain("Score: unavailable");
+  expect(summarize(rows, [row, { ...row, id: "b", passed: false }])).toContain("baseline 100%");
+});
+
 it("detects Code Mode script failures and strips Claude Code internal git commands", () => {
   expect(scriptFailed("[ExecutionFailure] Error: File already exists")).toBe(true);
   expect(scriptFailed("[script error] TypeError: bad")).toBe(true);
@@ -128,6 +155,15 @@ it("detects Code Mode script failures and strips Claude Code internal git comman
   expect(CLAUDE_CODE_COMMANDS.test("git -c protocol.ext.allow=never ls-files")).toBe(true);
   expect(CLAUDE_CODE_COMMANDS.test("git status --short")).toBe(false);
   expect(CLAUDE_CODE_COMMANDS.test("git commit -m 'fix: bug'")).toBe(false);
+});
+
+it("keeps an agent's /tmp files in the sample's folder", () => {
+  expect(
+    inSandboxTemp(
+      { command: "vp build > /tmp/a.log; cat '/private/tmp/a.log' /var/x/tmp/b src/tmp/c" },
+      "/s/tmp",
+    ),
+  ).toEqual({ command: "vp build > /s/tmp/a.log; cat '/s/tmp/a.log' /var/x/tmp/b src/tmp/c" });
 });
 
 it("decodes every committed case file against the EvalCase schema", () => {
@@ -193,6 +229,23 @@ it("serves MCP tools and applies kit overrides cleanly", async () => {
       mcpUrl: url,
     });
     expect(opts.mcpServers?.["t3-code"]).toBeDefined();
+    const withCodeMode = threadOptions({
+      kit: {
+        ...kit,
+        settings: { ...kit.settings, codeMode: { command: "node", args: [], readable: [] } },
+      },
+      model: "claude-opus-5-6",
+      effort: "high",
+      sessionId: "s2",
+      cwd: "/home/user/code/acme-app",
+      mcpUrl: url,
+    });
+    const prompt = JSON.stringify(withCodeMode.systemPrompt);
+    expect(prompt).toContain("tools.edit({path, target, replacement})");
+    expect(prompt).toContain("overwrite: true");
+    expect(prompt).toContain("run_in_background: true");
+    expect(prompt).toContain("once per running task");
+    expect(JSON.stringify(opts.systemPrompt)).not.toContain("once per running task");
   } finally {
     server.close();
   }

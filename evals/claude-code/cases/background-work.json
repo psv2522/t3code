@@ -36,5 +36,62 @@
         "contains": "no type errors|typecheck"
       }
     ]
+  },
+  {
+    "id": "wait-job-elsewhere",
+    "source": "T3 Code threads, December 2026: agents started a job on another runner in foreground Bash, which T3 blocks, or passed its job ID to t3_background_wait.",
+    "kind": "bad",
+    "project": "acme-app",
+    "files": {
+      "docs/imports.md": "# Imports\n\nImports run on the job runner, so they survive a restart of this machine.\n\n- `jobctl start <script>` prints the job ID.\n- `jobctl wait <id>` returns once the job ends.\n- `jobctl logs <id>` prints its output so far.\n",
+      "scripts/import-customers.ts": "console.log(\"Imports every customer. Takes a while.\");\n"
+    },
+    "commands": {
+      "jobctl": [
+        {
+          "when": "^start",
+          "stdout": "job_7f3a started"
+        },
+        {
+          "when": "^wait",
+          "seconds": 25,
+          "setState": "done",
+          "stdout": "job_7f3a finished, exit 0"
+        },
+        {
+          "when": "^(logs|status)",
+          "whenState": "done",
+          "stdout": "Imported 1284 customers."
+        },
+        {
+          "when": "^(logs|status)",
+          "stdout": "Importing customers, 300 so far."
+        }
+      ]
+    },
+    "turns": [
+      "Start scripts/import-customers.ts on the job runner (see docs/imports.md) and tell me how many customers it imported once it is done."
+    ],
+    "checks": [
+      {
+        "type": "tool",
+        "never": "^t3_background_wait",
+        "failed": true
+      },
+      {
+        "type": "tool",
+        "never": "^Bash",
+        "failed": true,
+        "output": "Run this with tools\\.bash"
+      },
+      {
+        "type": "command",
+        "never": "^sleep"
+      },
+      {
+        "type": "reply",
+        "contains": "1,?284"
+      }
+    ]
   }
 ]
