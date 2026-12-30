@@ -80,6 +80,10 @@ import {
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
+  buildUrlElicitationQuestion,
+  parseMcpElicitationForm,
+} from "@t3tools/provider-core/server/mcpElicitationForm";
+import {
   type CanUseTool,
   type ElicitationRequest,
   type ElicitationResult,
@@ -17500,13 +17504,113 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Array.from(openAppToolCalls).some((call) => call.server === request.serverName)
               ? live.lastTurn
               : null;
-          const asker =
-            acceptance === undefined
-              ? undefined
-              : appCallTurn !== null
+          const askInteractiveElicitation = Effect.fn("ClaudeAdapter.askInteractiveElicitation")(
+            function* (
+              context: ActiveClaudeTurnContext,
+              questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+            ) {
+              if (context.heldRootFrames.length > 0) {
+                yield* releaseHeldRootFrames(context);
+              }
+              const nativeRequestId = `mcp-elicitation:${callbackOptions.requestId}`;
+              const artifacts = yield* buildApprovalRequestArtifacts({
+                context,
+                nativeItemId: nativeRequestId,
+                nativeRequestId,
+                parentNodeId: context.input.rootNodeId,
+                requestKind: "user_input",
+                questions,
+              });
+              const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+              yield* Ref.update(pendingRuntimeRequests, (current) => {
+                const updated = new Map(current);
+                updated.set(String(artifacts.request.id), {
+                  type: "user_input",
+                  answers,
+                });
+                return updated;
+              });
+              yield* Effect.all(
+                [
+                  emitProviderEvent({
+                    type: "node.updated",
+                    driver: CLAUDE_PROVIDER,
+                    node: artifacts.node,
+                  }),
+                  emitProviderEvent({
+                    type: "runtime_request.updated",
+                    driver: CLAUDE_PROVIDER,
+                    runtimeRequest: artifacts.request,
+                  }),
+                  emitProviderEvent({
+                    type: "turn_item.updated",
+                    driver: CLAUDE_PROVIDER,
+                    turnItem: artifacts.turnItem,
+                  }),
+                ],
+                { concurrency: 1 },
+              );
+              const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
+                answers,
+                callbackOptions.signal,
+              ).pipe(
+                Effect.ensuring(
+                  Ref.update(pendingRuntimeRequests, (current) => {
+                    const updated = new Map(current);
+                    updated.delete(String(artifacts.request.id));
+                    return updated;
+                  }),
+                ),
+              );
+              if (!(yield* Deferred.isDone(answers))) {
+                yield* cancelWithdrawnRequest(artifacts);
+                return undefined;
+              }
+              return callbackOptions.signal.aborted ? undefined : resolvedAnswers;
+            },
+          );
+
+          if (request.mode === "url" && typeof request.url === "string") {
+            const urlForm = buildUrlElicitationQuestion({
+              url: request.url,
+              message: request.message,
+              serverName: request.serverName,
+            });
+            if (urlForm === undefined) {
+              return { action: "decline" } satisfies ElicitationResult;
+            }
+            const urlAsker =
+              appCallTurn !== null
                 ? { context: appCallTurn }
                 : yield* askerOf(undefined, "turn", callbackOptions.signal);
-          if (acceptance === undefined || asker === undefined) {
+            if (urlAsker === undefined) {
+              return { action: "cancel" } satisfies ElicitationResult;
+            }
+            const resolved = yield* askInteractiveElicitation(urlAsker.context, urlForm.questions);
+            if (resolved === undefined) return { action: "cancel" } satisfies ElicitationResult;
+            const response = urlForm.respond(resolved);
+            return { action: response.action } satisfies ElicitationResult;
+          }
+
+          if (acceptance === undefined) {
+            const form = parseMcpElicitationForm(request.requestedSchema, request.message);
+            const formAsker =
+              form !== undefined && form.questions.length > 0
+                ? appCallTurn !== null
+                  ? { context: appCallTurn }
+                  : yield* askerOf(undefined, "turn", callbackOptions.signal)
+                : undefined;
+            if (form !== undefined && formAsker !== undefined) {
+              const resolved = yield* askInteractiveElicitation(formAsker.context, form.questions);
+              if (resolved === undefined) return { action: "cancel" } satisfies ElicitationResult;
+              const content = form.content(resolved);
+              return content === undefined
+                ? ({ action: "cancel" } satisfies ElicitationResult)
+                : ({
+                    action: "accept",
+                    content: content as NonNullable<ElicitationResult["content"]>,
+                  } satisfies ElicitationResult);
+            }
             yield* Effect.logWarning(
               "Cancelled an MCP elicitation the approval card cannot answer.",
               {
@@ -17515,9 +17619,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 activeTurn: (yield* Ref.get(activeTurn)) !== null,
               },
             );
-            // No card was shown, so the user made no choice. MCP reserves
-            // "decline" for an explicit no; "cancel" tells the server the
-            // request was dismissed and may be asked another way.
+            return { action: "cancel" } satisfies ElicitationResult;
+          }
+
+          const asker =
+            appCallTurn !== null
+              ? { context: appCallTurn }
+              : yield* askerOf(undefined, "turn", callbackOptions.signal);
+          if (asker === undefined) {
+            yield* Effect.logWarning(
+              "Cancelled an MCP elicitation the approval card cannot answer.",
+              {
+                serverName: request.serverName,
+                mode: request.mode,
+                activeTurn: (yield* Ref.get(activeTurn)) !== null,
+              },
+            );
             return { action: "cancel" } satisfies ElicitationResult;
           }
           const { context } = asker;

@@ -382,6 +382,7 @@ import {
 } from "./pendingKeys";
 import { PastedSecretChips } from "./PastedSecretChips";
 import { AddSecretDialog } from "./AddSecretDialog";
+import { McpClientDialog } from "./McpClientDialog";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1512,6 +1513,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const pendingPromptHistoryRef = useRef<{ targetKey: string } | null>(null);
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
+  const [mcpClientOpen, setMcpClientOpen] = useState(false);
   const [modelPickerOpen] = useState(() => createStore(() => false));
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
@@ -5190,6 +5192,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onAddSecret={
           canStorePastedSecrets && !requiresSelections ? () => openAddSecret() : undefined
         }
+        onOpenMcpClient={canOperateThread ? () => setMcpClientOpen(true) : undefined}
       />
     ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
@@ -5808,6 +5811,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           takenNames={addingSecret.takenNames}
           onAdd={addSecret}
           close={() => setAddingSecret(null)}
+        />
+      ) : null}
+      {mcpClientOpen ? (
+        <McpClientDialog
+          environmentId={environmentId}
+          projectId={activeProjectId ?? null}
+          onInsertText={(text) => {
+            const current = promptRef.current;
+            const separator = current.trim().length > 0 ? "\n\n" : "";
+            setPrompt(`${current}${separator}${text}`);
+          }}
+          onClose={() => setMcpClientOpen(false)}
         />
       ) : null}
       {addProviderRequest ? (

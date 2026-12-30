@@ -523,6 +523,20 @@ export function McpAppFrame(props: {
           else setClosed(true);
         });
       },
+      onLog: (entry) => {
+        const prefix = `[MCP App ${latest.current.props.app.server}${entry.logger ? `/${entry.logger}` : ""}]`;
+        if (
+          entry.level === "error" ||
+          entry.level === "critical" ||
+          entry.level === "alert" ||
+          entry.level === "emergency" ||
+          entry.level === "warning"
+        ) {
+          console.warn(prefix, entry.data);
+        } else {
+          console.debug(prefix, entry.data);
+        }
+      },
       onSizeChanged: (size) => {
         if (latest.current.props.displayMode === "fullscreen") return;
         const next = inlineHeight(size.height);

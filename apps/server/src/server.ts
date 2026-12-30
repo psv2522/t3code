@@ -133,6 +133,7 @@ import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
+import * as McpDirectClient from "./mcp/McpDirectClient.ts";
 import * as CommandRelay from "./mcp/CommandRelay.ts";
 import * as McpGateway from "./mcp/McpGateway.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
@@ -1549,6 +1550,7 @@ export const layerApplication = Layer.unwrap(
       Layer.provideMerge(
         CommandRelay.layer.pipe(
           Layer.provideMerge(McpGateway.layer),
+          Layer.provideMerge(McpDirectClient.layer.pipe(Layer.provide(layerServerSettings))),
           Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         ),
       ),

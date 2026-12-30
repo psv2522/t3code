@@ -152,6 +152,7 @@ import {
   unknownRecord,
 } from "./clientPolicy.ts";
 import {
+  buildUrlElicitationQuestion,
   parseElicitationForm,
   withOptionalChoices,
   type ElicitationQuestionForm,
@@ -4453,7 +4454,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
               },
               terminal: clientTerminals !== undefined,
-              elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
+              elicitation: { form: {}, url: {} },
               ...(advertisePromptSuggestions ? { session: { promptSuggestions: {} } } : {}),
               ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
             },
@@ -10229,32 +10230,63 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 typeof params.elicitationId === "string"
               ) {
                 const { elicitationId, url } = params;
-                const admitted = yield* runRuntimeCallbackAtGeneration(
-                  handlerGeneration,
-                  Effect.gen(function* () {
-                    const nativeResponseAcknowledgement = yield* Deferred.make<
-                      void,
-                      EffectAcpErrors.AcpError
-                    >();
-                    yield* registerNativeResponseAcknowledgement(
-                      handlerGeneration,
-                      transportRequestId,
-                      nativeResponseAcknowledgement,
-                    );
-                    const accepted = yield* (
-                      flavor.onUrlElicitation?.({
+                if (flavor.onUrlElicitation !== undefined) {
+                  const admitted = yield* runRuntimeCallbackAtGeneration(
+                    handlerGeneration,
+                    Effect.gen(function* () {
+                      const nativeResponseAcknowledgement = yield* Deferred.make<
+                        void,
+                        EffectAcpErrors.AcpError
+                      >();
+                      yield* registerNativeResponseAcknowledgement(
+                        handlerGeneration,
+                        transportRequestId,
+                        nativeResponseAcknowledgement,
+                      );
+                      const accepted = yield* flavor.onUrlElicitation!({
                         elicitationId,
                         url,
                         message: params.message,
-                      }) ?? Effect.succeed(false)
-                    );
-                    return accepted
-                      ? ({ action: "accept" } as const)
-                      : ({ action: "decline" } as const);
-                  }),
+                      });
+                      return accepted
+                        ? ({ action: "accept" } as const)
+                        : ({ action: "decline" } as const);
+                    }),
+                  );
+                  if (Option.isNone(admitted)) return yield* Effect.never;
+                  return admitted.value;
+                }
+                const urlForm = buildUrlElicitationQuestion({
+                  url,
+                  message: params.message,
+                });
+                if (urlForm === undefined) return { action: "decline" } as const;
+                const userInput = yield* requestUserInputWithAdmission(
+                  handlerGeneration,
+                  (context) =>
+                    Effect.gen(function* () {
+                      yield* applySteerBoundaryUserInputRequest(context);
+                      const ordinal = yield* Ref.getAndUpdate(
+                        nextElicitationOrdinal,
+                        (current) => current + 1,
+                      );
+                      const nativeRequestId = `${context.nativeTurnId}:elicitation:url:${ordinal}`;
+                      return {
+                        nativeItemId: nativeRequestId,
+                        nativeRequestId,
+                        questions: urlForm.questions,
+                      };
+                    }),
+                  transportRequestId,
                 );
-                if (Option.isNone(admitted)) return yield* Effect.never;
-                return admitted.value;
+                const response =
+                  userInput.answers === null
+                    ? ({ action: "cancel" } as const)
+                    : (urlForm.respond(
+                        userInput.answers,
+                      ) as EffectAcpSchema.CreateElicitationResponse);
+                yield* userInput.acknowledgeNativeResponse;
+                return response;
               }
               if (params.mode !== "form" || !("requestedSchema" in params)) {
                 return { action: "decline" } as const;

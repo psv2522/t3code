@@ -10,9 +10,17 @@ import {
   type TextDirection,
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
-import { T, useGT, plural, part } from "gt-react-native";
+import { elicitationUrlHost } from "@t3tools/client-runtime/mcp-client-helpers";
+import { T, Var, useGT, plural, part } from "gt-react-native";
 import { useRef, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
+import {
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -243,6 +251,35 @@ export function PendingUserInputBody(
                   style={proseDirectionStyle(question.header, setDirection)}
                 >
                   {question.header}
+                </Text>
+              ) : null}
+              {question.url ? (
+                <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle px-3 py-2">
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={1}
+                    className="min-w-0 flex-1 text-foreground-secondary"
+                  >
+                    <T>
+                      External link: <Var>{elicitationUrlHost(question.url)}</Var>
+                    </T>
+                  </Text>
+                  <Button
+                    label={gt`Open link`}
+                    size="compact"
+                    tone="secondary"
+                    disabled={responseDisabled}
+                    onPress={() => {
+                      if (question.url) void Linking.openURL(question.url);
+                    }}
+                  />
+                </View>
+              ) : null}
+              {question.inputFormat ? (
+                <Text textRole="footnote" className="text-foreground-secondary">
+                  <T>
+                    Expected format: <Var>{question.inputFormat}</Var>
+                  </T>
                 </Text>
               ) : null}
               {question.multiSelect ? (

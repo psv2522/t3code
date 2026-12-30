@@ -101,6 +101,11 @@ export interface McpAppHostOptions {
   readonly downloadFile: (files: ReadonlyArray<McpAppDownload>) => Promise<void>;
   readonly onRequestTeardown: () => void;
   readonly onSizeChanged: (size: { readonly width?: number; readonly height?: number }) => void;
+  readonly onLog?: (entry: {
+    readonly level?: string;
+    readonly logger?: string;
+    readonly data?: unknown;
+  }) => void;
 }
 
 export interface McpAppHost {
@@ -110,6 +115,10 @@ export interface McpAppHost {
     readonly arguments: unknown;
     readonly result: McpAppCallToolResult | undefined;
   }) => void;
+  /** Streams partial tool input arguments to the app before final tool input arrives. */
+  readonly sendToolInputPartial: (args: unknown) => void;
+  /** Notifies the app that the backing tool call was cancelled. */
+  readonly sendToolCancelled: (reason?: string) => void;
   readonly updateHostContext: () => void;
   /**
    * Asks the app to wrap up before its document goes away (`ui/resource-teardown`),
@@ -137,6 +146,36 @@ const MCP_CONTENT_BLOCK_STRING_FIELDS: ReadonlyMap<string, ReadonlyArray<string>
   ["audio", ["data", "mimeType"]],
   ["resource_link", ["uri", "name"]],
 ]);
+
+function formatMcpContentBlock(block: unknown): string {
+  if (!Predicate.isObject(block) || typeof block.type !== "string") return "";
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string" ? block.text : "";
+    case "image":
+      return `[Image: ${typeof block.mimeType === "string" ? block.mimeType : "image"}]`;
+    case "audio":
+      return `[Audio: ${typeof block.mimeType === "string" ? block.mimeType : "audio"}]`;
+    case "resource_link": {
+      const name = typeof block.name === "string" ? block.name : "";
+      const uri = typeof block.uri === "string" ? block.uri : "";
+      return name ? `[Resource: ${name} (${uri})]` : `[Resource: ${uri}]`;
+    }
+    case "resource": {
+      const resource = Predicate.isObject(block.resource) ? block.resource : undefined;
+      if (resource === undefined) return "";
+      const uri = typeof resource.uri === "string" ? resource.uri : "";
+      if (typeof resource.text === "string") {
+        return uri ? `[Resource ${uri}]\n${resource.text}` : resource.text;
+      }
+      const mime =
+        typeof resource.mimeType === "string" ? resource.mimeType : "application/octet-stream";
+      return `[Binary resource: ${uri} (${mime})]`;
+    }
+    default:
+      return "";
+  }
+}
 
 function isMcpContentBlock(block: unknown): boolean {
   if (!Predicate.isObject(block) || typeof block.type !== "string") return false;
@@ -245,8 +284,15 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
             serverTools: {},
             serverResources: {},
             logging: {},
-            message: { text: {} },
-            updateModelContext: { text: {}, structuredContent: {} },
+            message: { text: {}, image: {}, audio: {}, resource: {}, resourceLink: {} },
+            updateModelContext: {
+              text: {},
+              image: {},
+              audio: {},
+              resource: {},
+              resourceLink: {},
+              structuredContent: {},
+            },
             downloadFile: {},
             sandbox: {
               ...(options.app.csp === undefined ? {} : { csp: options.app.csp }),
@@ -297,18 +343,14 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       case "ui/message": {
         // The SDK sends an array of content blocks; the spec text shows one block.
         const blocks = Array.isArray(params.content) ? params.content : [params.content];
-        const texts = blocks.map((block) =>
-          Predicate.isObject(block) && block.type === "text" && typeof block.text === "string"
-            ? block.text
-            : undefined,
-        );
-        if (params.role !== "user" || texts.length === 0 || texts.includes(undefined)) {
-          fail(id, -32602, "Only text messages from the user role are supported.");
+        if (params.role !== "user" || blocks.length === 0 || !blocks.every(isMcpContentBlock)) {
+          fail(id, -32602, "ui/message requires valid MCP content blocks from the user role.");
           return;
         }
-        const text = texts.join("\n").trim();
+        const parts = blocks.map((block) => formatMcpContentBlock(block));
+        const text = parts.join("\n").trim();
         if (text === "") {
-          fail(id, -32602, "ui/message needs non-empty text.");
+          fail(id, -32602, "ui/message needs non-empty content.");
           return;
         }
         answer(id, () => options.sendMessage(text).then(() => ({})));
@@ -403,6 +445,14 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       case "ui/notifications/request-teardown":
         options.onRequestTeardown();
         return;
+      case "notifications/message": {
+        options.onLog?.({
+          ...(typeof params.level === "string" ? { level: params.level } : {}),
+          ...(typeof params.logger === "string" ? { logger: params.logger } : {}),
+          ...("data" in params ? { data: params.data } : {}),
+        });
+        return;
+      }
       default:
     }
   };
@@ -437,6 +487,16 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
       const params = Predicate.isObject(jsonParams) ? jsonParams : {};
       if (isId(data.id)) handleRequest(data.id, method, params);
       else handleNotification(method, params);
+    },
+    sendToolInputPartial: (args) => {
+      if (!initialized) return;
+      notify("ui/notifications/tool-input-partial", {
+        arguments: Predicate.isObject(args) ? args : {},
+      });
+    },
+    sendToolCancelled: (reason) => {
+      if (!initialized) return;
+      notify("ui/notifications/tool-cancelled", reason === undefined ? {} : { reason });
     },
     setToolCall: (call) => {
       // A running call has no result yet; only its completion may replace it.

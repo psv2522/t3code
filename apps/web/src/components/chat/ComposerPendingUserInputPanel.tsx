@@ -1,7 +1,11 @@
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
-import { useGT } from "gt-react";
+import { elicitationUrlHost } from "@t3tools/client-runtime/mcp-client-helpers";
+import { T, Var, useGT } from "gt-react";
+import { ExternalLinkIcon } from "lucide-react";
+import { useOpenLink } from "~/browser/useOpenLink";
+import { Button } from "../ui/button";
 import {
   memo,
   use,
@@ -112,6 +116,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   showHeader: boolean;
 }) {
   const gt = useGT();
+  const openLink = useOpenLink(threadRef);
   // Message-mode requests remain answerable after their provider turn ends.
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
@@ -355,6 +360,34 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   lineBreaks
                   className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
                 />
+                {activeQuestion.url ? (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs">
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      <T>
+                        External link: <Var>{elicitationUrlHost(activeQuestion.url)}</Var>
+                      </T>
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={disabled || isResponding}
+                      onClick={() => {
+                        if (activeQuestion.url) void openLink(activeQuestion.url);
+                      }}
+                    >
+                      <ExternalLinkIcon className="size-3" />
+                      <T>Open link</T>
+                    </Button>
+                  </div>
+                ) : null}
+                {activeQuestion.inputFormat ? (
+                  <p className="mt-1 text-2xs text-muted-foreground">
+                    <T>
+                      Expected format: <Var>{activeQuestion.inputFormat}</Var>
+                    </T>
+                  </p>
+                ) : null}
               </ComposerBanner.Body>
             </ComposerBanner.Scroll>
           </div>

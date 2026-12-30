@@ -431,6 +431,20 @@ export function McpAppFrame(props: {
           if (hostRef.current === host) setClosed(true);
         });
       },
+      onLog: (entry) => {
+        const prefix = `[MCP App ${app.server}${entry.logger ? `/${entry.logger}` : ""}]`;
+        if (
+          entry.level === "error" ||
+          entry.level === "critical" ||
+          entry.level === "alert" ||
+          entry.level === "emergency" ||
+          entry.level === "warning"
+        ) {
+          console.warn(prefix, entry.data);
+        } else {
+          console.debug(prefix, entry.data);
+        }
+      },
       onSizeChanged: (size) => {
         // Ignore fullscreen height when restoring inline sizing.
         if (readLive().displayMode === "fullscreen") return;
@@ -441,6 +455,9 @@ export function McpAppFrame(props: {
     return () => {
       hostRef.current = null;
       frameRef.current = null;
+      if (readLive().props.awaitingUser !== true && toolCall?.result === undefined) {
+        host.sendToolCancelled("View closed");
+      }
       void host.teardown();
       host.dispose();
       documentLink.dispose();

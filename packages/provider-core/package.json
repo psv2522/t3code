@@ -23,6 +23,7 @@
     "./server/maintenance": "./src/server/maintenance.ts",
     "./server/maintenanceResolver": "./src/server/maintenanceResolver.ts",
     "./server/managedProvider": "./src/server/managedProvider.ts",
+    "./server/mcpElicitationForm": "./src/server/mcpElicitationForm.ts",
     "./server/McpProviderSessions": "./src/server/McpProviderSessions.ts",
     "./server/mcpSession": "./src/server/mcpSession.ts",
     "./server/mcpToolPresentation": "./src/server/mcpToolPresentation.ts",

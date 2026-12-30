@@ -79,6 +79,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -185,6 +186,9 @@ import {
   persistableCodexMcpTool,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
+import {
+  buildUrlElicitationQuestion,
+} from "@t3tools/provider-core/server/mcpElicitationForm";
 import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
@@ -6485,6 +6489,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly nativeItemId: string;
           readonly nativeRequestId: string;
           readonly questions: ReadonlyArray<CodexSchema.ToolRequestUserInputQuestion>;
+          readonly orchestrationQuestions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
           readonly responseMode?: "message";
         }) {
           const createdAt = yield* DateTime.now;
@@ -6500,21 +6505,23 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             );
           }
           const nativeQuestionIds = new Map(
-            input.questions.map((question, index) => [
+            (input.orchestrationQuestions ?? input.questions).map((question, index) => [
               nonEmptyText(question.id, `question-${index + 1}`),
               question.id,
             ]),
           );
-          const questions = input.questions.map((question, index) => ({
-            id: nonEmptyText(question.id, `question-${index + 1}`),
-            header: nonEmptyText(question.header, "Question"),
-            question: nonEmptyText(question.question, "Choose an answer."),
-            options:
-              question.options?.map((option, optionIndex) => ({
-                label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
-                description: nonEmptyText(option.description, option.label),
-              })) ?? [],
-          }));
+          const questions: ReadonlyArray<OrchestrationV2UserInputQuestion> =
+            input.orchestrationQuestions ??
+            input.questions.map((question, index) => ({
+              id: nonEmptyText(question.id, `question-${index + 1}`),
+              header: nonEmptyText(question.header, "Question"),
+              question: nonEmptyText(question.question, "Choose an answer."),
+              options:
+                question.options?.map((option, optionIndex) => ({
+                  label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
+                  description: nonEmptyText(option.description, option.label),
+                })) ?? [],
+            }));
           const nodeId = idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_PROVIDER,
             nativeItemId: input.nativeItemId,
@@ -8057,10 +8064,49 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         let nextElicitationOrdinal = 0;
         yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
           Effect.gen(function* () {
+            if (payload.mode === "url") {
+              const urlForm = buildUrlElicitationQuestion({
+                url: payload.url,
+                message: payload.message,
+                serverName: payload.serverName,
+              });
+              if (urlForm === undefined) {
+                return {
+                  action: "decline",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const context =
+                payload.turnId === undefined || payload.turnId === null
+                  ? yield* awaitRegisteredTurn(findActiveTurnByNativeThreadId(payload.threadId))
+                  : yield* awaitActiveTurn(payload.turnId);
+              if (context === undefined) {
+                return {
+                  action: "cancel",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const nativeRequestId = `mcp-elicitation:url:${payload.elicitationId}`;
+              const artifacts = yield* buildUserInputRequestArtifacts({
+                context,
+                nativeItemId: nativeRequestId,
+                nativeRequestId,
+                questions: [],
+                orchestrationQuestions: urlForm.questions,
+              });
+              const resolved = yield* awaitUserInputAnswers(artifacts);
+              if (typeof resolved === "string") {
+                return {
+                  action: resolved,
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const result = urlForm.respond(resolved);
+              return {
+                action: result.action,
+              } satisfies CodexSchema.McpServerElicitationRequestResponse;
+            }
             const acceptance = toMcpElicitationResponse(payload, "accept");
             // An approval cannot fill this form, so the person answers it, in Full access too.
             const form =
-              acceptance.action === "accept" || payload.mode === "url"
+              acceptance.action === "accept"
                 ? undefined
                 : parseElicitationForm(payload.requestedSchema, payload.message);
             if (acceptance.action !== "accept" && !form?.questions.length) {
@@ -8133,10 +8179,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return acceptance;
             }
 
-            const nativeRequestId =
-              payload.mode === "url"
-                ? payload.elicitationId
-                : `mcp-elicitation:${payload.serverName}`;
+            const nativeRequestId = `mcp-elicitation:${payload.serverName}`;
             const described = describeMcpElicitation(payload);
             const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;

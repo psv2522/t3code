@@ -23,6 +23,41 @@ import {
   McpAppUpdateModelContextInput,
 } from "./mcpApps.ts";
 import {
+  McpClientCompleteInput,
+  McpClientCompleteResult,
+  McpClientError,
+  McpClientGetPromptInput,
+  McpClientGetPromptResult,
+  McpClientGetSkillInput,
+  McpClientGetSkillResult,
+  McpClientListEventsResult,
+  McpClientListLogsInput,
+  McpClientListLogsResult,
+  McpClientListPromptsInput,
+  McpClientListPromptsResult,
+  McpClientListResourcesInput,
+  McpClientListResourcesResult,
+  McpClientListResourceUpdatesResult,
+  McpClientListSamplingResult,
+  McpClientListServersInput,
+  McpClientListServersResult,
+  McpClientListSkillsResult,
+  McpClientListTasksResult,
+  McpClientPollEventsInput,
+  McpClientPollEventsResult,
+  McpClientReadResourceInput,
+  McpClientReadResourceResult,
+  McpClientResourceSubscriptionInput,
+  McpClientRespondSamplingInput,
+  McpClientRootsResult,
+  McpClientSetLogLevelInput,
+  McpClientSetRootsInput,
+  McpClientTargetInput,
+  McpClientTaskInput,
+  McpClientUpdateTaskInput,
+  McpTaskEntry,
+} from "./mcpClient.ts";
+import {
   CaptainLinkedThreadError,
   CaptainLinkedThreadInput,
   CaptainLinkedThreadResult,
@@ -583,6 +618,31 @@ export const WS_METHODS = {
   mcpAppsToolInfo: "mcpApps.toolInfo",
   mcpAppsReadResource: "mcpApps.readResource",
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
+
+  mcpClientListServers: "mcpClient.listServers",
+  mcpClientListResources: "mcpClient.listResources",
+  mcpClientReadResource: "mcpClient.readResource",
+  mcpClientSubscribeResource: "mcpClient.subscribeResource",
+  mcpClientUnsubscribeResource: "mcpClient.unsubscribeResource",
+  mcpClientListResourceUpdates: "mcpClient.listResourceUpdates",
+  mcpClientListPrompts: "mcpClient.listPrompts",
+  mcpClientGetPrompt: "mcpClient.getPrompt",
+  mcpClientComplete: "mcpClient.complete",
+  mcpClientListTasks: "mcpClient.listTasks",
+  mcpClientGetTask: "mcpClient.getTask",
+  mcpClientUpdateTask: "mcpClient.updateTask",
+  mcpClientCancelTask: "mcpClient.cancelTask",
+  mcpClientListSkills: "mcpClient.listSkills",
+  mcpClientGetSkill: "mcpClient.getSkill",
+  mcpClientListEvents: "mcpClient.listEvents",
+  mcpClientPollEvents: "mcpClient.pollEvents",
+  mcpClientGetRoots: "mcpClient.getRoots",
+  mcpClientSetRoots: "mcpClient.setRoots",
+  mcpClientSetLogLevel: "mcpClient.setLogLevel",
+  mcpClientListLogs: "mcpClient.listLogs",
+  mcpClientClearLogs: "mcpClient.clearLogs",
+  mcpClientListSamplingRequests: "mcpClient.listSamplingRequests",
+  mcpClientRespondSamplingRequest: "mcpClient.respondSamplingRequest",
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerMcpSignInStart: "provider.mcpSignIn.start",
@@ -2057,6 +2117,121 @@ const WsMcpAppsReadResourceRpc = Rpc.make(WS_METHODS.mcpAppsReadResource, {
   error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
 });
 
+const McpClientRpcError = Schema.Union([McpClientError, EnvironmentAuthorizationError]);
+
+const WsMcpClientListServersRpc = Rpc.make(WS_METHODS.mcpClientListServers, {
+  payload: McpClientListServersInput,
+  success: McpClientListServersResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientListResourcesRpc = Rpc.make(WS_METHODS.mcpClientListResources, {
+  payload: McpClientListResourcesInput,
+  success: McpClientListResourcesResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientReadResourceRpc = Rpc.make(WS_METHODS.mcpClientReadResource, {
+  payload: McpClientReadResourceInput,
+  success: McpClientReadResourceResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientSubscribeResourceRpc = Rpc.make(WS_METHODS.mcpClientSubscribeResource, {
+  payload: McpClientResourceSubscriptionInput,
+  error: McpClientRpcError,
+});
+const WsMcpClientUnsubscribeResourceRpc = Rpc.make(WS_METHODS.mcpClientUnsubscribeResource, {
+  payload: McpClientResourceSubscriptionInput,
+  error: McpClientRpcError,
+});
+const WsMcpClientListResourceUpdatesRpc = Rpc.make(WS_METHODS.mcpClientListResourceUpdates, {
+  success: McpClientListResourceUpdatesResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientListPromptsRpc = Rpc.make(WS_METHODS.mcpClientListPrompts, {
+  payload: McpClientListPromptsInput,
+  success: McpClientListPromptsResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientGetPromptRpc = Rpc.make(WS_METHODS.mcpClientGetPrompt, {
+  payload: McpClientGetPromptInput,
+  success: McpClientGetPromptResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientCompleteRpc = Rpc.make(WS_METHODS.mcpClientComplete, {
+  payload: McpClientCompleteInput,
+  success: McpClientCompleteResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientListTasksRpc = Rpc.make(WS_METHODS.mcpClientListTasks, {
+  payload: McpClientTargetInput,
+  success: McpClientListTasksResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientGetTaskRpc = Rpc.make(WS_METHODS.mcpClientGetTask, {
+  payload: McpClientTaskInput,
+  success: McpTaskEntry,
+  error: McpClientRpcError,
+});
+const WsMcpClientUpdateTaskRpc = Rpc.make(WS_METHODS.mcpClientUpdateTask, {
+  payload: McpClientUpdateTaskInput,
+  success: McpTaskEntry,
+  error: McpClientRpcError,
+});
+const WsMcpClientCancelTaskRpc = Rpc.make(WS_METHODS.mcpClientCancelTask, {
+  payload: McpClientTaskInput,
+  success: McpTaskEntry,
+  error: McpClientRpcError,
+});
+const WsMcpClientListSkillsRpc = Rpc.make(WS_METHODS.mcpClientListSkills, {
+  payload: McpClientTargetInput,
+  success: McpClientListSkillsResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientGetSkillRpc = Rpc.make(WS_METHODS.mcpClientGetSkill, {
+  payload: McpClientGetSkillInput,
+  success: McpClientGetSkillResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientListEventsRpc = Rpc.make(WS_METHODS.mcpClientListEvents, {
+  payload: McpClientTargetInput,
+  success: McpClientListEventsResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientPollEventsRpc = Rpc.make(WS_METHODS.mcpClientPollEvents, {
+  payload: McpClientPollEventsInput,
+  success: McpClientPollEventsResult,
+  error: McpClientRpcError,
+});
+const WsMcpClientGetRootsRpc = Rpc.make(WS_METHODS.mcpClientGetRoots, {
+  success: McpClientRootsResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientSetRootsRpc = Rpc.make(WS_METHODS.mcpClientSetRoots, {
+  payload: McpClientSetRootsInput,
+  success: McpClientRootsResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientSetLogLevelRpc = Rpc.make(WS_METHODS.mcpClientSetLogLevel, {
+  payload: McpClientSetLogLevelInput,
+  error: McpClientRpcError,
+});
+const WsMcpClientListLogsRpc = Rpc.make(WS_METHODS.mcpClientListLogs, {
+  payload: McpClientListLogsInput,
+  success: McpClientListLogsResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientClearLogsRpc = Rpc.make(WS_METHODS.mcpClientClearLogs, {
+  payload: McpClientListLogsInput,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientListSamplingRequestsRpc = Rpc.make(WS_METHODS.mcpClientListSamplingRequests, {
+  success: McpClientListSamplingResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsMcpClientRespondSamplingRequestRpc = Rpc.make(WS_METHODS.mcpClientRespondSamplingRequest, {
+  payload: McpClientRespondSamplingInput,
+  error: McpClientRpcError,
+});
+
 const WsProviderUploadFeedbackRpc = Rpc.make(WS_METHODS.providerUploadFeedback, {
   payload: ProviderUploadFeedbackInput,
   success: ProviderUploadFeedbackResult,
@@ -3034,6 +3209,30 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsToolInfoRpc,
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
+  WsMcpClientListServersRpc,
+  WsMcpClientListResourcesRpc,
+  WsMcpClientReadResourceRpc,
+  WsMcpClientSubscribeResourceRpc,
+  WsMcpClientUnsubscribeResourceRpc,
+  WsMcpClientListResourceUpdatesRpc,
+  WsMcpClientListPromptsRpc,
+  WsMcpClientGetPromptRpc,
+  WsMcpClientCompleteRpc,
+  WsMcpClientListTasksRpc,
+  WsMcpClientGetTaskRpc,
+  WsMcpClientUpdateTaskRpc,
+  WsMcpClientCancelTaskRpc,
+  WsMcpClientListSkillsRpc,
+  WsMcpClientGetSkillRpc,
+  WsMcpClientListEventsRpc,
+  WsMcpClientPollEventsRpc,
+  WsMcpClientGetRootsRpc,
+  WsMcpClientSetRootsRpc,
+  WsMcpClientSetLogLevelRpc,
+  WsMcpClientListLogsRpc,
+  WsMcpClientClearLogsRpc,
+  WsMcpClientListSamplingRequestsRpc,
+  WsMcpClientRespondSamplingRequestRpc,
   WsProviderUploadFeedbackRpc,
   WsProviderMcpSignInStartRpc,
   WsProviderMcpSignInCompleteRpc,

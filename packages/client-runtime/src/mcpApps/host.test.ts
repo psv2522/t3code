@@ -302,7 +302,14 @@ describe("makeMcpAppHost", () => {
     const capabilities = (
       sent[0]?.result as { hostCapabilities: Record<string, unknown> } | undefined
     )?.hostCapabilities;
-    expect(capabilities?.updateModelContext).toEqual({ text: {}, structuredContent: {} });
+    expect(capabilities?.updateModelContext).toEqual({
+      text: {},
+      image: {},
+      audio: {},
+      resource: {},
+      resourceLink: {},
+      structuredContent: {},
+    });
     expect(capabilities?.downloadFile).toEqual({});
 
     host.receive({
@@ -371,5 +378,53 @@ describe("makeMcpAppHost", () => {
       expect(downloads[downloadIndex]?.[0]).toMatchObject({ _tag: "embedded", name: "report.csv" });
       expect(sent.find((m) => m.id === id)?.result).toEqual({});
     }
+  });
+
+  it("handles notifications/message logging, partial tool inputs, tool cancellation, and non-text ui/message blocks", async () => {
+    const logs: Array<unknown> = [];
+    const messages: Array<string> = [];
+    const { host, sent } = setup({
+      onLog: (entry) => void logs.push(entry),
+      sendMessage: async (text) => void messages.push(text),
+    });
+    initialize(host);
+    sent.length = 0;
+
+    host.receive({
+      jsonrpc: "2.0",
+      method: "notifications/message",
+      params: { level: "info", logger: "weather-ui", data: "loaded" },
+    });
+    host.sendToolInputPartial({ city: "Os" });
+    host.sendToolCancelled("User stopped");
+    host.receive({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "ui/message",
+      params: {
+        role: "user",
+        content: [
+          { type: "text", text: "See chart" },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+          { type: "resource_link", uri: "file:///chart.svg", name: "chart.svg" },
+        ],
+      },
+    });
+    await flush();
+
+    expect(logs).toEqual([{ level: "info", logger: "weather-ui", data: "loaded" }]);
+    expect(sent).toContainEqual({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-input-partial",
+      params: { arguments: { city: "Os" } },
+    });
+    expect(sent).toContainEqual({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-cancelled",
+      params: { reason: "User stopped" },
+    });
+    expect(messages).toEqual([
+      "See chart\n[Image: image/png]\n[Resource: chart.svg (file:///chart.svg)]",
+    ]);
   });
 });

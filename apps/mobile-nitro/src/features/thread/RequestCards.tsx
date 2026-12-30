@@ -28,7 +28,8 @@ import {
 } from "nitro-ui-renderer";
 
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
-import { copyText } from "../../platform/native.ts";
+import { elicitationUrlHost } from "@t3tools/client-runtime/mcp-client-helpers";
+import { copyText, t3Platform } from "../../platform/native.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
   dismissUserInput,
@@ -483,6 +484,44 @@ export function PendingUserInputCard(props: {
                 question.header.trim() !== question.question.trim() ? (
                   <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
                     {question.header}
+                  </Text>
+                ) : null}
+                {question.url ? (
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      paddingTop: 8,
+                      paddingBottom: 8,
+                    }}
+                    style={{
+                      cornerRadius: 12,
+                      background: theme.subtle,
+                    }}
+                  >
+                    <View layout={{ flex: 1 }}>
+                      <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                        {m(msg`External link: ${{ host: elicitationUrlHost(question.url) }}`)}
+                      </Text>
+                    </View>
+                    <Button
+                      label={m(msg("Open link"))}
+                      compact
+                      tone="secondary"
+                      disabled={disabled}
+                      onPress={() => {
+                        if (question.url) void t3Platform().openURL(question.url);
+                      }}
+                    />
+                  </View>
+                ) : null}
+                {question.inputFormat ? (
+                  <Text fontSize={13} color={theme.secondary}>
+                    {m(msg`Expected format: ${{ format: question.inputFormat }}`)}
                   </Text>
                 ) : null}
                 {hint ? (
