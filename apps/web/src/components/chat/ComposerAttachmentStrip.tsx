@@ -18,6 +18,7 @@ import {
   KeyRoundIcon,
   PaperclipIcon,
   PlayIcon,
+  PlugIcon,
   XIcon,
 } from "lucide-react";
 import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
@@ -865,17 +866,20 @@ export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
   onAddSecret,
+  onOpenMcpClient,
 }: {
   readonly onOpenPicker: () => void;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat; the button then opens a menu. */
   readonly onAddSecret?: (() => void) | undefined;
+  /** Opens the MCP client inspector & prompt/resource/skill picker. */
+  readonly onOpenMcpClient?: (() => void) | undefined;
 }) {
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined && onAddSecret === undefined) {
+  if (onPickFolder === undefined && onAddSecret === undefined && onOpenMcpClient === undefined) {
     return (
       <SharedTooltipTrigger
         render={
@@ -932,6 +936,14 @@ export function ComposerAttachButton({
             <KeyRoundIcon />
             <T context="attach menu item, opens a dialog to add an API key or password to the message">
               Secret…
+            </T>
+          </MenuItem>
+        ) : null}
+        {onOpenMcpClient ? (
+          <MenuItem onClick={onOpenMcpClient}>
+            <PlugIcon />
+            <T context="attach menu item, opens the MCP client dialog for prompts, resources, skills, tasks, events, roots, sampling, and logs">
+              MCP…
             </T>
           </MenuItem>
         ) : null}

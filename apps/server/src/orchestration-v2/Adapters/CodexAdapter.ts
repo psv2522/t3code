@@ -79,6 +79,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -184,6 +185,10 @@ import {
   persistableCodexMcpTool,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
+import {
+  buildUrlElicitationQuestion,
+  parseMcpElicitationForm,
+} from "@t3tools/provider-core/server/mcpElicitationForm";
 import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
@@ -6380,6 +6385,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly nativeItemId: string;
           readonly nativeRequestId: string;
           readonly questions: ReadonlyArray<CodexSchema.ToolRequestUserInputQuestion>;
+          readonly orchestrationQuestions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
           readonly responseMode?: "message";
         }) {
           const createdAt = yield* DateTime.now;
@@ -6395,21 +6401,23 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             );
           }
           const nativeQuestionIds = new Map(
-            input.questions.map((question, index) => [
+            (input.orchestrationQuestions ?? input.questions).map((question, index) => [
               nonEmptyText(question.id, `question-${index + 1}`),
               question.id,
             ]),
           );
-          const questions = input.questions.map((question, index) => ({
-            id: nonEmptyText(question.id, `question-${index + 1}`),
-            header: nonEmptyText(question.header, "Question"),
-            question: nonEmptyText(question.question, "Choose an answer."),
-            options:
-              question.options?.map((option, optionIndex) => ({
-                label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
-                description: nonEmptyText(option.description, option.label),
-              })) ?? [],
-          }));
+          const questions: ReadonlyArray<OrchestrationV2UserInputQuestion> =
+            input.orchestrationQuestions ??
+            input.questions.map((question, index) => ({
+              id: nonEmptyText(question.id, `question-${index + 1}`),
+              header: nonEmptyText(question.header, "Question"),
+              question: nonEmptyText(question.question, "Choose an answer."),
+              options:
+                question.options?.map((option, optionIndex) => ({
+                  label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
+                  description: nonEmptyText(option.description, option.label),
+                })) ?? [],
+            }));
           const nodeId = idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_PROVIDER,
             nativeItemId: input.nativeItemId,
@@ -7869,15 +7877,120 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
           Effect.gen(function* () {
+            const askElicitationUserInput = Effect.fn("CodexAdapter.askElicitationUserInput")(
+              function* (
+                context: ActiveCodexTurnContext,
+                nativeRequestId: string,
+                orchestrationQuestions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+              ) {
+                const artifacts = yield* buildUserInputRequestArtifacts({
+                  context,
+                  nativeItemId: nativeRequestId,
+                  nativeRequestId,
+                  questions: [],
+                  orchestrationQuestions,
+                });
+                const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+                yield* Ref.update(pendingRuntimeRequests, (current) => {
+                  const updated = new Map(current);
+                  updated.set(String(artifacts.request.id), {
+                    type: "user_input",
+                    answers,
+                  });
+                  return updated;
+                });
+                yield* emitProviderEvent({
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                });
+                yield* emitProviderEvent({
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                });
+                yield* emitProviderEvent({
+                  type: "runtime_request.updated",
+                  driver: CODEX_PROVIDER,
+                  threadId: artifacts.node.threadId,
+                  runtimeRequest: artifacts.request,
+                });
+                return yield* Deferred.await(answers).pipe(
+                  Effect.ensuring(
+                    Ref.update(pendingRuntimeRequests, (current) => {
+                      const updated = new Map(current);
+                      updated.delete(String(artifacts.request.id));
+                      return updated;
+                    }),
+                  ),
+                );
+              },
+            );
+
             const acceptance = toMcpElicitationResponse(payload, "accept");
-            if (acceptance.action !== "accept") {
-              yield* Effect.logWarning("Cancelled an unsupported MCP elicitation.", {
+            if (payload.mode === "url") {
+              const urlForm = buildUrlElicitationQuestion({
+                url: payload.url,
+                message: payload.message,
                 serverName: payload.serverName,
-                mode: payload.mode,
               });
+              if (urlForm === undefined) {
+                return {
+                  action: "decline",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const context =
+                payload.turnId === undefined || payload.turnId === null
+                  ? yield* awaitRegisteredTurn(findActiveTurnByNativeThreadId(payload.threadId))
+                  : yield* awaitActiveTurn(payload.turnId);
+              if (context === undefined) {
+                return {
+                  action: "cancel",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const resolved = yield* askElicitationUserInput(
+                context,
+                `mcp-elicitation:url:${payload.elicitationId}`,
+                urlForm.questions,
+              );
+              const result = urlForm.respond(resolved);
               return {
-                action: "cancel",
+                action: result.action,
               } satisfies CodexSchema.McpServerElicitationRequestResponse;
+            }
+            if (acceptance.action !== "accept") {
+              const form = parseMcpElicitationForm(payload.requestedSchema, payload.message);
+              if (form === undefined || form.questions.length === 0) {
+                yield* Effect.logWarning("Cancelled an unsupported MCP elicitation.", {
+                  serverName: payload.serverName,
+                  mode: payload.mode,
+                });
+                return {
+                  action: "cancel",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const context =
+                payload.turnId === undefined || payload.turnId === null
+                  ? yield* awaitRegisteredTurn(findActiveTurnByNativeThreadId(payload.threadId))
+                  : yield* awaitActiveTurn(payload.turnId);
+              if (context === undefined) {
+                return {
+                  action: "cancel",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+              const formTs = DateTime.toEpochMillis(yield* DateTime.now);
+              const resolved = yield* askElicitationUserInput(
+                context,
+                `mcp-elicitation:form:${payload.serverName}:${formTs}`,
+                form.questions,
+              );
+              const content = form.content(resolved);
+              return content === undefined
+                ? ({ action: "cancel" } satisfies CodexSchema.McpServerElicitationRequestResponse)
+                : ({
+                    action: "accept",
+                    content: content as Record<string, never>,
+                  } as CodexSchema.McpServerElicitationRequestResponse);
             }
             const context =
               payload.turnId === undefined || payload.turnId === null
@@ -7907,10 +8020,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return acceptance;
             }
 
-            const nativeRequestId =
-              payload.mode === "url"
-                ? payload.elicitationId
-                : `mcp-elicitation:${payload.serverName}`;
+            const nativeRequestId = `mcp-elicitation:${payload.serverName}`;
             const described = describeMcpElicitation(payload);
             const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;

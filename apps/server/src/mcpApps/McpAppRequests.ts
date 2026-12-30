@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as McpDirectClient from "../mcp/McpDirectClient.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpAppModelContext from "./McpAppModelContext.ts";
@@ -55,11 +56,49 @@ const toolTitle = (tool: ProviderAdapter.ProviderAdapterMcpTool) =>
     ? tool.annotations.title
     : undefined;
 
+function formatModelContextBlock(block: unknown): string | undefined {
+  if (!Predicate.isObject(block) || typeof block.type !== "string") return undefined;
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string" ? block.text : undefined;
+    case "image":
+      return typeof block.data === "string" && typeof block.mimeType === "string"
+        ? `[Image: ${block.mimeType}]`
+        : undefined;
+    case "audio":
+      return typeof block.data === "string" && typeof block.mimeType === "string"
+        ? `[Audio: ${block.mimeType}]`
+        : undefined;
+    case "resource_link":
+      return typeof block.uri === "string" && typeof block.name === "string"
+        ? `[Resource: ${block.name} (${block.uri})]`
+        : undefined;
+    case "resource": {
+      const resource = Predicate.isObject(block.resource) ? block.resource : undefined;
+      if (resource === undefined || typeof resource.uri !== "string") return undefined;
+      if (typeof resource.text === "string") {
+        return `[Resource ${resource.uri}]\n${resource.text}`;
+      }
+      if (typeof resource.blob === "string") {
+        const mime =
+          typeof resource.mimeType === "string" ? resource.mimeType : "application/octet-stream";
+        return `[Binary resource: ${resource.uri} (${mime})]`;
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const modelContext = yield* McpAppModelContext.McpAppModelContext;
+  const directClient = Option.getOrUndefined(
+    yield* Effect.serviceOption(McpDirectClient.McpDirectClient),
+  );
 
   const fail = (threadId: ThreadId, reason: McpAppRequestError["reason"], cause?: unknown) =>
     new McpAppRequestError({ threadId, reason, ...(cause === undefined ? {} : { cause }) });
@@ -105,7 +144,51 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause))),
     );
     if (runtime === undefined) return yield* fail(input.threadId, "session-stopped");
-    const mcpApps: ProviderAdapter.ProviderAdapterMcpApps | undefined = runtime.mcpApps;
+    const mcpApps: ProviderAdapter.ProviderAdapterMcpApps | undefined =
+      runtime.mcpApps ??
+      (directClient === undefined
+        ? undefined
+        : {
+            listTools: ({ server }) =>
+              directClient.listTools({ server, projectId: projection.thread.projectId }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    ({
+                      _tag: "ProviderAdapterRequestError",
+                      message: cause.message,
+                    }) as unknown as ProviderAdapter.ProviderAdapterError,
+                ),
+              ),
+            callTool: ({ server, tool, arguments: args }) =>
+              directClient
+                .callTool({
+                  server,
+                  projectId: projection.thread.projectId,
+                  name: tool,
+                  arguments: args,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      ({
+                        _tag: "ProviderAdapterRequestError",
+                        message: cause.message,
+                      }) as unknown as ProviderAdapter.ProviderAdapterError,
+                  ),
+                ),
+            readResource: ({ server, uri }) =>
+              directClient
+                .readResource({ server, projectId: projection.thread.projectId, uri })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      ({
+                        _tag: "ProviderAdapterRequestError",
+                        message: cause.message,
+                      }) as unknown as ProviderAdapter.ProviderAdapterError,
+                  ),
+                ),
+          });
     if (mcpApps === undefined) return yield* fail(input.threadId, "provider-unsupported");
     return { app, providerThread, mcpApps };
   });
@@ -191,10 +274,11 @@ const make = Effect.gen(function* () {
     }
     const texts: Array<string> = [];
     for (const block of input.content ?? []) {
-      if (!Predicate.isObject(block) || block.type !== "text" || typeof block.text !== "string") {
+      const formatted = formatModelContextBlock(block);
+      if (formatted === undefined) {
         return yield* fail(input.threadId, "unsupported-content");
       }
-      texts.push(block.text);
+      texts.push(formatted);
     }
     if (input.structuredContent !== undefined) {
       texts.push(encodeJson(input.structuredContent));

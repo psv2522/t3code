@@ -1899,6 +1899,10 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
+  url: Schema.optional(TrimmedNonEmptyString),
+  inputFormat: Schema.optional(
+    Schema.Literals(["email", "uri", "date", "date-time", "number", "integer"]),
+  ),
 });
 export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
 

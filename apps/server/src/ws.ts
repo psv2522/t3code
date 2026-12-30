@@ -192,6 +192,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import * as McpDirectClient from "./mcp/McpDirectClient.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -3642,6 +3643,7 @@ const layerWsRpc = (
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+        const mcpDirectClient = yield* McpDirectClient.McpDirectClient;
         const mcpSignIn = yield* McpSignIn.McpSignIn;
         const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
         const analytics = yield* AnalyticsService.AnalyticsService;
@@ -4435,6 +4437,33 @@ const layerWsRpc = (
           [WS_METHODS.mcpAppsUpdateModelContext]: (input) =>
             mcpAppRequests.updateModelContext(input),
           [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
+          [WS_METHODS.mcpClientListServers]: (input) => mcpDirectClient.listServers(input),
+          [WS_METHODS.mcpClientListResources]: (input) => mcpDirectClient.listResources(input),
+          [WS_METHODS.mcpClientReadResource]: (input) => mcpDirectClient.readResource(input),
+          [WS_METHODS.mcpClientSubscribeResource]: (input) =>
+            mcpDirectClient.subscribeResource(input),
+          [WS_METHODS.mcpClientUnsubscribeResource]: (input) =>
+            mcpDirectClient.unsubscribeResource(input),
+          [WS_METHODS.mcpClientListResourceUpdates]: () => mcpDirectClient.listResourceUpdates(),
+          [WS_METHODS.mcpClientListPrompts]: (input) => mcpDirectClient.listPrompts(input),
+          [WS_METHODS.mcpClientGetPrompt]: (input) => mcpDirectClient.getPrompt(input),
+          [WS_METHODS.mcpClientComplete]: (input) => mcpDirectClient.complete(input),
+          [WS_METHODS.mcpClientListTasks]: (input) => mcpDirectClient.listTasks(input),
+          [WS_METHODS.mcpClientGetTask]: (input) => mcpDirectClient.getTask(input),
+          [WS_METHODS.mcpClientUpdateTask]: (input) => mcpDirectClient.updateTask(input),
+          [WS_METHODS.mcpClientCancelTask]: (input) => mcpDirectClient.cancelTask(input),
+          [WS_METHODS.mcpClientListSkills]: (input) => mcpDirectClient.listSkills(input),
+          [WS_METHODS.mcpClientGetSkill]: (input) => mcpDirectClient.getSkill(input),
+          [WS_METHODS.mcpClientListEvents]: (input) => mcpDirectClient.listEvents(input),
+          [WS_METHODS.mcpClientPollEvents]: (input) => mcpDirectClient.pollEvents(input),
+          [WS_METHODS.mcpClientGetRoots]: () => mcpDirectClient.getRoots(),
+          [WS_METHODS.mcpClientSetRoots]: (input) => mcpDirectClient.setRoots(input),
+          [WS_METHODS.mcpClientSetLogLevel]: (input) => mcpDirectClient.setLogLevel(input),
+          [WS_METHODS.mcpClientListLogs]: (input) => mcpDirectClient.listLogs(input),
+          [WS_METHODS.mcpClientClearLogs]: (input) => mcpDirectClient.clearLogs(input),
+          [WS_METHODS.mcpClientListSamplingRequests]: () => mcpDirectClient.listSamplingRequests(),
+          [WS_METHODS.mcpClientRespondSamplingRequest]: (input) =>
+            mcpDirectClient.respondSamplingRequest(input),
           [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
           [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
           [WS_METHODS.mcpGatewayServers]: (input) => mcpSignIn.gatewayServers(input),

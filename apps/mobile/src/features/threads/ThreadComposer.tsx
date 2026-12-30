@@ -93,6 +93,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAddSecretSheet } from "./ComposerAddSecretSheet";
+import { McpClientSheet } from "./McpClientSheet";
 import { useSecurePastedKeys } from "./useSecurePastedKeys";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import {
@@ -492,6 +493,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readonly takenNames: readonly string[];
   } | null>(null);
   // A caret, never a selection: edits made while the sheet is open must not be replaced.
+  const [mcpClientTarget, setMcpClientTarget] = useState<ComposerDraftInsertion | null>(null);
   const openAddSecret = (target: ComposerDraftInsertion) =>
     setAddingSecret({
       target: { ...target, end: target.start },
@@ -1146,6 +1148,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         openAddSecret(captureComposerDraftInsertion(composerDraftKey)),
                     }
                   : {})}
+                onOpenMcpClient={() =>
+                  setMcpClientTarget(captureComposerDraftInsertion(composerDraftKey))
+                }
               />
               {addingSecret ? (
                 <ComposerAddSecretSheet
@@ -1155,6 +1160,20 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   takenNames={addingSecret.takenNames}
                   onAdded={insertSecretReference}
                   onClose={() => setAddingSecret(null)}
+                />
+              ) : null}
+              {mcpClientTarget ? (
+                <McpClientSheet
+                  environmentId={props.environmentId}
+                  projectId={props.selectedThread.projectId ?? null}
+                  onInsertText={(text) => {
+                    const separator = mcpClientTarget.text.trim().length > 0 ? "\n\n" : "";
+                    insertComposerDraftText(composerDraftKey, `${separator}${text}`, {
+                      ...mcpClientTarget,
+                      end: mcpClientTarget.start,
+                    });
+                  }}
+                  onClose={() => setMcpClientTarget(null)}
                 />
               ) : null}
               <Animated.View

@@ -188,6 +188,7 @@ import { openAttachment } from "../files/openAttachment.ts";
 import { AttachButton, AttachmentStrip, CompactAttachments } from "./AttachmentStrip.tsx";
 import { confirmSecurePaste, storePastedKeys } from "./composerSecret.ts";
 import { openComposerSecretSheet } from "./ComposerSecretSheet.tsx";
+import { openMcpClientSheet } from "./McpClientSheet.tsx";
 import { fillPendingSecretRequest } from "./AgentRequestCards.tsx";
 import {
   pastedSecretReferenceFiles,
@@ -1030,6 +1031,7 @@ export const Composer = memo(function Composer(props: {
   );
   const canAddSecret = canOperate && mayStorePastedSecret && supportsPastedSecretFiles;
   const latestAddSecret = useRef(() => {});
+  const latestOpenMcpClient = useRef(() => {});
   useLayoutEffect(() => {
     // The sheet is async; the reference goes where the caret was if the draft is unchanged.
     latestAddSecret.current = () => {
@@ -1052,8 +1054,29 @@ export const Composer = memo(function Composer(props: {
         },
       });
     };
+    latestOpenMcpClient.current = () => {
+      const key = draftKey;
+      const captured = draftRef.current;
+      const at = Math.min(selection.current?.start ?? captured.length, captured.length);
+      openMcpClientSheet({
+        environmentId,
+        projectId: project?.id ?? null,
+        onInsertText: (inserted) => {
+          if (latestDraftKey.current !== key) return;
+          const current = draftRef.current;
+          const position = current === captured ? at : current.length;
+          const separator = current.trim().length > 0 ? "\n\n" : "";
+          const text = `${separator}${inserted}`;
+          latestReplaceDraft.current(
+            current.slice(0, position) + text + current.slice(position),
+            position + text.length,
+          );
+        },
+      });
+    };
   });
   const [addSecret] = useState(() => () => latestAddSecret.current());
+  const [openMcpClient] = useState(() => () => latestOpenMcpClient.current());
   const securingPaste = useRef(false);
   // While pasted keys save, the draft holds neither the key nor its reference; sending waits.
   const [savingPaste, setSavingPaste] = useState(false);
@@ -1764,7 +1787,7 @@ export const Composer = memo(function Composer(props: {
           row.getFrame().width - 2 * EXPANDED_TEXT_INSET,
         );
     setSuggestionSize({ runId: offerId, height: measured.height, expanded: !fitsInline });
-  }, [offeredPromptSuggestion, offerId, suggestionHint, textSize.inlineWidth]);
+  }, [editor, offeredPromptSuggestion, offerId, suggestionHint, textSize.inlineWidth]);
   const showAttachmentStrip =
     keptAttachments.length > 0 ||
     (expanded && attachments.length > 0) ||
@@ -1917,6 +1940,7 @@ export const Composer = memo(function Composer(props: {
       enabled={editable}
       supportsFiles={supportsFiles}
       {...(canAddSecret ? { onAddSecret: addSecret } : {})}
+      {...(canOperate ? { onOpenMcpClient: openMcpClient } : {})}
       onPick={(source) =>
         void pickDraftAttachments({
           key: draftKey,

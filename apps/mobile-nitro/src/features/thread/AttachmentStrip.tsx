@@ -47,6 +47,13 @@ const SECRET_MENU_ITEM = {
   on: false,
   systemImage: "lock",
 } as const;
+const MCP_MENU_ITEM = {
+  id: "mcp",
+  title: msg("MCP…"),
+  group: "",
+  on: false,
+  systemImage: "puzzlepiece.extension",
+} as const;
 
 /** apps/mobile's ComposerAttachmentButton: Camera / Photo Library / Choose Files / Add Secret. */
 export function AttachButton(props: {
@@ -57,6 +64,8 @@ export function AttachButton(props: {
   readonly onPick: (source: "media" | "camera" | "files") => void;
   /** Present when the environment can keep a key out of chat. */
   readonly onAddSecret?: () => void;
+  /** Opens the MCP client inspector and prompt/resource/skill picker. */
+  readonly onOpenMcpClient?: () => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -64,6 +73,7 @@ export function AttachButton(props: {
     ...MEDIA_MENU,
     ...(props.supportsFiles ? [FILES_MENU_ITEM] : []),
     ...(props.onAddSecret ? [SECRET_MENU_ITEM] : []),
+    ...(props.onOpenMcpClient ? [MCP_MENU_ITEM] : []),
   ];
   return (
     <View
@@ -87,6 +97,7 @@ export function AttachButton(props: {
           onSelect={(id) => {
             const item = items.find((candidate) => candidate.id === id);
             if (item?.id === "secret") props.onAddSecret?.();
+            else if (item?.id === "mcp") props.onOpenMcpClient?.();
             else if (item !== undefined) props.onPick(item.id);
           }}
         />
