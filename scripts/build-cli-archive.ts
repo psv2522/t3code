@@ -783,7 +783,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   });
 
   const executablePath = path.join(contentDir, executableName);
-  if (input.platform === "linux") {
+  if (input.platform === "linux" && hostPlatform === "linux") {
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
   if (input.platform === "linux" && input.arch === "arm64") {
@@ -828,11 +828,22 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
       ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
       "tar (zip)",
     );
-  } else if (input.platform === "linux") {
+  } else if (input.platform === "linux" && hostPlatform === "linux") {
     yield* writeLinuxCliArchive({ stageRoot, stem, archivePath });
   } else {
     yield* runCommand(
-      ChildProcess.make("tar", ["-czf", archivePath, "-C", stageRoot, stem]),
+      ChildProcess.make(
+        "tar",
+        [
+          ...(hostPlatform === "darwin" && input.platform === "linux" ? ["--no-xattrs"] : []),
+          "-czf",
+          archivePath,
+          "-C",
+          stageRoot,
+          stem,
+        ],
+        { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+      ),
       "tar (gzip)",
     );
   }

@@ -9,6 +9,7 @@ INSTALLED_APP_NAME="${P2CODE_APP_NAME:-T3 Code (Nightly)}"
 SIGN_IDENTITY="${P2CODE_SIGN_IDENTITY:-p2code Local Signing}"
 TARGET_PLATFORM="mac"
 TARGET_ARCH="arm64"
+EXTRA_CLI_TARGETS="${P2CODE_EXTRA_TARGETS-linux-arm64}"
 DESKTOP_TARGET="dir"
 KEEP_BUILDS=1
 KEEP_BACKUPS=1
@@ -37,6 +38,7 @@ Usage: scripts/p2code.sh <command> [options]
   setup-signing         Create the self-signed certificate the desktop app is signed with (once)
   prune [--dry-run]     Delete old builds, backups and downloaded server versions (install runs it)
   build-node            Compile the pointer-compressed Node the server executable is built on (about an hour)
+  release-url           Print the release base URL and one-time setup for remote machines (such as t3os)
   version               Print the version the next build would use
 
 Options:
@@ -51,6 +53,7 @@ Environment:
   P2CODE_OUT            Output and backup root (default ~/.p2code)
   P2CODE_APPS_DIR       Where the desktop app lives (default /Applications)
   P2CODE_SIGN_IDENTITY  Keychain identity that signs the desktop app (default "p2code Local Signing"; "-" signs ad hoc)
+  P2CODE_EXTRA_TARGETS  Space-separated extra server targets to cross-build (default "linux-arm64"; "" disables)
   P2CODE_VERBOSE=1      Same as --verbose
 EOF
 }
@@ -187,22 +190,42 @@ cmd_build_node() (
 )
 
 nightly_resource_monitor() (
+  local target="${1:-darwin-arm64}"
+  local tag hash dir name stem work
   tag="$(git describe --tags --abbrev=0 --match 'v*-nightly.*')" &&
-    dir="$OUT_ROOT/resource-monitor/$(git rev-parse "$tag:native/resource-monitor")" || exit
+    hash="$(git rev-parse "$tag:native/resource-monitor")" || exit
+  if [[ "$target" == "darwin-arm64" ]]; then
+    dir="$OUT_ROOT/resource-monitor/$hash"
+    stem="t3-${tag#v}-darwin-arm64"
+  else
+    dir="$OUT_ROOT/resource-monitor/$target/$hash"
+    case "$target" in
+      linux-*) stem="t3-$target" ;;
+      *) stem="t3-${tag#v}-$target" ;;
+    esac
+  fi
   if [[ ! -d "$dir" ]]; then
-    name="t3-${tag#v}-darwin-arm64"
-    mkdir -p "$OUT_ROOT/resource-monitor"
-    work="$(mktemp -d "$OUT_ROOT/resource-monitor/.download.XXXXXXXX")"
+    name="t3-${tag#v}-$target"
+    mkdir -p "$(dirname "$dir")"
+    work="$(mktemp -d "$(dirname "$dir")/.download.XXXXXXXX")"
     trap 'rm -rf "$work"' EXIT
     cd "$work" &&
       curl -fsSL --remote-name-all \
         "https://github.com/pingdotgg/t3code/releases/download/$tag/"{SHA256SUMS,"$name.tar.gz"} &&
       grep " $name.tar.gz\$" SHA256SUMS | shasum -a 256 -c - >&2 &&
-      tar -xzf "$name.tar.gz" "$name/resource-monitor" &&
-      mv "$name/resource-monitor" "$dir" || exit
+      tar -xzf "$name.tar.gz" "$stem/resource-monitor" &&
+      mv "$stem/resource-monitor" "$dir" || exit
   fi
   printf '%s' "$dir"
 )
+
+cached_resource_monitor() {
+  local target="$1"
+  find "$OUT_ROOT/resource-monitor/$target" -mindepth 1 -maxdepth 1 -type d ! -name '.download.*' 2>/dev/null |
+    while IFS= read -r d; do
+      [[ -x "$d/$target/t3-resource-monitor" ]] && printf '%s\n' "$d"
+    done | tail -n 1
+}
 
 restore_generated_files() {
   if [[ -n "${P2CODE_SMOKE_PID:-}" ]]; then
@@ -357,11 +380,35 @@ cmd_build() {
   fi
   end
 
+  local extra_target extra_platform extra_arch extra_monitor extra_archive
+  for extra_target in $EXTRA_CLI_TARGETS; do
+    extra_platform="${extra_target%%-*}"
+    extra_arch="${extra_target#*-}"
+    [[ "$extra_platform" != "darwin" ]] || extra_platform="mac"
+    begin "Getting the $extra_target resource monitor"
+    extra_monitor="$(nightly_resource_monitor "$extra_target" 2>>"$STEP_LOG")" || {
+      printf 'download failed, reusing cached one ... '
+      extra_monitor="$(cached_resource_monitor "$extra_target")"
+    }
+    [[ -n "$extra_monitor" && -x "$extra_monitor/$extra_target/t3-resource-monitor" ]] ||
+      die "No $extra_target resource monitor in ${extra_monitor:-$OUT_ROOT/resource-monitor/$extra_target}. Log: $STEP_LOG"
+    end
+    step "Cross-building $extra_target server executable" env VP_NODE_VERSION="$sea_node" node apps/server/scripts/cli.ts build-exe --target "$extra_target" --verbose
+    step "Packaging $extra_target CLI archive" node scripts/build-cli-archive.ts \
+      --platform "$extra_platform" \
+      --arch "$extra_arch" \
+      --version "$version" \
+      --resource-monitor-dir "$extra_monitor" \
+      --output-dir "$build_dir/cli"
+    extra_archive="$build_dir/cli/t3-$version-$extra_target.tar.gz"
+    [[ -f "$extra_archive" ]] || die "Expected archive $extra_archive was not produced."
+  done
+
   begin "Staging local release"
   local release_dir="$build_dir/release/v$version"
   mkdir -p "$release_dir"
-  cp "$archive" "$release_dir/"
-  (cd "$release_dir" && shasum -a 256 "t3-$version-darwin-arm64.tar.gz" > SHA256SUMS)
+  cp "$build_dir/cli/t3-$version-"*.tar.gz "$release_dir/"
+  (cd "$release_dir" && shasum -a 256 t3-"$version"-*.tar.gz > SHA256SUMS)
   end
 
   git -C "$REPO" rev-parse HEAD > "$build_dir/source-head"
@@ -699,6 +746,21 @@ prune_all() {
   fi
 }
 
+cmd_release_url() {
+  local base_url=""
+  if command -v tailscale >/dev/null 2>&1; then
+    base_url="$(tailscale serve status 2>/dev/null | sed -n 's|^\(https://[^[:space:]]*\).*|\1/api/p2code/releases|p' | head -n 1)"
+  fi
+  if [[ -z "$base_url" ]]; then
+    base_url="http://127.0.0.1:3773/api/p2code/releases"
+  fi
+  printf '%s\n\n' "$base_url"
+  printf 'One-time setup on a remote Linux machine (such as t3os):\n'
+  printf '  mkdir -p ~/.config/systemd/user/t3code.service.d\n'
+  printf "  printf '[Service]\\\\nEnvironment=T3CODE_RELEASE_BASE_URL=%%s\\\\n' '%s' > ~/.config/systemd/user/t3code.service.d/p2code.conf\n" "$base_url"
+  printf '  systemctl --user daemon-reload && systemctl --user restart t3code.service\n'
+}
+
 cmd_prune() {
   DRY_RUN=1
   prune_all
@@ -733,6 +795,7 @@ main() {
     setup-signing) cmd_setup_signing ;;
     prune) cmd_prune ;;
     build-node) cmd_build_node ;;
+    release-url) cmd_release_url ;;
     in-t3) inside_t3_code ;;
     version) compute_version; printf '\n' ;;
     *) usage; [[ -z "$command" || "$command" == "help" ]] || exit 1 ;;

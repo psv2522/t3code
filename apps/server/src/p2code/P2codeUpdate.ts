@@ -45,15 +45,20 @@ const failureReason = (stderr: string, fallback: string) =>
     .map((line) => line.replace(/^ERROR:\s*/, "").trim())
     .findLast((line) => line.length > 0) ?? fallback;
 
+export const resolveP2codeOutDir = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  return Option.getOrElse(yield* Config.String("P2CODE_OUT").pipe(Config.option), () =>
+    path.join(NodeOS.homedir(), ".p2code"),
+  );
+});
+
 /** The update script of this machine's p2code checkout, or none when p2code is not set up here. */
 export const resolveP2codeUpdateScript = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   if (platform !== "darwin") return Option.none<string>();
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const home = Option.getOrElse(yield* Config.String("P2CODE_OUT").pipe(Config.option), () =>
-    path.join(NodeOS.homedir(), ".p2code"),
-  );
+  const home = yield* resolveP2codeOutDir;
   const repo = (yield* fs
     .readFileString(path.join(home, "repo"))
     .pipe(Effect.orElseSucceed(() => ""))).trim();
