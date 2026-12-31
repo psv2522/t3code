@@ -48,21 +48,24 @@ export const MONO_FONT_ASSETS: Readonly<Record<MobileMonoFontId, FontAsset | und
 
 export const NATIVE_UI_FONT_NAMES: Readonly<Record<MobileFontId, NativeFontNames>> = {
   system: { regular: SYSTEM_UI_NAME, medium: SYSTEM_UI_NAME, bold: SYSTEM_UI_NAME },
-  "dm-sans": {
-    regular: "DMSans-Regular",
-    medium: "DMSans-Medium",
-    bold: "DMSans-Bold",
-  },
+  "dm-sans":
+    Platform.OS === "ios"
+      ? {
+          regular: "DMSans-Regular",
+          medium: "DMSans-Medium",
+          bold: "DMSans-Bold",
+        }
+      : {
+          regular: dmSansRegular,
+          medium: dmSansMedium,
+          bold: dmSansBold,
+        },
 };
 
 export const NATIVE_MONO_FONT_NAMES: Readonly<Record<MobileMonoFontId, string>> = {
   system: SYSTEM_MONO_NAME,
-  meslo: "MesloLGS-NF-Regular",
+  meslo: Platform.OS === "ios" ? "MesloLGS-NF-Regular" : mesloRegular,
 };
-
-// Menlo ships only with Apple platforms; MesloLGS NF is Menlo's glyphs and spacing for Android.
-export const MOBILE_TERMINAL_FONT_FAMILY =
-  Platform.OS === "ios" ? "Menlo" : NATIVE_MONO_FONT_NAMES.meslo;
 
 const registeredAssets = new Set<string>();
 

@@ -14,7 +14,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
-internal class ReviewDiffCanvasDrawing(context: Context) {
+internal class ReviewDiffCanvasDrawing(private val context: Context) {
   private val density = context.resources.displayMetrics.density
   var theme: DiffTheme = DiffTheme.fallback("light")
 
@@ -31,7 +31,7 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
     clearShadowLayer()
   }
 
-  private var typefaces = ReviewDiffTypefaces("monospace", "sans-serif", "sans-serif")
+  private var typefaces = ReviewDiffTypefaces(context, "monospace", "sans-serif", "sans-serif")
 
   init {
     textPaint.typeface = typefaces.regular
@@ -41,6 +41,7 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
   fun applyFonts(style: DiffStyle) {
     if (typefaces.matches(style)) return
     typefaces = ReviewDiffTypefaces(
+      context,
       style.codeFontFamily,
       style.uiFontFamily,
       style.uiBoldFontFamily,
@@ -603,13 +604,14 @@ internal class ReviewDiffCanvasDrawing(context: Context) {
 }
 
 private class ReviewDiffTypefaces(
+  context: Context,
   private val codeFamily: String,
   private val uiFamily: String,
   private val uiBoldFamily: String,
 ) {
-  private val resolvedCode = resolveFamily(codeFamily, Typeface.MONOSPACE)
-  private val resolvedUi = resolveFamily(uiFamily, Typeface.SANS_SERIF)
-  private val resolvedUiBold = resolveFamily(uiBoldFamily, Typeface.SANS_SERIF)
+  private val resolvedCode = resolveFamily(context, codeFamily, Typeface.MONOSPACE)
+  private val resolvedUi = resolveFamily(context, uiFamily, Typeface.SANS_SERIF)
+  private val resolvedUiBold = resolveFamily(context, uiBoldFamily, Typeface.SANS_SERIF)
 
   val regular: Typeface = Typeface.create(resolvedCode, Typeface.NORMAL)
   private val medium: Typeface =
@@ -633,13 +635,21 @@ private class ReviewDiffTypefaces(
   }
 
   companion object {
-    private fun resolveFamily(name: String, fallback: Typeface): Typeface {
-      val trimmed = name.trim().lowercase()
+    private fun resolveFamily(context: Context, name: String, fallback: Typeface): Typeface {
+      val trimmed = name.trim()
+      val lower = trimmed.lowercase()
       return when {
-        trimmed.isEmpty() || trimmed == "system" || trimmed == "sans-serif" -> fallback
-        trimmed == "monospace" || trimmed == "ui-monospace" || trimmed == "menlo" || trimmed == "courier" ->
+        lower.isEmpty() || lower == "system" || lower == "sans-serif" -> fallback
+        lower == "monospace" || lower == "ui-monospace" || lower == "menlo" || lower == "courier" ->
           Typeface.MONOSPACE
-        else -> Typeface.create(name, Typeface.NORMAL)
+        else -> {
+          val resId = context.resources.getIdentifier(trimmed, "font", context.packageName)
+          if (resId != 0) {
+            runCatching { context.resources.getFont(resId) }.getOrNull()?.let { return it }
+          }
+          val created = Typeface.create(trimmed, Typeface.NORMAL)
+          if (created == Typeface.DEFAULT) fallback else created
+        }
       }
     }
   }

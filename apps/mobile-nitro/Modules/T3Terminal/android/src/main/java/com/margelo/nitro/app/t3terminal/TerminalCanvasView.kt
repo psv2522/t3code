@@ -20,21 +20,26 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
-private class TerminalTypefaces(family: String) {
-  private val base = resolveMonoFamily(family)
+private class TerminalTypefaces(context: Context, family: String) {
+  private val base = resolveMonoFamily(context, family)
   val regular: Typeface = Typeface.create(base, Typeface.NORMAL)
   val bold: Typeface = Typeface.create(base, Typeface.BOLD)
   val italic: Typeface = Typeface.create(base, Typeface.ITALIC)
   val boldItalic: Typeface = Typeface.create(base, Typeface.BOLD_ITALIC)
 
   companion object {
-    private fun resolveMonoFamily(name: String): Typeface {
-      val trimmed = name.trim().lowercase()
-      return when {
-        trimmed.isEmpty() || trimmed == "ui-monospace" || trimmed == "monospace" || trimmed == "menlo" ->
-          Typeface.MONOSPACE
-        else -> Typeface.create(name, Typeface.NORMAL)
+    private fun resolveMonoFamily(context: Context, name: String): Typeface {
+      val trimmed = name.trim()
+      val lower = trimmed.lowercase()
+      if (lower.isEmpty() || lower == "ui-monospace" || lower == "monospace" || lower == "menlo") {
+        return Typeface.MONOSPACE
       }
+      val resId = context.resources.getIdentifier(trimmed, "font", context.packageName)
+      if (resId != 0) {
+        runCatching { context.resources.getFont(resId) }.getOrNull()?.let { return it }
+      }
+      val created = Typeface.create(trimmed, Typeface.NORMAL)
+      return if (created == Typeface.DEFAULT) Typeface.MONOSPACE else created
     }
   }
 }
@@ -67,7 +72,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   private val scaledDensity = density * resources.configuration.fontScale
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
 
-  private var typefaces = TerminalTypefaces("monospace")
+  private var typefaces = TerminalTypefaces(context, "monospace")
   private val gestureDetector = GestureDetector(context, TerminalGestureListener())
   private val contentPadding = 8f * density
   private var frame: TerminalFrame? = null
@@ -137,7 +142,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     set(value) {
       if (field == value) return
       field = value
-      typefaces = TerminalTypefaces(value)
+      typefaces = TerminalTypefaces(context, value)
       updateCellMetrics()
     }
 

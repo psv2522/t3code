@@ -49,7 +49,7 @@ import { EnvironmentConnectionNotice } from "../../ui/EnvironmentConnectionNotic
 import { type MenuItem, NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { alert, confirm } from "../../ui/uikit.ts";
-import { MOBILE_TERMINAL_FONT_FAMILY, useAppearanceTypography } from "../../ui/fonts.ts";
+import { useAppearanceTypography } from "../../ui/fonts.ts";
 import { useTheme } from "../../ui/theme.ts";
 import {
   type PendingTerminalLaunch,
@@ -138,8 +138,7 @@ function useTerminalThread(threadRef: {
     (thread) => thread?.projection.thread.projectId,
   );
   const detailWorktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const projectId =
-    shell?.projectId ?? detailProjectId ?? threadRef.draftProjectId ?? null;
+  const projectId = shell?.projectId ?? detailProjectId ?? threadRef.draftProjectId ?? null;
   const project = useAtomValue(projectAtomOrNone(threadRef.environmentId, projectId));
   return {
     project,
@@ -262,9 +261,8 @@ function ThreadTerminal(props: {
     threadId,
     draftProjectId: props.draftProjectId,
   });
-  const draftRouteParams = {
-    ...(props.draftProjectId === undefined ? {} : { draftProjectId: props.draftProjectId }),
-  };
+  const draftRouteParams =
+    props.draftProjectId === undefined ? {} : { draftProjectId: props.draftProjectId };
   const workspaceRoot = project?.workspaceRoot ?? null;
   const terminalKey = `${environmentId}:${threadId}:${terminalId}`;
   const activeKnownSession =
@@ -734,7 +732,7 @@ function ThreadTerminal(props: {
         output={terminal.version === 0 ? null : terminal.output}
         grid={terminal.grid}
         fontSize={fontSize}
-        fontFamily={MOBILE_TERMINAL_FONT_FAMILY}
+        fontFamily={typography.nativeMonoFont}
         theme={terminalTheme}
         appearance={appearance}
         readOnly={!canOperate}
