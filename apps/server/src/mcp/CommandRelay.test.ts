@@ -52,12 +52,17 @@ it.live("starts a server on each client's first call, once a thread has saved it
       args: ["-e", script],
       env: [],
     };
-    const relayFor = Effect.fnUntraced(function* (thread: string) {
+    const entry = path.join(cwd, "browser-mcp", "src", "cli.ts");
+    yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
+    yield* fs.writeFileString(entry, script);
+    const relayFor = Effect.fnUntraced(function* (thread: string, browser = false) {
       const relay = yield* CommandRelay.CommandRelay;
       const gateway = yield* McpGateway.McpGateway;
       const tools = agentTools(
         [
-          { name: "counter", transport: command },
+          browser
+            ? { name: "browser", transport: { ...command, args: [entry, "mcp"] } }
+            : { name: "counter", transport: command },
           { name: "watcher", transport: command, eager: true },
         ],
         [],
@@ -76,7 +81,7 @@ it.live("starts a server on each client's first call, once a thread has saved it
       const host = {
         agent: "codex",
         cwd,
-        environment: {},
+        environment: browser ? { WORKSPACE: thread } : {},
       };
       const relayed = yield* relay.relay(session, host);
       // Agents given their servers again, such as every turn, must see the same address.
@@ -128,6 +133,14 @@ it.live("starts a server on each client's first call, once a thread has saved it
       const gateway = yield* McpGateway.McpGateway;
       yield* gateway.policyChanged(DEFAULT_SERVER_SETTINGS);
       assert.include(yield* parent.call, "call 1");
+
+      const cold = yield* connect(yield* relayFor("cold", true));
+      const warm = yield* connect(yield* relayFor("warm", true));
+      assert.deepEqual((yield* starts).slice(-2), ["second", "cold"]);
+      assert.include(yield* cold.call, "call 1");
+      assert.include(yield* cold.call, "call 2");
+      assert.include(yield* warm.call, "call 1");
+      assert.deepEqual((yield* starts).slice(-3), ["cold", "cold", "warm"]);
     }).pipe(
       Effect.provide(
         CommandRelay.layer.pipe(

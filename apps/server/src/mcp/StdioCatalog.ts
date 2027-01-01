@@ -74,7 +74,16 @@ export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(funct
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const ensureDirectory = fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
   // Account, backend and tool selection can depend on arbitrary inherited variables.
-  const hash = digest([...input.key, lastingVariables(environment), name, transport]);
+  const [entry, action] = transport.args;
+  const browser =
+    name === "browser" &&
+    action === "mcp" &&
+    !!entry &&
+    path.isAbsolute(entry) &&
+    entry.endsWith(path.join(path.sep, "browser-mcp", "src", "cli.ts"));
+  const hash = browser
+    ? digest([session.providerInstanceId, environment.BROWSER_MCP_TOOLS, name, transport])
+    : digest([...input.key, lastingVariables(environment), name, transport]);
   const file = path.join(directory, hash);
   const stale = file + ".stale";
   const readMarker = fs.readFileString(stale).pipe(Effect.orElseSucceed(() => undefined));
@@ -154,6 +163,7 @@ export const openCatalogRoute = Effect.fn("StdioCatalog.openCatalogRoute")(funct
     input.startupMs,
     (value, complete) => save(value, marker, complete),
     !catalog || age >= catalogTtl(catalog),
+    browser,
   );
 });
 
