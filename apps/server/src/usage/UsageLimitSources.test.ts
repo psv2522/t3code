@@ -541,6 +541,9 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     let refresh: Effect.Effect<void> = Effect.sync(() => {
       current = [roomLeft];
     });
+    const defaults = yield* UsageLimitSources.UsageLimitSources.pipe(
+      Effect.provide(UsageLimitSources.layerTest),
+    );
     const lookup = UsageLimitSources.UsageLimitResetFallback.pipe(
       Effect.flatMap((fallback) =>
         fallback.resetAt(ProviderDriverKind.make("claudeAgent"), "http://hub.test", null),
@@ -551,13 +554,10 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
             Layer.succeed(
               UsageLimitSources.UsageLimitSources,
               UsageLimitSources.UsageLimitSources.of({
+                ...defaults,
                 current: Effect.sync(() => current),
                 refresh: Effect.suspend(() => refresh),
                 streamChanges: Stream.empty,
-                poolResetAt: Effect.fn("UsageLimitSourcesTest.poolResetAt")(() =>
-                  Effect.die("unused"),
-                ),
-                consumeResetCredit: () => Effect.die("unused"),
               }),
             ),
           ),
@@ -581,7 +581,7 @@ it.effect(
     let pollCount = 0;
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(
             request,
@@ -763,7 +763,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
         return HttpClientResponse.fromWeb(request, Response.json({ status_code: 200, body: "{}" }));
@@ -843,7 +843,7 @@ it.effect(
     };
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
-        if (new URL(request.url).pathname.endsWith("/auth-files")) {
+        if (new URL(request.url).pathname.endsWith("/v8/management/credentials")) {
           pollCount += 1;
           return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
         }
